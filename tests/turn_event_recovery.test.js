@@ -142,11 +142,12 @@ function makeTravelHarness({ tinyBrain = false, playerDestination = 'Inn', sameD
     const players = new Map([player, party, guest, driver].map(actor => [actor.id, actor]));
     const clock = [];
     const eventPasses = [];
+    const maintenancePasses = [];
     const target = { getVehicleInfo: () => harness.state().toJSON(), resolveSourceLocation: () => onboard, kind: 'location' };
     Object.assign(context, {
         Utils, currentPlayer: player, players, moveVehicleFormoveTurnResult: harness.move,
         LLMClient: { withPromptQueueReservation: async run => run({}), withPromptQueueReservationNested: async (_reservation, run) => run() },
-        runAutomaticMaintenancePrompts: async () => ({}),
+        runAutomaticMaintenancePrompts: async options => { maintenancePasses.push(options); return {}; },
         shouldPropagatePlayerActionEventCheckError,
         isTinyBrainPromptEnabled: () => tinyBrain,
         stripHiddenNotesFromText: text => text,
@@ -192,8 +193,8 @@ function makeTravelHarness({ tinyBrain = false, playerDestination = 'Inn', sameD
     const start = source.indexOf('async function runmoveTurnResultEventChecks');
     const end = source.indexOf('\n        function recordSkillCheckEntry', start);
     const run = vm.runInNewContext(`${source.slice(start, end)}\nrunmoveTurnResultEventChecks;`, context);
-    return { ...harness, player, party, guest, driver, eventPasses, clock,
-        runTravel: () => run({
+    return { ...harness, player, party, guest, driver, eventPasses, maintenancePasses, clock,
+        runTravel: (overrides = {}) => run({
             location: onboard, stream: { clientId: 'client', isEnabled: true },
             recoveryContext: { stream: { clientId: 'client', isEnabled: true }, autosaveName: 'starting-save' },
             moveTurnResultPayload: {
@@ -201,9 +202,27 @@ function makeTravelHarness({ tinyBrain = false, playerDestination = 'Inn', sameD
                 playerDestination: playerDestination || '', playerDestinationTravelTime: sameDestination ? '45 minutes' : '15 minutes',
                 originProse: 'Farewell.', betweenProse: 'They travel.', destinationProse: 'They arrive.',
                 accompanyingCharacters: ['Guest']
-            }
+            }, ...overrides
         }) };
 }
+
+for (const tinyBrain of [false, true]) test(`accepted travel survives a recoverable quest failure and runs deferred maintenance once, tinybrain=${tinyBrain}`, async () => {
+    const harness = makeTravelHarness({ tinyBrain });
+    const travel = await harness.runTravel({ deferMaintenance: true });
+    assert.equal(travel.acceptedTimeSkip, true);
+    assert.equal(harness.player.currentLocation, 'inn');
+    assert.equal(harness.maintenancePasses.length, 0);
+    const error = new Error('quest unavailable');
+    const questChecks = { runQuestChecks: async () => { assert.equal(harness.player.currentLocation, 'inn'); throw error; },
+        eventResultIndicatesAnyQuestObjectivesCompleted: () => false, resolveEventSignaledQuestCheck: async () => null };
+    await assert.rejects(require('../PlayerTurnPostEventPhases.js').runPostEventQuestAndMaintenance({
+        eventResult: travel.eventResult, questChecks, runMaintenance: travel.runDeferredMaintenance
+    }), failure => failure === error);
+    assert.equal(harness.player.currentLocation, 'inn');
+    assert.equal(travel.acceptedTimeSkip, true);
+    assert.equal(harness.maintenancePasses.length, 1);
+    await assert.rejects(travel.runDeferredMaintenance(), /already ran/);
+});
 
 for (const tinyBrain of [false, true]) {
     test(`${tinyBrain ? 'TinyBrain' : 'standard'} acceptance disembarks player and companions, advances once, and processes destination events`, async () => {

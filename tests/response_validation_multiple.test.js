@@ -68,15 +68,14 @@ test('independent errors in one revision are reported together without cascading
 });
 
 test('typed XML reports distinct invalid sibling values and retains valid empty list semantics', () => {
-    const xml = '<candidate><unique>yes</unique><provenance><private>perhaps</private><worldMinute>NaN</worldMinute><reason>ok</reason></provenance></candidate>';
+    const xml = '<candidate><provenance><private>perhaps</private><worldMinute>NaN</worldMinute><reason>ok</reason></provenance></candidate>';
     const parse = input => parseTechniqueXmlValue(new DOMParser().parseFromString(input, 'text/xml').documentElement, candidateSchema, 'candidate');
     const error = errorFrom(() => parse(xml));
-    assert.ok(error.issues.length >= 3);
-    assert.match(error.message, /candidate\.unique/);
+    assert.ok(error.issues.length >= 2);
     assert.match(error.message, /candidate\.provenance\.private/);
     assert.match(error.message, /candidate\.provenance\.worldMinute/);
-    assert.deepEqual(parse('<candidate><unique>false</unique><provenance><private>false</private><worldMinute>0</worldMinute><sourceId/></provenance><revisions><revision><failureCosts/></revision></revisions></candidate>'), {
-        unique: false, provenance: { private: false, worldMinute: 0 }, revisions: [{ revision: 1, failureCosts: [] }]
+    assert.deepEqual(parse('<candidate><provenance><private>false</private><worldMinute>0</worldMinute><sourceId/></provenance><revisions><revision><failureCosts/></revision></revisions></candidate>'), {
+        provenance: { private: false, worldMinute: 0 }, revisions: [{ revision: 1, failureCosts: [] }]
     });
 });
 

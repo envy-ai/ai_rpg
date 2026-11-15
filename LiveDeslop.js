@@ -367,8 +367,9 @@ function findLastWordMatch(prose, word) {
     return latest;
 }
 
-function findLastNgramMatch(prose, ngram, ngramSegments = null) {
-    const targetTokens = Utils.normalizeKgramTokens(ngram);
+function findLastNgramMatch(prose, ngram, ngramSegments = null, npcNameStopwords = null) {
+    const normalizeOptions = npcNameStopwords ? { npcNameStopwords } : {};
+    const targetTokens = Utils.normalizeKgramTokens(ngram, normalizeOptions);
     if (!targetTokens.length) {
         return null;
     }
@@ -383,7 +384,7 @@ function findLastNgramMatch(prose, ngram, ngramSegments = null) {
         if (!segment || typeof segment.text !== 'string' || !Number.isInteger(segment.start)) {
             throw new TypeError('Live n-gram segment entries require text and an integer start offset.');
         }
-        const proseTokens = Utils.normalizeKgramTokenSpans(segment.text);
+        const proseTokens = Utils.normalizeKgramTokenSpans(segment.text, normalizeOptions);
         for (let index = 0; index <= proseTokens.length - targetTokens.length; index += 1) {
             let matches = true;
             for (let tokenIndex = 0; tokenIndex < targetTokens.length; tokenIndex += 1) {
@@ -415,7 +416,8 @@ function locateDetectedSlop({
     slopRegexes = [],
     slopRegexMatches = [],
     slopNgrams = [],
-    ngramSegments = null
+    ngramSegments = null,
+    npcNameStopwords = null
 } = {}) {
     if (typeof prose !== 'string' || !prose.trim()) {
         return null;
@@ -444,7 +446,7 @@ function locateDetectedSlop({
         });
     }
     for (const ngram of slopNgrams) {
-        const match = findLastNgramMatch(prose, ngram, ngramSegments);
+        const match = findLastNgramMatch(prose, ngram, ngramSegments, npcNameStopwords);
         if (match) {
             candidates.push(match);
         }
@@ -465,7 +467,7 @@ function locateDetectedSlop({
     };
 }
 
-function buildRepeatedNgramIndex(segments, minK) {
+function buildRepeatedNgramIndex(segments, minK, npcNameStopwords = null) {
     if (!Array.isArray(segments)) {
         throw new TypeError('Live repeated n-gram history must be an array.');
     }
@@ -476,7 +478,8 @@ function buildRepeatedNgramIndex(segments, minK) {
         }
         const xmlFragments = splitXmlTextFragments(rawText, { excludeHiddenContent: true });
         xmlFragments.forEach((fragment, fragmentIndex) => {
-            const tokens = Utils.normalizeKgramTokens(fragment.text);
+            const tokens = Utils.normalizeKgramTokens(fragment.text,
+                npcNameStopwords ? { npcNameStopwords } : {});
             for (let tokenIndex = 0; tokenIndex <= tokens.length - minK; tokenIndex += 1) {
                 const key = tokens.slice(tokenIndex, tokenIndex + minK).join(' ');
                 const occurrences = index.get(key) || [];
@@ -494,8 +497,9 @@ function buildRepeatedNgramIndex(segments, minK) {
     return index;
 }
 
-function findIndexedRepeatedNgrams(prose, index, minK) {
-    const proseTokens = Utils.normalizeKgramTokens(prose);
+function findIndexedRepeatedNgrams(prose, index, minK, npcNameStopwords = null) {
+    const proseTokens = Utils.normalizeKgramTokens(prose,
+        npcNameStopwords ? { npcNameStopwords } : {});
     if (proseTokens.length < minK) {
         return [];
     }
@@ -535,9 +539,13 @@ function findIndexedRepeatedNgrams(prose, index, minK) {
 }
 
 class LiveRepeatedNgramDetector {
-    constructor({ baseSegments = [], supplementalSegments = [] } = {}) {
-        this.baseIndex = buildRepeatedNgramIndex(baseSegments, 3);
-        this.supplementalIndex = buildRepeatedNgramIndex(supplementalSegments, 6);
+    constructor({ baseSegments = [], supplementalSegments = [], npcNameStopwords = null } = {}) {
+        if (npcNameStopwords !== null && !(npcNameStopwords instanceof Set)) {
+            throw new TypeError('Live repeated n-gram NPC-name stopwords must be a Set when provided.');
+        }
+        this.npcNameStopwords = npcNameStopwords;
+        this.baseIndex = buildRepeatedNgramIndex(baseSegments, 3, npcNameStopwords);
+        this.supplementalIndex = buildRepeatedNgramIndex(supplementalSegments, 6, npcNameStopwords);
     }
 
     find(prose, { segments = null } = {}) {
@@ -553,8 +561,8 @@ class LiveRepeatedNgramDetector {
         const matches = [];
         for (const segment of sourceSegments) {
             matches.push(
-                ...findIndexedRepeatedNgrams(segment, this.baseIndex, 3),
-                ...findIndexedRepeatedNgrams(segment, this.supplementalIndex, 6)
+                ...findIndexedRepeatedNgrams(segment, this.baseIndex, 3, this.npcNameStopwords),
+                ...findIndexedRepeatedNgrams(segment, this.supplementalIndex, 6, this.npcNameStopwords)
             );
         }
         return Utils.pruneContainedKgrams(matches);

@@ -19,6 +19,15 @@ function addXmlTextFilter(env) {
     env.addFilter("xmlText", value => new runtime.SafeString(escapeXmlText(value)));
 }
 
+function addItemContextFilter(env, { rarityDefinitions = () => [] } = {}) {
+    if (!env || typeof env.addFilter !== 'function') throw new Error('addItemContextFilter requires a Nunjucks environment.');
+    const ItemContextProjection = require('./ItemContextProjection.js');
+    env.addFilter('itemContextXml', (items, useShortDescriptions = true, currencyName = 'coin', currencyNamePlural = '') => new runtime.SafeString(
+        ItemContextProjection.render(items || [], { useShortDescriptions,
+            currencyName, currencyNamePlural,
+            rarityDefinitions: typeof rarityDefinitions === 'function' ? rarityDefinitions() : rarityDefinitions })));
+}
+
 /** Encode dynamic XML comment content without allowing double/trailing hyphens. */
 function escapeXmlComment(value) {
     return escapeXmlText(value).replace(/-/g, "&#45;");
@@ -180,6 +189,7 @@ function addLocationInfoGlobal(env, { getLocations } = {}) {
 }
 
 module.exports = {
+    addItemContextFilter,
     addEvalFilter,
     addXmlTextFilter,
     escapeXmlText,

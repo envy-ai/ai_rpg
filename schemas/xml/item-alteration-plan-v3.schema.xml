@@ -1,0 +1,5 @@
+<itemAlterationPlan>
+  <level optional="true">Resulting absolute item level, required unless fixed</level>
+  <rarity optional="true">Configured target rarity, required unless fixed</rarity>
+  <additionalChanges optional="true">true or false, required unless fixed</additionalChanges>
+</itemAlterationPlan>

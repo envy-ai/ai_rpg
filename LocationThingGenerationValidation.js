@@ -56,7 +56,8 @@ function assertMinimumRarityCounts(actual, expected, label) {
 function validateGeneratedLocationThingBatch(parsedItems, {
     itemCount,
     sceneryCount,
-    rarityList
+    rarityList,
+    requireDescriptions = true
 } = {}) {
     if (!Array.isArray(parsedItems)) {
         throw new TypeError('Location things generation parsed batch must be an array.');
@@ -94,7 +95,7 @@ function validateGeneratedLocationThingBatch(parsedItems, {
             throw new Error(`Location things generation entry ${index + 1} must have a non-empty name.`);
         }
         const description = typeof entry.description === 'string' ? entry.description.trim() : '';
-        if (!description) {
+        if (requireDescriptions && !description) {
             throw new Error(`Location thing "${name}" must have a non-empty description.`);
         }
         const kind = typeof entry.itemOrScenery === 'string'

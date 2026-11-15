@@ -46,18 +46,22 @@ current inspection clears that error. Starting an explicit transition or managed
 activity invalidates obsolete inspection errors, so busy snapshots do not expose
 them. This adds no polling timer or readiness request outside existing callers.
 
-Strata header status inspection has a short five-second deadline only while no
-prompt is processing. `inspectWithPromptAwareDeadline(inspect, {hasActivePrompts,
-timeoutMs=5000})` passes no short abort signal when prompt work is already active.
-An idle inspection uses one timer that rechecks activity before aborting; if a
-prompt began meanwhile, the short deadline is waived for that inspection. The
-timer is cleared in `finally`, and no extra polling is introduced. Activity comes
-from `LLMClient.hasActivePrompts()`, including silent/non-stream completions and
-staged queue reservations between checkpoints. Existing Strata CLI/HTTP limits
-still apply. Idle deadline errors identify the status inspection and duration,
-carry `code: "LOCAL_LLM_STATUS_TIMEOUT"`, and preserve the original abort failure
-as their cause and in the displayed stack. Other readiness errors propagate
-unchanged.
+Strata header status inspection uses `StrataRuntime.inspectOwnedReadiness`, which
+checks the captured owner, instance, service containment, endpoint, model and
+HTTP start identity without joining the runtime's serialized prompt/start/stop
+operation queue. A completed invalid check still reports its original error.
+The separate five-second deadline applies only while no prompt is processing.
+`inspectWithPromptAwareDeadline(inspect, {hasActivePrompts, timeoutMs=5000})`
+passes no short abort signal when prompt work is already active. An idle
+inspection uses one timer that rechecks activity before aborting; if a prompt
+began meanwhile, the short deadline is waived. A deadline expiry is inconclusive:
+the controller returns `waiting` without a popup, and the existing header poll
+tries again. It never claims the model is running from a timeout. Late probe
+success after an abort is discarded. A prior completed readiness error remains
+visible until a successful current inspection clears it. The timer is cleared
+in `finally`, and no new poll is introduced. Activity includes silent completions and staged queue
+reservations. Existing Strata CLI/HTTP limits and strict readiness failures
+remain unchanged.
 
 Original explicit start/stop operation errors and stack traces remain separately
 latched until successful explicit recovery; status inspection cannot clear them.

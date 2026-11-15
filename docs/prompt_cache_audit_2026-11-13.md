@@ -219,3 +219,38 @@ Strata keeps one pinned prefix and does not park a conversation it leaves for a 
 ## Seasonal image vision prompt (2026-11-14)
 
 `generate_seasonal_image_vision` resumed only at Strata's 2,633-token root checkpoint on every run (~70.6k tokens, ~23 s to first token). Its rendered base-context prompt was sent as the text part of a content array together with the image; boundary markers are split only in string content, so the request was one large user message and diverged from every other prompt right after the system prompt. It also used `buildBasePromptContext` without the prepared NPC memories. It now uses `prepareBasePromptContext`, sends the rendered prompt as plain string content (same message split as other prompts) and attaches the image in a following user message after the task. Image requests still carry no `strata_prefix`, so they leave the pin in place. Location/region creation from user-uploaded images keeps the old array form; those are rare.
+
+## Invisible shared-prefix prefill (2026-11-14)
+
+The player action `request_165890`, starting at 16:12 UTC, exposed a separate
+progress gap. Before its first visible TinyBrain completion, a one-token
+shared-prefix priming request evaluated 73,512 prompt tokens: 2,633 reused and
+70,879 newly read, taking **25.110 seconds of native prefill**. The following
+78,961-token action reused 73,505 tokens and read 5,456 in **2.715 seconds**.
+Native evidence is in lines 170429 and 170433 of the Strata log linked above;
+termination trace rows 32626–32627 identify the priming transport.
+
+The application's `completion_667666` timing row records 25.358 seconds of
+preparation before dispatch and 2.806 seconds to first output afterward. The
+long preparation interval was real model prefill in the prime, rather than
+ordinary queue waiting. The main request's TTFT therefore understates total
+prefill when priming runs. The prime was non-streaming and its context work had
+no progress events, explaining why the green bar could disappear intermittently
+depending on whether a prime was needed.
+
+The prime also inherited `responseType: stream` from a streaming parent while
+requesting JSON. Reading `response.data.usage` then missed the unread JSON body's
+usage, weakening checkpoint verification. The fix streams primes when the
+parent enables context progress, feeds their measured context updates to the
+same progress row, and reads final usage. The one generated priming token does
+not enter response text, previews, character totals, callbacks or TTFT. Context
+counters reset before the actual request; grouped response totals remain intact.
+Non-streaming/progress-disabled primes explicitly request JSON with the normal
+request timeout. Deadline refreshes preserve the original displayed latency.
+
+These changes expose existing work and repair cache verification; they do not
+establish why the original prefix missed or claim that its 25 seconds of prefill
+has been eliminated. Main completion timing continues to classify priming as
+preparation. See [LLMClient](classes/LLMClient.md#prompt-progress-and-cancellation)
+for the transport and progress contract. Source changes require a game restart;
+no restart or live replay was performed for this investigation.

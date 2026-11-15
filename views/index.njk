@@ -1838,6 +1838,7 @@
                 <div class="modal__actions thing-stack-combiner-modal__actions">
                     <button type="button" class="button button-secondary" id="thingStackCombinerBackBtn">Back</button>
                     <button type="button" class="button button-secondary" id="thingStackCombinerClearBtn">Clear Selection</button>
+                    <button type="button" class="button button-secondary" id="thingStackCombinerDiscardBtn" hidden>Discard Review / Start New</button>
                     <button type="button" class="button button-secondary" id="thingStackCombinerCancelBtn">Cancel</button>
                     <button type="button" class="button button-primary" id="thingStackCombinerNextBtn">Next</button>
                 </div>
@@ -3482,6 +3483,8 @@
     <script src="/js/item-charges.js"></script>
     <script src="/js/ability-attachments.js"></script>
     <script src="/js/item-catalogue.js"></script>
+    <script src="/js/item-family-collections.js"></script>
+    <script src="/js/item-family-migration.js"></script>
     <script src="/js/chat.js"></script>
     <script src="/js/mobile-adventure-nav.js"></script>
     <script defer src="/js/vehicle-overlay.js"></script>
@@ -3494,6 +3497,7 @@
     <script src="{{ script }}"></script>
     {% endfor %}{% endfor %}{% endif %}
     <script>
+        window.itemFamilyCapabilities = {{ (itemFamilyCapabilities or {}) | dump | safe }};
         window.currentSetting = {{ (currentSetting or {}) | dump | safe }};
         window.NPC_VIEW_POINT_POOL_FORMULAS = {{ (pointPoolFormulas or {}) | dump | safe }};
         window.rarityDefinitions = {{ (rarityDefinitions or []) | dump | safe }};
@@ -3803,9 +3807,9 @@
                 existing.remove();
             }
 
-            const resolvedText = typeof countBadgeText === 'string' && countBadgeText.trim()
+            const resolvedText = element.dataset.imageGroupCount || (typeof countBadgeText === 'string' && countBadgeText.trim()
                 ? countBadgeText.trim()
-                : (typeof element?.dataset?.imageCountBadge === 'string' ? element.dataset.imageCountBadge.trim() : '');
+                : (typeof element?.dataset?.imageCountBadge === 'string' ? element.dataset.imageCountBadge.trim() : ''));
 
             if (!resolvedText) {
                 return;
@@ -3813,7 +3817,12 @@
 
             const badge = document.createElement('span');
             badge.className = 'thing-count-badge';
-            badge.textContent = resolvedText;
+            if (element.dataset.imageLevelBadge) {
+                const level = document.createElement('small');
+                level.className = 'thing-level-badge';
+                level.textContent = element.dataset.imageLevelBadge;
+                badge.append(level, document.createTextNode(resolvedText));
+            } else badge.textContent = resolvedText;
             badge.setAttribute('aria-hidden', 'true');
             element.appendChild(badge);
         }
@@ -4371,6 +4380,7 @@
                     src: url, alt: altText || '', placeholderHtml: computedPlaceholderMarkup,
                     errorHtml: `<div class="${placeholderClass}" role="img">${placeholderIcon}</div>`,
                     draggable: normalizedEntityType === 'thing' ? false : null,
+                    onError: () => { applyBadgesOverlay(); syncRenderProgressOverlay(); },
                     onImage: img => {
                         if (!enableLightbox) return;
                         img.dataset.lightboxImage = img.src;
@@ -8934,7 +8944,7 @@
         function openThingContextMenu({ menu, button, card, menuHost }) {
             if (!(menu instanceof HTMLElement) || !(button instanceof HTMLElement) || !(card instanceof HTMLElement) || !(menuHost instanceof HTMLElement)) return;
             const popup = new window.AIRPG_WIDGETS.AnchoredPopup(menu, {
-                trigger: button, portalTarget: document.body,
+                trigger: button, portalTarget: button.closest('dialog:modal') || window.AIRPG_MODAL_STACK?.top || document.body,
                 position: () => positionFloatingThingContextMenu(menu, button),
                 onOpen: () => {
                     menu.classList.add('entity-context-menu--floating');
@@ -9130,6 +9140,7 @@
                 updateCraftingActionState();
             }
 
+            window.AIRPG_ITEM_FAMILY_COLLECTIONS.transferSucceeded();
             return result;
         }
 
@@ -9218,6 +9229,7 @@
                 console.warn('Failed to refresh party after moving item to inventory:', partyError);
             }
 
+            window.AIRPG_ITEM_FAMILY_COLLECTIONS.transferSucceeded();
             return result;
         }
 
@@ -9443,7 +9455,7 @@
             }
 
             return applyThingMutationResult(result, options, {
-                removeThingIds: [thing.id]
+                removeThingIds: !result.noChanges && !result.things?.some(entry => entry.id === thing.id) ? [thing.id] : []
             });
         }
 
@@ -10285,6 +10297,16 @@
                 menu.appendChild(deleteButton);
             }
 
+            card.addEventListener('contextmenu', event => {
+                event.preventDefault(); event.stopPropagation();
+                closeThingContextMenu(); openThingContextMenu({ menu, button, card, menuHost });
+            });
+            card.addEventListener('keydown', event => {
+                if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+                event.preventDefault(); event.stopPropagation();
+                closeThingContextMenu(); openThingContextMenu({ menu, button, card, menuHost });
+                menu.querySelector('button:not(:disabled)')?.focus();
+            });
             button.addEventListener('click', (event) => {
                 event.stopPropagation();
                 suppressContextTooltipsForTouch();
@@ -14430,6 +14452,7 @@
             const modules = getLooseModuleWorkbenchModules();
             renderThingCollectionPanel({
                 items: modules,
+                onVisibleItems: items => { moduleWorkbenchState.inventoryLookup = new Map(items.map(item => [item.id, item])); },
                 panelKey: 'moduleWorkbenchInventory',
                 grid: moduleWorkbenchInventoryGrid,
                 empty: moduleWorkbenchInventoryEmpty,
@@ -14479,6 +14502,10 @@
                             }
                             card.addEventListener('dragstart', handleModuleWorkbenchModuleDragStart);
                             card.addEventListener('dragend', handleModuleWorkbenchModuleDragEnd);
+                            card.addEventListener('keydown', event => {
+                                if (event.target !== card || (event.key !== 'Enter' && event.key !== ' ')) return;
+                                event.preventDefault(); card.click();
+                            });
                             card.addEventListener('click', async (event) => {
                                 if (event.target?.closest?.('button, a, input, select, textarea, .entity-context-menu-button, .thing-card-menu-button')) {
                                     return;
@@ -14506,6 +14533,11 @@
                             });
                         }
                     });
+                    const dispose = built.dispose;
+                    built.dispose = () => {
+                        if (moduleWorkbenchState.cardRefs.get(clone.id) === built.card) moduleWorkbenchState.cardRefs.delete(clone.id);
+                        dispose?.();
+                    };
                     return built;
                 }
             });
@@ -24178,9 +24210,11 @@
             return window.currentPlayerData || null;
         }
 
-        function createThingStackCombinerCard(item, index, selectedId) {
-            const card = document.createElement('button');
-            card.type = 'button';
+        function createThingStackCombinerCard(item, index, selectedId, options = {}) {
+            const migration = Boolean(thingStackCombinerState?.migration);
+            const card = document.createElement(migration ? 'div' : 'button');
+            if (migration) { card.setAttribute('role', 'button'); card.tabIndex = 0; }
+            else card.type = 'button';
             const listeners = new AbortController();
             card.className = 'thing-stack-combiner-card';
             card.dataset.thingId = item.id || '';
@@ -24206,24 +24240,38 @@
                 })
             });
 
+            window.AIRPG_ITEM_FAMILY_COLLECTIONS.levelBadge(image, item.level);
+
             const name = document.createElement('div');
             name.className = 'thing-stack-combiner-card__name';
             name.textContent = item.name || 'Item';
 
             card.appendChild(image);
             card.appendChild(name);
-            card.addEventListener('click', () => {
-                if (thingStackCombinerState?.busy) {
-                    return;
-                }
+            const choose = () => {
+                if (thingStackCombinerState?.busy || options.disabled) return;
+                if (options.onSelect) { options.onSelect(item); return; }
+                if (migration) { window.AIRPG_ITEM_FAMILY_MIGRATION.choose(item.id); return; }
                 thingStackCombinerState.selections.set(index, item.id);
                 renderThingStackCombinerModal();
+            };
+            card.addEventListener('click', event => {
+                if (event.target.closest('.entity-context-menu-button, .entity-context-menu')) return;
+                choose();
+            }, { signal: listeners.signal });
+            card.addEventListener('keydown', event => {
+                if (event.target !== card || (event.key !== 'Enter' && event.key !== ' ')) return;
+                event.preventDefault(); choose();
             }, { signal: listeners.signal });
             bindThingTooltip(card, item, {
                 equipmentOwner: getThingStackCombinerEquipmentOwner,
                 signal: listeners.signal
             });
-            return { element: card, dispose: () => listeners.abort() };
+            const built = { element: card, dispose: () => {
+                if (thingMenuState.card === card) closeThingContextMenu();
+                listeners.abort();
+            } };
+            return migration && !options.onSelect ? window.AIRPG_ITEM_FAMILY_MIGRATION.decorateCard(built, item) : built;
         }
 
         function updateThingStackCombinerActions() {
@@ -24261,7 +24309,10 @@
 
         function renderThingStackCombinerModal() {
             const group = getThingStackCombinerCurrentGroup();
-            if (!thingStackCombinerModal || !group) {
+            if (!thingStackCombinerModal || (!group && !thingStackCombinerState?.migration)) return;
+            if (thingStackCombinerState.migration) {
+                updateThingStackCombinerActions();
+                window.AIRPG_ITEM_FAMILY_MIGRATION.renderExtras(group, stackKeeperChoiceView);
                 return;
             }
 
@@ -24283,7 +24334,7 @@
             updateThingStackCombinerActions();
         }
 
-        function openThingStackCombinerModal({ groups = [], panelKey = '', contextOptions = {} } = {}) {
+        function openThingStackCombinerModal({ groups = [], panelKey = '', contextOptions = {}, migration = false } = {}) {
             if (!thingStackCombinerModal || !npcModalBackdrop) {
                 throw new Error('Item stack combiner modal is unavailable.');
             }
@@ -24293,8 +24344,12 @@
                 selections: new Map(),
                 panelKey,
                 contextOptions: contextOptions || {},
+                migration,
                 busy: false
             };
+            thingStackCombinerClearBtn.hidden = false;
+            thingStackCombinerBackBtn.hidden = false;
+            thingStackCombinerCancelBtn.textContent = 'Cancel';
             setThingStackCombinerStatus('', '');
             renderThingStackCombinerModal();
             window.AIRPG_MODAL_STACK.setVisible(thingStackCombinerModal, true);
@@ -24307,8 +24362,10 @@
                 return;
             }
             window.AIRPG_MODAL_STACK.setVisible(thingStackCombinerModal, false);
+            const wasMigration = Boolean(thingStackCombinerState?.migration);
             stackKeeperChoiceView?.clear();
             thingStackCombinerState = null;
+            if (wasMigration) window.AIRPG_ITEM_FAMILY_MIGRATION.closed();
             setThingStackCombinerStatus('', '');
             hideNpcBackdropIfNoSharedModalOpen();
         }
@@ -24373,6 +24430,7 @@
         }
 
         function advanceThingStackCombiner() {
+            if (thingStackCombinerState?.migration) { window.AIRPG_ITEM_FAMILY_MIGRATION.next(); return; }
             if (!thingStackCombinerState || thingStackCombinerState.busy) {
                 return;
             }
@@ -24397,7 +24455,7 @@
             renderThingStackCombinerModal();
         });
         thingStackCombinerClearBtn?.addEventListener('click', () => {
-            if (!thingStackCombinerState || thingStackCombinerState.busy) {
+            if (!thingStackCombinerState || thingStackCombinerState.busy || thingStackCombinerState.migration) {
                 return;
             }
             thingStackCombinerState.selections.delete(thingStackCombinerState.index);
@@ -24414,6 +24472,51 @@
         thingStackCombinerCloseBtn?.addEventListener('click', () => {
             if (!thingStackCombinerState?.busy) {
                 closeThingStackCombinerModal();
+            }
+        });
+
+        window.AIRPG_MODAL_STACK.configure(thingStackCombinerModal, {
+            onDismiss: () => { if (!thingStackCombinerState?.busy) closeThingStackCombinerModal(); },
+            canDismiss: () => !thingStackCombinerState?.busy
+        });
+        window.AIRPG_ITEM_FAMILY_MIGRATION.initialize({
+            modal: thingStackCombinerModal,
+            state: () => thingStackCombinerState,
+            open: openThingStackCombinerModal,
+            close: closeThingStackCombinerModal,
+            render: renderThingStackCombinerModal,
+            status: setThingStackCombinerStatus,
+            card: createThingStackCombinerCard,
+            async refresh() {
+                await window.refreshInventory?.();
+                await window.loadCurrentLocation?.();
+                await window.refreshParty?.();
+                window.itemCataloguePanel?.activate();
+            },
+            lockMenu(card, item, { locked, disabled, onToggle }) {
+                const menu = document.createElement('div');
+                menu.className = 'entity-context-menu thing-card-menu';
+                const action = document.createElement('button');
+                action.type = 'button'; action.className = 'entity-context-menu-item thing-card-menu-item';
+                action.textContent = locked ? 'Unlock' : 'Lock'; action.disabled = disabled;
+                menu.append(action);
+                const button = document.createElement('button');
+                button.type = 'button'; button.className = 'entity-context-menu-button thing-card-menu-button';
+                button.textContent = '•••'; button.setAttribute('aria-label', `${locked ? 'Unlock' : 'Lock'} ${item.name}`);
+                button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false');
+                wireContextMenuButtonTooltipSuppression(button);
+                const show = event => {
+                    event.preventDefault(); event.stopPropagation();
+                    openThingContextMenu({ menu, button, card, menuHost: card });
+                    if (event.type === 'keydown') action.focus();
+                };
+                button.addEventListener('click', show);
+                card.addEventListener('contextmenu', show);
+                card.addEventListener('keydown', event => {
+                    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) show(event);
+                });
+                action.addEventListener('click', event => { event.stopPropagation(); closeThingContextMenu(); onToggle(); });
+                card.append(button, menu);
             }
         });
 
@@ -24734,7 +24837,7 @@
             const resolvedViewMode = normalizeThingListViewMode(options.viewMode);
             const slotInfo = getThingSlotInfo(thing);
             const tableConfig = normalizeThingTableConfig(options.tableConfig);
-            const thingLightboxDataProvider = createThingLightboxDataProvider(thing, {
+            const thingLightboxDataProvider = options.groupPresentation ? null : createThingLightboxDataProvider(thing, {
                 ...(options.tooltipOptions || {}),
                 lightboxActions: options.lightboxActions
             });
@@ -24759,7 +24862,7 @@
                 if (equipped) {
                     row.classList.add('is-equipped');
                 }
-                wireThingChargeDrop(row, thing, options);
+                if (!options.groupPresentation) wireThingChargeDrop(row, thing, options);
 
                 const iconCell = document.createElement('td');
                 iconCell.className = 'thing-table-row__icon-cell';
@@ -24774,6 +24877,7 @@
                     altText: thing?.name || 'Item',
                     placeholderIcon: normalizedThingType === 'scenery' ? '🏞️' : '🎁',
                     placeholderClass: 'entity-icon-placeholder location-entity-placeholder',
+                    enableLightbox: !options.groupPresentation,
                     lightboxDataProvider: thingLightboxDataProvider,
                     badges: [],
                     countBadgeText: getThingCountBadgeText(thing)
@@ -24790,7 +24894,7 @@
                 });
                 applyRarityClass(name, thing?.rarity);
                 content.appendChild(name);
-                if (thing.chargePool) {
+                if (thing.chargePool && !options.groupPresentation) {
                     const charge = document.createElement('small');
                     charge.className = 'item-charge-card-label';
                     charge.textContent = `${thing.chargePool.amount} / ${thing.chargePool.capacity} ${thing.chargePool.unit || (thing.chargePool.mode === 'discrete' ? 'rounds' : 'charge')}`;
@@ -24835,7 +24939,7 @@
                 utilities.className = 'thing-table-row__utilities';
                 const utilitiesInner = document.createElement('div');
                 utilitiesInner.className = 'thing-table-row__utilities-inner';
-                const actionIcons = buildThingActionIconList(thing, { hostElement: row });
+                const actionIcons = options.groupPresentation ? null : buildThingActionIconList(thing, { hostElement: row });
                 if (actionIcons) {
                     utilitiesInner.appendChild(actionIcons);
                 }
@@ -24870,6 +24974,7 @@
                     bindThingTooltip(row, thing, options.tooltipOptions || {});
                 }
 
+                window.AIRPG_ITEM_FAMILY_COLLECTIONS.levelBadge(icon, thing.level);
                 return { card: row, icon, name, slotInfo, controlsHost: utilitiesInner, equipmentControlsHost };
             }
 
@@ -24892,7 +24997,7 @@
                 if (equipped) {
                     tile.classList.add('is-equipped');
                 }
-                wireThingChargeDrop(tile, thing, options);
+                if (!options.groupPresentation) wireThingChargeDrop(tile, thing, options);
 
                 const icon = document.createElement('div');
                 icon.className = 'entity-icon inventory-icon thing-grid-tile__icon';
@@ -24905,13 +25010,14 @@
                     altText: thing?.name || 'Item',
                     placeholderIcon: normalizedThingType === 'scenery' ? '🏞️' : '🎁',
                     placeholderClass: 'entity-icon-placeholder location-entity-placeholder',
+                    enableLightbox: !options.groupPresentation,
                     lightboxDataProvider: thingLightboxDataProvider,
-                    badges: getThingCollectionImageBadges(thing, { viewMode: resolvedViewMode }),
+                    badges: options.groupPresentation ? [] : getThingCollectionImageBadges(thing, { viewMode: resolvedViewMode }),
                     countBadgeText: getThingCountBadgeText(thing)
                 });
 
                 tile.appendChild(icon);
-                if (thing.chargePool) {
+                if (thing.chargePool && !options.groupPresentation) {
                     tile.title = `${thing.chargePool.amount} / ${thing.chargePool.capacity} ${thing.chargePool.unit || 'charge'}`;
                 }
 
@@ -24935,6 +25041,7 @@
                     bindThingTooltip(tile, thing, options.tooltipOptions || {});
                 }
 
+                window.AIRPG_ITEM_FAMILY_COLLECTIONS.levelBadge(icon, thing.level);
                 return { card: tile, icon, name: null, slotInfo, controlsHost: tile };
             }
 
@@ -24960,7 +25067,7 @@
                 card.classList.add('is-equipped');
             }
 
-            wireThingChargeDrop(card, thing, options);
+            if (!options.groupPresentation) wireThingChargeDrop(card, thing, options);
 
             const icon = document.createElement('div');
             icon.className = 'entity-icon inventory-icon';
@@ -24972,8 +25079,9 @@
                 altText: thing?.name || 'Item',
                 placeholderIcon: normalizedThingType === 'scenery' ? '🏞️' : '🎁',
                 placeholderClass: 'entity-icon-placeholder location-entity-placeholder',
-                lightboxDataProvider: thingLightboxDataProvider,
-                badges: getThingCollectionImageBadges(thing, { viewMode: resolvedViewMode }),
+                enableLightbox: !options.groupPresentation,
+                    lightboxDataProvider: thingLightboxDataProvider,
+                badges: options.groupPresentation ? [] : getThingCollectionImageBadges(thing, { viewMode: resolvedViewMode }),
                 countBadgeText: getThingCountBadgeText(thing)
             });
 
@@ -24986,14 +25094,14 @@
 
             card.appendChild(icon);
             card.appendChild(name);
-            if (thing.chargePool) {
+            if (thing.chargePool && !options.groupPresentation) {
                 const charge = document.createElement('small');
                 charge.className = 'item-charge-card-label';
                 charge.textContent = `${thing.chargePool.amount} / ${thing.chargePool.capacity} ${thing.chargePool.unit || (thing.chargePool.mode === 'discrete' ? 'rounds' : 'charge')}`;
                 card.appendChild(charge);
             }
 
-            if (slotInfo.slotLabel) {
+            if (slotInfo.slotLabel && !options.groupPresentation) {
                 const slotBadge = document.createElement('div');
                 slotBadge.className = 'inventory-slot-tag';
                 slotBadge.textContent = slotInfo.slotLabel;
@@ -25020,8 +25128,135 @@
                 bindThingTooltip(card, thing, options.tooltipOptions || {});
             }
 
+            window.AIRPG_ITEM_FAMILY_COLLECTIONS.levelBadge(icon, thing.level);
             return { card, icon, name, slotInfo };
         }
+
+        let itemFamilyTouchDragState = null;
+        window.AIRPG_ITEM_FAMILY_COLLECTIONS.initialize({
+            wireTouch(card, { prepare, drop, signal }) {
+                const cancel = ({ suppressClick = false } = {}) => {
+                    const state = itemFamilyTouchDragState;
+                    if (!state || state.card !== card) return;
+                    itemFamilyTouchDragState = null;
+                    releaseModalInventoryTouchPointerCapture(state);
+                    state.ghost?.remove(); card.classList.remove('is-touch-dragging');
+                    document.body.classList.remove('thing-touch-drag-active');
+                    if (suppressClick) {
+                        card.dataset.touchDragSuppressClick = 'true';
+                        setTimeout(() => { delete card.dataset.touchDragSuppressClick; }, 350);
+                    }
+                };
+                signal.addEventListener('abort', () => cancel(), { once: true });
+                wireTouchDragGestureCard(card, {
+                    wiredDatasetKey: 'familyTouchDragWired',
+                    // Preserve the app's narrow-mobile scroll-first item gesture.
+                    isEligible: () => !isNarrowMobileViewport(),
+                    getState: () => itemFamilyTouchDragState,
+                    setState: value => { itemFamilyTouchDragState = value; },
+                    isOtherDragActive: () => Boolean(modalInventoryTouchDragState),
+                    buildStateFields: () => ({ card }),
+                    beginDrag(state) {
+                        state.dragStarted = true; state.snapshot = prepare();
+                        state.ghost = createModalInventoryTouchDragGhost(card);
+                        (card.closest('dialog:modal') || window.AIRPG_MODAL_STACK?.top || document.body).append(state.ghost);
+                        card.classList.add('is-touch-dragging'); document.body.classList.add('thing-touch-drag-active');
+                        window.floatingTooltipController?.hide(); positionModalInventoryTouchDragGhost(state);
+                    },
+                    onDragMove: () => {},
+                    cancelDrag: cancel,
+                    finishDrop: state => drop(document.elementFromPoint(state.currentX, state.currentY), state.snapshot)
+                });
+            },
+            count: normalizeThingDisplayCount,
+            contextMenuFor: root => root.contains(thingMenuState.card) ? thingMenuState.openMenu : null,
+            renderCount: element => renderThingCountOverlay(element),
+            rarityRank: key => thingRaritySortRankByKey.get(normalizeRarityKey(key)) ?? -1,
+            rarityColor: key => rarityInfoByKey.get(normalizeRarityKey(key))?.color || '#94a3b8',
+            buildParent: (item, options) => buildThingCollectionEntry(item, {
+                viewMode: options.viewMode, tableConfig: options.tableConfig,
+                groupPresentation: true, enableTooltip: false, focusable: true
+            }),
+            holder(item, panelKey) {
+                if (item.holder?.id && item.holder.type) return { type: item.holder.type, id: item.holder.id };
+                if (item.barterSourceSide === 'merchant') return { type: 'barter', id: currentBarterNpcId };
+                if (item.barterSourceSide === 'player') return { type: 'player', id: window.currentPlayerData?.id };
+                const metadata = item.metadata || {};
+                if (metadata.containerId) return { type: 'container', id: metadata.containerId };
+                if (panelKey === 'containerContents') return { type: 'container', id: currentThingContainerId };
+                if (panelKey === 'npcInventory') return { type: currentNpcInventoryNpcId === window.currentPlayerData?.id ? 'player' : 'npc', id: currentNpcInventoryNpcId };
+                if (panelKey === 'locationItems' || panelKey === 'locationScenery') return { type: 'location', id: currentLocationThingCollections.locationId || window.lastRenderedLocation?.id };
+                if (item.craftingSourceType === 'location' || item.moduleWorkbenchSourceType === 'location') return { type: 'location', id: currentLocationThingCollections.locationId || window.lastRenderedLocation?.id };
+                if (metadata.ownerId) return { type: metadata.ownerType === 'npc' ? 'npc' : 'player', id: metadata.ownerId };
+                if (panelKey === 'moduleWorkbenchInventory' && ['npc-inventory', 'npc-equipment'].includes(moduleWorkbenchState.options?.context)) {
+                    const ownerId = moduleWorkbenchState.options?.npcId || currentNpcInventoryNpcId;
+                    return { type: ownerId === window.currentPlayerData?.id ? 'player' : 'npc', id: ownerId };
+                }
+                if (panelKey === 'craftingInventory' || panelKey === 'moduleWorkbenchInventory' || panelKey === 'containerPlayerInventory') return { type: 'player', id: window.currentPlayerData?.id };
+                throw new Error(`Cannot resolve real holder for item ${item.id} in collection ${panelKey}.`);
+            },
+            async freshness(group) {
+                const response = await fetch('/api/things/bulk-transfer/preview', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ sourceHolder: group.holder, members: group.members.map(item => ({ thingId: item.id, count: normalizeThingDisplayCount(item) })) })
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error([result.error || `Transfer preview failed (${response.status}).`, result.field, result.fix].filter(Boolean).join(' '));
+                return { gameEpoch: result.gameEpoch, freshnessToken: result.freshnessToken };
+            },
+            destination(target, group) {
+                if (!(target instanceof Element)) return null;
+                if (target.closest('.crafting-slot, .thing-module-drop-target, .module-workbench__slot, .item-charge-drop-hover, .npc-view-equipment-slot, [data-equipment-slot]')) return null;
+                const targetThingId = target.closest('.thing-collection-entry')?.dataset.thingId;
+                const targetThing = targetThingId && thingDataCache.get(targetThingId);
+                if (targetThing?.chargePool?.mode === 'discrete' && targetThing.chargePool.ammoType && group.members.some(item => item.ammoType)) return null;
+                const barterGrid = target.closest('#barterPlayerGrid, #barterMerchantGrid');
+                if (barterGrid) return { barterSide: barterGrid.id === 'barterPlayerGrid' ? 'player' : 'merchant' };
+                const container = target.closest('.thing-container-drop-target');
+                if (container?.dataset.thingId) return { type: 'container', id: container.dataset.thingId };
+                if (target.closest('#containerContentsGrid, #containerContentsPanel')) return { type: 'container', id: currentThingContainerId };
+                if (target.closest('#containerPlayerInventoryGrid, #containerPlayerInventoryPanel')) return { type: 'player', id: window.currentPlayerData?.id };
+                const owner = target.closest('.inventory-drop-target');
+                if (owner?.dataset.ownerId) return { type: owner.dataset.ownerType, id: owner.dataset.ownerId };
+                if (target.closest('#npcInventoryGrid, #npcInventoryPanel')) return { type: currentNpcInventoryNpcId === window.currentPlayerData?.id ? 'player' : 'npc', id: currentNpcInventoryNpcId };
+                if (target.closest('.thing-type-drop-target')?.dataset.dropTargetType === 'scenery') return null;
+                if (target.closest('#locationItemsGrid, .thing-type-drop-target') || (!target.closest('.modal__dialog') && group.holder.type !== 'location' && group.holder.type !== 'barter')) return { type: 'location', id: window.lastRenderedLocation?.id || window.currentPlayerData?.currentLocation };
+                return null;
+            },
+            async stageBarter(group, side) {
+                if (!group.members.every(item => item.barterSourceSide)) throw new Error('Open the trade inventory to stage a group for barter.');
+                const changes = group.members.map(item => {
+                    const pendingCopy = Boolean(item.barterIsPendingCopy);
+                    if ((pendingCopy && side !== item.barterSourceSide) || (!pendingCopy && side === item.barterSourceSide)) throw new Error('Drop this group on the other trade column.');
+                    const offer = getBarterOfferById(item.barterSourceSide, item.id);
+                    if (!offer || (!pendingCopy && isBarterOfferUnavailable(offer, item.barterSourceSide))) throw new Error(`${item.name} is unavailable for trade. Expand the group to select eligible items.`);
+                    const quantity = normalizeThingDisplayCount(item);
+                    const cart = getBarterCartForSide(item.barterSourceSide);
+                    if (pendingCopy ? (cart.get(item.id) || 0) < quantity : getBarterOfferCount(offer) - (cart.get(item.id) || 0) < quantity) throw new Error('The trade quantities changed. Refresh the trade and try again.');
+                    return { item, quantity, pendingCopy };
+                });
+                changes.forEach(({ item, quantity, pendingCopy }) => applyBarterCartDelta(item.barterSourceSide, item.id, quantity, pendingCopy ? 'remove' : 'add'));
+                renderBarterModal();
+            },
+            async applyTransfer(result) {
+                result.things?.forEach(cacheThingData);
+                await window.refreshInventory?.();
+                await window.loadCurrentLocation?.();
+                await window.refreshParty?.();
+                if (currentThingContainerId && !thingContainerModal.hidden) {
+                    const payload = await fetchThingContainerPayload(currentThingContainerId);
+                    applyThingContainerPayload(payload);
+                }
+                if (currentNpcInventoryNpcId && !npcInventoryModal.hidden) {
+                    const response = await fetch(`/api/npcs/${encodeURIComponent(currentNpcInventoryNpcId)}`);
+                    const payload = await response.json();
+                    if (!response.ok || !payload.success) throw new Error(payload.error || 'Could not refresh the destination inventory.');
+                    const actor = payload.npc || payload.player;
+                    if (actor?.inventory) { currentNpcInventory = actor.inventory; renderNpcInventory(actor.inventory); }
+                }
+                document.dispatchEvent(new Event('inventory:updated'));
+            }
+        });
 
         function renderThingCollectionPanel({
             items = [],
@@ -25045,6 +25280,7 @@
             enableEquipmentFilters = false,
             keepGridVisibleWhenEmpty = false,
             tableConfig = null,
+            onVisibleItems = null,
             buildCard
         } = {}) {
             if (!grid) {
@@ -25071,6 +25307,10 @@
                 aiSearchState
             });
             const filteredItems = filterThingCollection(sortedItems, filters, { enableEquipmentFilters });
+            if (onVisibleItems !== null) {
+                if (typeof onVisibleItems !== 'function') throw new TypeError('Thing collection onVisibleItems must be a function.');
+                onVisibleItems(filteredItems);
+            }
             if (panelKey) {
                 thingListVisibleItemsByPanelKey.set(panelKey, filteredItems);
                 updateThingListCombineButtonState(panelKey);
@@ -25111,18 +25351,27 @@
                 { id: 'utilities', label: 'Actions' }
             ].map(column => ({ ...column, colClass: `thing-table__col thing-table__col--${column.id}`, headerClass: `thing-table__head-cell thing-table__head-cell--${column.id}` }));
             view.render({
-                items: filteredItems, totalCount: sortedItems.length, mode: viewMode,
-                countText: formatThingListCountText({ filteredCount: filteredItems.length, totalCount: sortedItems.length, singularLabel, pluralLabel, filtersApplied }),
+                items: window.AIRPG_ITEM_FAMILY_COLLECTIONS.group(filteredItems, panelKey),
+                totalCount: window.AIRPG_ITEM_FAMILY_COLLECTIONS.enabled() ? sortedItems.reduce((sum, item) => sum + normalizeThingDisplayCount(item), 0) : sortedItems.length,
+                mode: viewMode,
+                countText: formatThingListCountText({
+                    filteredCount: window.AIRPG_ITEM_FAMILY_COLLECTIONS.enabled() ? filteredItems.reduce((sum, item) => sum + normalizeThingDisplayCount(item), 0) : filteredItems.length,
+                    totalCount: window.AIRPG_ITEM_FAMILY_COLLECTIONS.enabled() ? sortedItems.reduce((sum, item) => sum + normalizeThingDisplayCount(item), 0) : sortedItems.length,
+                    singularLabel, pluralLabel, filtersApplied }),
                 emptyText: sortedItems.length === 0 ? emptyMessage : filteredEmptyMessage,
                 keepVisibleWhenEmpty: keepGridVisibleWhenEmpty, columns, showHeaders: normalizedTableConfig.showHeaders,
-                renderItem: item => {
-                    const built = typeof buildCard === 'function'
-                        ? buildCard(item, { viewMode, tableConfig: normalizedTableConfig })
-                        : buildThingCollectionEntry(item, { viewMode, tableConfig: normalizedTableConfig });
-                    return built?.card ? { element: built.card, ...(built.dispose ? { dispose: built.dispose } : {}) } : null;
-                }
+                renderItem: item => window.AIRPG_ITEM_FAMILY_COLLECTIONS.renderEntry(item, {
+                    grid, viewMode, tableConfig: normalizedTableConfig,
+                    buildNative: member => {
+                        const built = typeof buildCard === 'function'
+                            ? buildCard(member, { viewMode, tableConfig: normalizedTableConfig })
+                            : buildThingCollectionEntry(member, { viewMode, tableConfig: normalizedTableConfig });
+                        return built?.card ? { element: built.card, ...(built.dispose ? { dispose: built.dispose } : {}) } : null;
+                    }
+                })
             });
 
+            if (countEl && window.AIRPG_ITEM_FAMILY_COLLECTIONS.enabled()) countEl.dataset.visibleCount = String(filteredItems.reduce((sum, item) => sum + normalizeThingDisplayCount(item), 0));
             return filteredItems;
         }
 
@@ -27301,6 +27550,7 @@
                         console.warn('Failed to refresh inventory after container move:', error);
                     }
                 }
+                window.AIRPG_ITEM_FAMILY_COLLECTIONS.transferSucceeded();
                 return payload;
             } finally {
                 thingContainerMoveInFlightIds.delete(thingId);
@@ -28342,6 +28592,7 @@
             const safeItems = Array.isArray(craftingInventoryAllItems) ? craftingInventoryAllItems : [];
             renderThingCollectionPanel({
                 items: safeItems,
+                onVisibleItems: items => { craftingInventoryLookup = new Map(items.map(item => [item.id, item])); },
                 panelKey: 'craftingInventory',
                 grid: craftingInventoryGrid,
                 empty: craftingInventoryEmpty,
@@ -28455,6 +28706,11 @@
                             }
                         }
                     });
+                    const dispose = built.dispose;
+                    built.dispose = () => {
+                        if (craftingInventoryCardRefs.get(clone.id) === built.card) craftingInventoryCardRefs.delete(clone.id);
+                        dispose?.();
+                    };
                     return built;
                 }
             });
@@ -36393,6 +36649,8 @@
                 return;
             }
             element.classList.add('inventory-drop-target');
+            element.dataset.ownerId = ownerId;
+            element.dataset.ownerType = ownerType;
 
             element.addEventListener('dragover', (event) => {
                 if (!draggedLocationThing) return;
@@ -40481,7 +40739,7 @@
 
             const renderQuestPanel = (activeQuests = [], completedQuests = []) => {
                 if (questDisplayDisposed) return;
-                const sortByRecency = (quests) => {
+                const sortByRecency = (quests, { mainQuestFirst = false } = {}) => {
                     if (!Array.isArray(quests)) {
                         return [];
                     }
@@ -40502,6 +40760,10 @@
                             created: toTime(quest?.createdAt)
                         }))
                         .sort((a, b) => {
+                            if (mainQuestFirst) {
+                                const mainQuestPriority = Number(Boolean(b.quest?.questLineId)) - Number(Boolean(a.quest?.questLineId));
+                                if (mainQuestPriority) return mainQuestPriority;
+                            }
                             if (b.updated !== a.updated) {
                                 return b.updated - a.updated;
                             }
@@ -40513,7 +40775,7 @@
                         .map(entry => entry.quest);
                 };
 
-                const sortedActive = sortByRecency(activeQuests);
+                const sortedActive = sortByRecency(activeQuests, { mainQuestFirst: true });
                 const sortedCompleted = sortByRecency(completedQuests);
 
                 if (activeCollection) {

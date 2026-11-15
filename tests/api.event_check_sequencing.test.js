@@ -15,22 +15,14 @@ function sourceBetween(startMarker, endMarker) {
     return apiSource.slice(start, end);
 }
 
-test('player-action event, need-bar, and quest checks launch concurrently with staggered starts', () => {
+test('player-action quest and maintenance phases run after applied event checks', () => {
     const source = sourceBetween(
         'const textToCheck = stripHiddenNotesFromText(aiResponse);',
         "} catch (eventError) {"
     );
-    const eventPromiseIndex = source.indexOf('const eventCheckPromise = Events.runEventChecks({');
-    const questPromiseIndex = source.indexOf('const questCheckPromise = Events.runAfterPromptLaunchDelay(');
-
-    assert.notEqual(eventPromiseIndex, -1, 'Unable to locate immediate event-check promise.');
-    assert.notEqual(questPromiseIndex, -1, 'Unable to locate delayed quest-check promise.');
-    assert.ok(eventPromiseIndex < questPromiseIndex, 'event checks should be launched before delayed quest checks are scheduled.');
-    assert.match(source, /const promptLaunchStaggerMs = Events\.resolvePromptLaunchStaggerMs\(\);/);
-    assert.match(source, /promptLaunchStaggerMs \* 2/);
-    assert.match(source, /const \[eventCheckOutcome, questCheckOutcome\] = await Promise\.all\(\[/);
-    assert.match(source, /eventResult = eventCheckOutcome;/);
-    assert.match(source, /questResult = questCheckOutcome;/);
+    assert.match(source, /eventResult = await Events\.runEventChecks\(\{[\s\S]*?suppressHousekeeping:\s*true/);
+    assert.match(source, /questResult = await runQuestBeforeMaintenance\(eventResult,[\s\S]*?runAutomaticMaintenancePrompts/);
+    assert.doesNotMatch(source, /questCheckPromise|Promise\.all\(/);
 });
 
 test('XML event path sequences owned need-bar prompts and staggers independent ones', () => {
@@ -127,7 +119,8 @@ test('quest objective event signal forces at most one quest check and resets its
     );
 
     assert.match(source, /Events\.eventResultIndicatesAnyQuestObjectivesCompleted\(eventResult\)/);
-    assert.match(source, /questResult = await Events\.resolveEventSignaledQuestCheck\(\{[\s\S]*?eventResult,[\s\S]*?existingQuestResult: questResult/);
+    assert.match(source, /isForcedEventAction[\s\S]*?Events\.resolveEventSignaledQuestCheck\(\{ eventResult \}\)/);
+    assert.match(source, /runPostEventQuestAndMaintenance\(\{/);
 });
 
 test('split moveTurnResult runs origin, transit, destination, tracker, then one housekeeping pass', () => {

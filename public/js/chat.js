@@ -2308,7 +2308,7 @@ class AIRPGChat {
                     if (!actionRoot) continue;
                     window.AIRPG_WIDGETS.ActionGroup.get(actionRoot)?.setPending(['decline', 'accept'], false);
                     const currentStatus = current.querySelector('.quest-offer__decision-status');
-                    if (currentStatus) window.AIRPG_WIDGETS.StatusSurface.attach(currentStatus, { stateAttribute: 'data-state' }).update({ text: failure ? failure.message : 'Choose before your next turn.', state: failure ? 'error' : '' });
+                    if (currentStatus) window.AIRPG_WIDGETS.StatusSurface.attach(currentStatus, { stateAttribute: 'data-state' }).update({ text: failure ? failure.message : 'You can change your choice until your next turn.', state: failure ? 'error' : '' });
                 }
             }
         }
@@ -3550,6 +3550,7 @@ class AIRPGChat {
         }
         const { confirmationId, quest } = normalized;
         const state = ['accepted', 'declined'].includes(entry.status) ? entry.status : 'pending';
+        const decisionRevisable = state === 'pending' || entry.decisionRevisable === true;
         const messageDiv = document.createElement('div');
         messageDiv.className = `message quest-offer-message quest-offer-message--${state}`;
         messageDiv.dataset.type = 'quest-offer';
@@ -3623,17 +3624,17 @@ class AIRPGChat {
         const pending = this.questOfferDecisionInFlight.has(confirmationId);
         window.AIRPG_WIDGETS.StatusSurface.attach(decisionStatus, { stateAttribute: 'data-state' }).update({ text: state === 'pending'
             ? pending ? 'Submitting quest decision…' : 'Choose before your next turn.'
-            : `This quest was ${state}.` });
+            : `This quest was ${state}.${decisionRevisable ? ' You can change your choice until your next turn.' : ''}` });
         footer.appendChild(decisionStatus);
-        if (state === 'pending') {
+        if (decisionRevisable) {
             const actions = document.createElement('span');
             actions.className = 'quest-offer__actions';
             const group = new window.AIRPG_WIDGETS.ActionGroup(actions, {
                 onAction: id => this.submitQuestOfferDecision(confirmationId, id === 'accept', messageDiv)
             });
             group.update([
-                { id: 'decline', label: 'Decline', className: 'btn btn-secondary quest-offer__decision-button quest-offer__decline' },
-                { id: 'accept', label: 'Accept quest', className: 'btn btn-primary quest-offer__decision-button quest-offer__accept' }
+                { id: 'decline', label: 'Decline', disabled: state === 'declined', className: 'btn btn-secondary quest-offer__decision-button quest-offer__decline' },
+                { id: 'accept', label: 'Accept quest', disabled: state === 'accepted', className: 'btn btn-primary quest-offer__decision-button quest-offer__accept' }
             ]);
             group.setPending(['decline', 'accept'], pending);
             footer.appendChild(actions);

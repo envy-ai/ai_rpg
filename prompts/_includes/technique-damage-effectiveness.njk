@@ -3,7 +3,8 @@ Assess each listed technique damage effect against its current target independen
 {% include "_includes/damage-effectiveness.njk" %}
 
 Authoritative facts, with assessments in server-owned order:
-{{ facts }}
+{{ factsXml }}
+The type annotations preserve explicit nulls, empty objects/lists/strings, numbers and booleans. An empty resistance or vulnerability string remains unspecified; it is different from the explicit text "None."
 
 Return exactly {{ count }} ratings in that same order. Do not repeat known character identities, technique IDs or effect IDs. Each rating applies only to its listed effect and target. Other targets or damage effects may have different ratings even when they share a hit check.
 <damageEffectiveness><rating>INTEGER_1_THROUGH_5</rating></damageEffectiveness>

@@ -25,7 +25,7 @@ const requirements = {
 };
 
 function planEntry(name, kind, rarity, description = `${name} in one sentence.`) {
-    return `<item><name>${name}</name><itemOrScenery>${kind}</itemOrScenery><rarity>${rarity}</rarity><description>${description}</description></item>`;
+    return `<item><name>${name}</name><itemOrScenery>${kind}</itemOrScenery><rarity>${rarity}</rarity>${kind === 'scenery' ? `<description>${description}</description>` : ''}</item>`;
 }
 
 const validPlan = `<thingsPlan>${planEntry('Copper Seal', 'item', 'common')}${planEntry('Bench', 'scenery', 'uncommon')}${planEntry('Clock', 'scenery', 'Common')}</thingsPlan>`;
@@ -33,9 +33,9 @@ const validPlan = `<thingsPlan>${planEntry('Copper Seal', 'item', 'common')}${pl
 test('location thing roster parser accepts a complete compact plan and canonicalizes configured rarity aliases', () => {
     const plan = parseLocationThingsPlan(validPlan, requirements);
     assert.deepEqual(plan, [
-        { name: 'Copper Seal', itemOrScenery: 'item', rarity: 'common', description: 'Copper Seal in one sentence.' },
-        { name: 'Bench', itemOrScenery: 'scenery', rarity: 'uncommon', description: 'Bench in one sentence.' },
-        { name: 'Clock', itemOrScenery: 'scenery', rarity: 'common', description: 'Clock in one sentence.' }
+        { name: 'Copper Seal', itemOrScenery: 'item', rarity: 'common', count: 1, relativeLevel: 0 },
+        { name: 'Bench', itemOrScenery: 'scenery', rarity: 'uncommon', count: 1, relativeLevel: 0, description: 'Bench in one sentence.' },
+        { name: 'Clock', itemOrScenery: 'scenery', rarity: 'common', count: 1, relativeLevel: 0, description: 'Clock in one sentence.' }
     ]);
 });
 
@@ -44,14 +44,14 @@ test('location thing roster parser returns precise XML, root, and required-field
     assert.throws(() => parseLocationThingsPlan('<things/>', requirements), /requires one complete <thingsPlan>/i);
     assert.throws(
         () => parseLocationThingsPlan('<thingsPlan><item><name>Only Name</name></item></thingsPlan>', requirements),
-        /missing <itemOrScenery>, <rarity>, <description>/
+        /requires <itemOrScenery>/
     );
 });
 
 test('location thing roster parser rejects duplicate names, unconfigured rarity, and non-text roster fields', () => {
     assert.throws(
         () => parseLocationThingsPlan(`<thingsPlan>${planEntry('Same', 'item', 'common')}${planEntry('same', 'scenery', 'common')}${planEntry('Bench', 'scenery', 'uncommon')}</thingsPlan>`, requirements),
-        /duplicate name "same"/i
+        /name "same".*conflicts/i
     );
     assert.throws(
         () => parseLocationThingsPlan(`<thingsPlan>${planEntry('Seal', 'item', 'mythic')}${planEntry('Bench', 'scenery', 'uncommon')}${planEntry('Clock', 'scenery', 'common')}</thingsPlan>`, requirements),
@@ -109,10 +109,10 @@ test('final location thing batch must exactly match approved names, kinds, and r
 
     for (const [candidate, expectedError] of [
         [parsed.slice(0, 2), /missing approved entries: Clock/],
-        [[...parsed, { ...parsed[0], name: 'Extra' }], /unplanned name "Extra"/],
-        [[{ ...parsed[0], name: 'Renamed' }, ...parsed.slice(1)], /unplanned name "Renamed"/],
-        [[{ ...parsed[0], itemOrScenery: 'scenery' }, ...parsed.slice(1)], /keep approved itemOrScenery "item"/],
-        [[{ ...parsed[0], rarity: 'Rare' }, ...parsed.slice(1)], /keep approved rarity "common"/]
+        [[...parsed, { ...parsed[0], name: 'Extra' }], /entry "Extra".*extra/],
+        [[{ ...parsed[0], name: 'Renamed' }, ...parsed.slice(1)], /entry "Renamed".*extra/],
+        [[{ ...parsed[0], itemOrScenery: 'scenery' }, ...parsed.slice(1)], /changed an approved name, kind, rarity/],
+        [[{ ...parsed[0], rarity: 'Rare' }, ...parsed.slice(1)], /changed an approved name, kind, rarity/]
     ]) {
         assert.throws(() => validateLocationThingsAgainstPlan(candidate, plan), expectedError);
     }

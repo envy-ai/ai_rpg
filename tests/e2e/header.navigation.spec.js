@@ -33,7 +33,7 @@ async function expectHeaderBasics(page, route) {
     await expect(page.locator('.app-header__page-title')).toContainText(route.title);
 
     const labels = await page.locator('.app-nav').evaluate((nav) => {
-        return Array.from(nav.querySelectorAll(':scope > .app-nav__link .app-nav__label, :scope > .app-tools-menu > .app-tools-menu__summary .app-nav__label'))
+        return Array.from(nav.querySelectorAll(':scope > .app-nav__link:not([href^="/mods/"]) .app-nav__label, :scope > .app-tools-menu > .app-tools-menu__summary .app-nav__label'))
             .map((element) => element.textContent.trim());
     });
     expect(labels).toEqual(primaryNavLabels);

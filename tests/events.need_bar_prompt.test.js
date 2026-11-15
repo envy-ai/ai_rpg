@@ -244,3 +244,21 @@ test('Player need-bar prompt context preserves icons plus medium and empty trigg
         fs.rmSync(tempBaseDir, { recursive: true, force: true });
     }
 });
+
+test('standard and TinyBrain need-bar prompts both include shared collective meal and full-food guidance', () => {
+    const nunjucks = require('nunjucks'); const path = require('node:path');
+    const { TinyBrainPromptExtension, createTinyBrainRenderState } = require('../TinyBrainPromptRunner.js');
+    const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts')), {autoescape:false});
+    env.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
+    const context = {needBarDefinitions:[], textToCheck:'We all eat breakfast.', actionText:'We all eat breakfast.', includePlayerActionBlock:true,
+        npcs:[],party:[],__tinyBrainState:createTinyBrainRenderState(),tinyBrainAppendNeedBarChecks:true};
+    const standard = env.render('_includes/need-bars.njk', context);
+    context.__tinyBrainState = createTinyBrainRenderState();
+    const staged = env.render('_includes/need-bars.tinybrain.njk', context);
+    for (const rendered of [standard, staged]) {
+        assert.match(rendered, /collective action[\s\S]*infer who joins the meal from the whole scene/i);
+        assert.match(rendered, /narrative silence[\s\S]*not abstention/i);
+        assert.match(rendered, /meal[\s\S]*all\/full[\s\S]*takes precedence over generic snack/i);
+        assert.match(rendered, /do not require the prose to describe each person.s bite/i);
+    }
+});

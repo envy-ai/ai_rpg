@@ -445,6 +445,14 @@ class Quest {
     Quest.#indexById.clear();
   }
 
+  static unregister(quest) {
+    if (!(quest instanceof Quest)) throw new Error('Quest.unregister requires a canonical Quest instance.');
+    if (Quest.#indexById.get(quest.id) === quest) Quest.#indexById.delete(quest.id);
+    for (const [name, indexedQuest] of Quest.#indexByName) {
+      if (indexedQuest === quest) Quest.#indexByName.delete(name);
+    }
+  }
+
   get giver() {
     if (this.giverId) {
       const Player = require('./Player.js');

@@ -34,12 +34,15 @@
 - `getBasePromptContext`, `getPromptEnv`, `parseXMLTemplate`, and `appendChatEntry` are fail-loud placeholders until `server.js` assigns implementations.
 - `appendChatEntry(entry, { collector, locationId, clientId, emitClientRefresh, refreshPayload })` routes through `pushChatEntry`. It requires an explicit `locationId` or current player location and can emit `chat_history_updated`.
 - `analyzeChatSlopwords`, `analyzeSlopwordsForText(text)`, `analyzeConfiguredNgramsForText(text)`, `analyzeSlopRegexesForText(text)`, and `findSlopRegexesInText(text)` are assigned by `server.js`. Text analysis throws on empty input; regex helpers strip asterisks before matching configured regexes.
+- `createSlopAnalysisSession()` snapshots merged slop definitions, custom setting entries, compiled regexes, word thresholds, and normalized configured n-grams for one live prompt. The live analyzers also accept explicit `currentText` with that session's prepared history and incremental draft; ordinary full-text calls retain their existing behavior. `notifySlopHistoryChanged`, `notifySlopHistoryReset`, and `closeSlopHistoryRefresh` are assigned by `api.js` to schedule coalesced worker preparation, invalidate on runtime replacement, and close on server shutdown.
 - `reloadConfigAndDefs(...)` reloads merged config, validates definition overlays/formulas, refreshes caches, stores the active per-game YAML override, and can atomically select a process-local config-file override above the save layer.
   Need-state reload settles elapsed time under the old config before installing
   new rates/definitions. Rejected actor capacity/Health transitions restore old
   actor state and config. Internal world replacement can pass
   `refreshNeedBarInstances: false` to install definitions before new actors hydrate.
 - `reloadLorebooks()` reloads the active lorebook manager or throws if the manager is unavailable.
+
+- `sealQuestOfferDecisions({ questId? })` is installed by API registration. It locks decided quest offers before gameplay or exact quest mutations, verifies linked chat rows, and broadcasts the changed rows. Omitting `questId` seals all decided offers; pending offers remain unresolved. See [QuestConfirmationManager](QuestConfirmationManager.md).
 
 ### Current Player And Movement
 - `getSceneSummaries()` returns the initialized `SceneSummaries` instance and throws if it is unavailable.

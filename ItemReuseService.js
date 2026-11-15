@@ -2,11 +2,14 @@ const ItemCatalogue = require('./ItemCatalogue.js');
 const Thing = require('./Thing.js');
 const ItemChargePool = require('./ItemChargePool.js');
 const IdGenerator = require('./IdGenerator.js');
+const ThingFieldRegistry = require('./ThingFieldRegistry.js');
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const key = value => String(value || '').trim().normalize('NFC').toLowerCase();
 const ordered = value => Array.isArray(value) ? value.map(ordered) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(field => [field, ordered(value[field])])) : value;
 const same = (a, b) => JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
+const supplied = value => value !== undefined && value !== null
+    && !(typeof value === 'string' && !value.trim());
 
 /** Per-operation preparation, shared authoring, and explicit post-commit persistence. */
 class ItemReuseService {
@@ -57,22 +60,36 @@ class ItemReuseService {
         return found.key;
     }
 
-    validateFamily(value, requestedName) {
-        if (value === null || value?.reusable === false) return null;
-        if (!value || typeof value !== 'object') throw new Error('itemFamily requires a standard-item family or reusable=false.');
-        if (key(value.name) !== key(requestedName)) throw new Error(`itemFamily.name must be "${requestedName}"; preserve the requested item identity.`);
-        const minimumRarity = this.normalizeRarity(value.minimumRarity);
-        const maximumRarity = this.normalizeRarity(value.maximumRarity);
+    validateFamily(value, requestedName, { existingFamily = null, requestedRarity = null, renamedDesign = false } = {}) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('itemFamily requires a complete portable-item family; author the design rather than returning a nonstandard classification.');
+        if (Object.hasOwn(value, 'reusable')) throw new Error('itemFamily.reusable is no longer an authored field; remove it and return the complete canonical family.');
+        if (value.name !== undefined && key(value.name) !== key(requestedName)) throw new Error(`itemFamily.name must be "${requestedName}" when echoed; omit the known name or preserve it exactly.`);
+        const targetRarity = requestedRarity == null ? null : this.normalizeRarity(requestedRarity);
+        const minimumRarity = existingFamily
+            ? (this.getRarities().findIndex(entry => entry.key === targetRarity) < this.getRarities().findIndex(entry => entry.key === existingFamily.minimumRarity)
+                ? targetRarity : existingFamily.minimumRarity)
+            : renamedDesign ? targetRarity : this.normalizeRarity(value.minimumRarity);
+        const maximumRarity = existingFamily
+            ? (this.getRarities().findIndex(entry => entry.key === targetRarity) > this.getRarities().findIndex(entry => entry.key === existingFamily.maximumRarity)
+                ? targetRarity : existingFamily.maximumRarity)
+            : renamedDesign ? targetRarity : this.normalizeRarity(value.maximumRarity);
+        if (!minimumRarity || !maximumRarity) throw new Error('itemFamily requested rarity is required for a renamed single-tier design.');
+        if (value.minimumRarity !== undefined && this.normalizeRarity(value.minimumRarity) !== minimumRarity) throw new Error(`itemFamily.minimumRarity must be ${minimumRarity} when echoed; the server owns this known extension boundary.`);
+        if (value.maximumRarity !== undefined && this.normalizeRarity(value.maximumRarity) !== maximumRarity) throw new Error(`itemFamily.maximumRarity must be ${maximumRarity} when echoed; the server owns this known extension boundary.`);
         const definitions = this.getRarities();
         const low = definitions.findIndex(entry => entry.key === minimumRarity);
         const high = definitions.findIndex(entry => entry.key === maximumRarity);
         if (low > high) throw new Error('itemFamily.minimumRarity must precede maximumRarity in the configured rarity order.');
         const rarities = definitions.slice(low, high + 1).map(entry => entry.key);
-        if (!Array.isArray(value.variants) || value.variants.length !== rarities.length) {
-            throw new Error(`itemFamily.variants requires exactly one item for every allowed rarity: ${rarities.join(', ')}.`);
+        if (targetRarity && !rarities.includes(targetRarity)) throw new Error(`itemFamily rarity range must include requested rarity ${targetRarity}.`);
+        const missingRarities = existingFamily ? rarities.filter(rarity => !existingFamily.rarities.includes(rarity)) : rarities;
+        if (!Array.isArray(value.variants) || value.variants.length !== missingRarities.length) {
+            throw new Error(`itemFamily.variants requires exactly one item for each unknown rarity: ${missingRarities.join(', ')}.`);
         }
         const variants = value.variants.map((raw, index) => {
             const item = clone(raw);
+            if (item.name === undefined || item.name === null || String(item.name).trim() === '') item.name = requestedName.trim();
+            if (item.rarity === undefined || item.rarity === null || String(item.rarity).trim() === '') item.rarity = missingRarities[index];
             for (const field of ['techniqueGrants', 'statusEffects', 'causeStatusEffects', 'causeStatusEffectOnTarget', 'causeStatusEffectOnEquipper', 'causeStatusEffect']) {
                 if (item[field]) item[field] = ItemReuseService.stripBindings(item[field]);
             }
@@ -80,11 +97,14 @@ class ItemReuseService {
             item.name = requestedName.trim();
             if ((item.itemOrScenery || item.thingType) !== 'item') throw new Error(`itemFamily.variants[${index}] must be a portable item; scenery cannot be a standard item family.`);
             item.rarity = this.normalizeRarity(item.rarity);
-            if (!rarities.includes(item.rarity)) throw new Error(`itemFamily.variants[${index}].rarity must be one of ${rarities.join(', ')}.`);
+            if (item.rarity !== missingRarities[index]) throw new Error(`itemFamily.variants[${index}].rarity must be ${missingRarities[index]} at this position; omit the known tier or echo it exactly.`);
             if (item.hiddenFromPlayer === true || item.containedThingIds?.length || item.containerContents?.length
                 || item.installedModuleIds?.length || item.moduleInstalledOnItemId) {
                 throw new Error(`itemFamily.variants[${index}] contains instance state; omit hidden state, contents and installed-module bindings.`);
             }
+            if (supplied(item.count) && item.count !== 1) throw new Error(`itemFamily.variants[${index}].count is fixed to one template unit; omit it or use 1.`);
+            if (supplied(item.relativeLevel) && item.relativeLevel !== 0) throw new Error(`itemFamily.variants[${index}].relativeLevel is instance placement state; omit it or use 0.`);
+            if (supplied(item.level) && item.level !== 1) throw new Error(`itemFamily.variants[${index}].level is not an authored absolute level; omit it and let the server materialize the requested level.`);
             for (const field of ['value', 'weight']) {
                 if (item[field] === undefined || item[field] === null || (typeof item[field] === 'string' && !item[field].trim())) delete item[field];
                 else if ((typeof item[field] !== 'number' && typeof item[field] !== 'string') || !Number.isFinite(Number(item[field]))) {
@@ -100,17 +120,32 @@ class ItemReuseService {
                 item.chargePool = ItemChargePool.templateFrom(pool);
             }
             item.count = 1;
+            item.relativeLevel = 0;
+            delete item.level;
             item.itemOrScenery = 'item';
             if (!Array.isArray(item.attributeBonuses)) item.attributeBonuses = [];
             item.unscaledAttributeBonuses = clone(item.attributeBonuses);
+            const fieldRegistry = new ThingFieldRegistry();
+            const slotClearingFields = fieldRegistry.getFields({ builtIn: false })
+                .filter(field => field.clearThingSlotWhenPresent === true
+                    && ThingFieldRegistry.hasMeaningfulValue(item[field.fieldName]));
+            if (slotClearingFields.length) {
+                const patch = Object.fromEntries(slotClearingFields.map(field => [field.fieldName, item[field.fieldName]]));
+                item.slot = fieldRegistry.applyPatchToData(item, patch, { filter: { builtIn: false } }).data.slot;
+            }
             if (this.prepareVariant) this.prepareVariant(ItemReuseService.materializeBindings(item));
             return item;
         });
-        if (new Set(variants.map(item => item.rarity)).size !== rarities.length) {
-            throw new Error('itemFamily.variants repeats a rarity; return every allowed rarity exactly once.');
+        if (new Set(variants.map(item => item.rarity)).size !== missingRarities.length) {
+            throw new Error('itemFamily.variants repeats a rarity; return every unknown rarity exactly once.');
         }
-        return { name: requestedName.trim(), minimumRarity, maximumRarity, rarities,
-            variants: rarities.map(rarity => variants.find(item => item.rarity === rarity)) };
+        const allVariants = existingFamily ? [...existingFamily.variants, ...variants] : variants;
+        return { ...(existingFamily ? { id: existingFamily.id,
+                expectedFingerprint: existingFamily.expectedFingerprint
+                    || this.catalogue.familyFingerprint(existingFamily),
+                imageByRarity: clone(existingFamily.imageByRarity || {}) } : {}),
+            name: requestedName.trim(), minimumRarity, maximumRarity, rarities,
+            variants: rarities.map(rarity => allVariants.find(item => item.rarity === rarity)) };
     }
 
     createSession() {
@@ -125,16 +160,16 @@ class ItemReuseService {
             service.catalogue.validateFamilyCommit([...staged.values()]);
         };
         const lookup = name => {
-            const matches = [...service.catalogue.getFamiliesByName(name), ...[...staged.values()].filter(family => key(family.name) === key(name))].filter((family, index, all) => (
-                all.findIndex(other => other.id && other.id === family.id || key(other.name) === key(family.name)
-                    && same(other.variants, family.variants)) === index
-            ));
-            if (matches.length > 1) throw new Error(`Item name "${name}" matches multiple standard families; use a distinct exact item name rather than choosing an arbitrary definition.`);
+            const stagedFamily = staged.get(key(name));
+            if (stagedFamily) return stagedFamily;
+            const matches = service.catalogue.getFamiliesByName(name);
+            if (matches.length > 1) throw new Error(`Item name "${name}" matches multiple canonical families; resolve their identity before generating an item.`);
             return matches[0] || null;
         };
         return {
             assertCurrent,
-            getPromptFamilies() { return service.catalogue.getFamilies().map(({ id, name, rarities }) => ({ id, name, rarities })); },
+            getPromptFamilies() { return [...service.catalogue.getFamilies().filter(family => !staged.has(key(family.name))), ...staged.values()]
+                .map(({ id, name, rarities }) => ({ id, name, rarities })); },
             async resolve(request = {}) {
                 assertCurrent();
                 const name = typeof request.name === 'string' ? request.name.trim() : '';
@@ -143,16 +178,33 @@ class ItemReuseService {
                 if (request.withNestedPrompt != null && typeof request.withNestedPrompt !== 'function') {
                     throw new TypeError('Item reuse withNestedPrompt must be a callback runner.');
                 }
-                // Free-form overrides may describe a personal or unique modification.
-                if (typeof seed.notes === 'string' && seed.notes.trim()) return null;
                 let family = lookup(name);
-                if (!family) {
-                    const canonicalSeed = Object.fromEntries(Object.entries(seed).filter(([field]) => !['count', 'relativeLevel', 'level', 'hiddenFromPlayer', 'discoveryDifficulty', 'rarity', 'reason'].includes(field)));
-                    const authorKey = `${epoch}:${key(name)}:${JSON.stringify(ordered(canonicalSeed))}`;
+                const requestedRarity = request.rarity ?? seed.rarity;
+                const normalizedRequestedRarity = requestedRarity === undefined || requestedRarity === null || String(requestedRarity).trim() === ''
+                    ? null : service.normalizeRarity(requestedRarity);
+                if (family && !normalizedRequestedRarity) {
+                    // An open roster may draw a configured tier from an existing family.
+                    const choices = service.getRarities().filter(entry => family.rarities.includes(entry.key));
+                    const total = choices.reduce((sum, entry) => sum + (Number(entry.prevalence) || 0), 0);
+                    if (total <= 0) throw new Error(`Item family "${name}" has no positive configured rarity prevalence.`);
+                    let roll = Math.random() * total;
+                    for (const entry of choices) { roll -= Number(entry.prevalence) || 0; if (roll < 0) { request = { ...request, rarity: entry.key }; break; } }
+                    if (!request.rarity) request = { ...request, rarity: choices[choices.length - 1].key };
+                }
+                const targetRarity = request.rarity ?? normalizedRequestedRarity;
+                if (!family || (targetRarity && !family.rarities.includes(service.normalizeRarity(targetRarity)))) {
+                    const canonicalSeed = Object.fromEntries(Object.entries(seed).filter(([field]) => ![
+                        'count', 'relativeLevel', 'level', 'hiddenFromPlayer', 'discoveryDifficulty', 'rarity', 'reason',
+                        'notes', 'containerContents', 'containedThingIds', 'installedModuleIds', 'moduleInstalledOnItemId'
+                    ].includes(field)));
+                    const sourceFamily = family?.id ? service.catalogue.getFamilyById(family.id) : null;
+                    const authorKey = `${epoch}:${key(name)}:${targetRarity || ''}:${sourceFamily?.id || ''}:${sourceFamily ? service.catalogue.familyFingerprint(sourceFamily) : ''}:${JSON.stringify(ordered(canonicalSeed))}`;
                     const awaitAuthoring = () => {
                         if (!service.inflight.has(authorKey)) {
-                            const pending = Promise.resolve().then(() => service.authorFamily({ ...request, name, seed: canonicalSeed }))
-                                .then(value => service.validateFamily(value, name));
+                            const pending = Promise.resolve().then(() => service.authorFamily({ ...request, name, seed: canonicalSeed,
+                                existingFamily: family || null, requestedRarity: targetRarity || null }))
+                                .then(value => service.validateFamily(value, name, { existingFamily: family || null,
+                                    requestedRarity: targetRarity || null, renamedDesign: Boolean(request.renamedDesign) }));
                             service.inflight.set(authorKey, pending);
                             pending.catch(() => { if (service.inflight.get(authorKey) === pending) service.inflight.delete(authorKey); });
                         }
@@ -162,15 +214,10 @@ class ItemReuseService {
                         ? await request.withNestedPrompt(awaitAuthoring)
                         : await awaitAuthoring();
                     assertCurrent();
-                    if (!family) return null;
-
+                    staged.set(key(name), family);
                 }
-                const requestedRarity = request.rarity ?? seed.rarity;
-                let rarity;
-                if (requestedRarity !== undefined && requestedRarity !== null && String(requestedRarity).trim()) {
-                    rarity = service.normalizeRarity(requestedRarity);
-                    if (!family.rarities.includes(rarity)) throw new Error(`Item "${name}" cannot have rarity "${rarity}"; choose ${family.rarities.join(', ')} or a different item.`);
-                } else {
+                let rarity = targetRarity ? service.normalizeRarity(targetRarity) : null;
+                if (!rarity) {
                     // Use configured prevalence only within the family's allowed range.
                     const choices = service.getRarities().filter(entry => family.rarities.includes(entry.key));
                     const total = choices.reduce((sum, entry) => sum + (Number(entry.prevalence) || 0), 0);
@@ -181,28 +228,37 @@ class ItemReuseService {
                 }
                 const variant = family.variants.find(item => item.rarity === rarity);
                 if (!variant) throw new Error(`Item family "${name}" lacks its saved ${rarity} variant; repair the catalogue before generating copies.`);
-                const ignored = new Set(['name', 'rarity', 'count', 'relativeLevel', 'level', 'hiddenFromPlayer', 'discoveryDifficulty', 'itemOrScenery', 'thingType', 'reason']);
+                const ignored = new Set(['name', 'rarity', 'count', 'relativeLevel', 'level', 'hiddenFromPlayer', 'discoveryDifficulty', 'itemOrScenery', 'thingType', 'reason',
+                    'notes', 'containerContents', 'containedThingIds', 'installedModuleIds', 'moduleInstalledOnItemId']);
                 for (const [field, value] of Object.entries(seed)) {
-                    if (ignored.has(field) || value === undefined || value === null || value === '') continue;
+                    if (ignored.has(field) || !supplied(value)) continue;
                     if (['value', 'weight'].includes(field) && Number.isFinite(Number(value)) && Number.isFinite(Number(variant[field]))) {
-                        if (Number(value) !== Number(variant[field])) return null;
-                    } else if (!same(value, variant[field])) return null;
+                        if (Number(value) !== Number(variant[field])) throw new Error(`item.${field} conflicts with canonical family "${family.name}" ${rarity}; change the constraint or choose a distinct new item name.`);
+                    } else if (!same(value, variant[field])) throw new Error(`item.${field} conflicts with canonical family "${family.name}" ${rarity}; change the constraint or choose a distinct new item name.`);
                 }
-                if (!family.id) staged.set(key(name), family);
                 const item = clone(variant);
                 item.name = name;
                 item.itemReuseFamilyName = family.name;
+                item.itemFamilyId = family.id || null;
                 item.count = request.count ?? seed.count ?? 1;
                 item.relativeLevel = request.relativeLevel ?? seed.relativeLevel ?? item.relativeLevel ?? 0;
+                if (request.absoluteLevel !== undefined) {
+                    if (!Number.isInteger(request.absoluteLevel) || request.absoluteLevel < 1) {
+                        throw new Error('item.absoluteLevel must be a positive frozen integer; resolve the owner/location level before family materialization.');
+                    }
+                    item.absoluteLevel = request.absoluteLevel;
+                }
                 item.hiddenFromPlayer = seed.hiddenFromPlayer ?? false;
                 item.discoveryDifficulty = seed.discoveryDifficulty ?? null;
+                if (seed.containerContents !== undefined) item.containerContents = clone(seed.containerContents);
                 item.attributeBonuses = clone(variant.unscaledAttributeBonuses);
                 return ItemReuseService.materializeBindings(item);
             },
             commit() {
                 assertCurrent();
-                service.catalogue.commitFamilies([...staged.values()]);
+                const families = service.catalogue.commitFamilies([...staged.values()]);
                 committed = true;
+                return families;
             }
         };
     }

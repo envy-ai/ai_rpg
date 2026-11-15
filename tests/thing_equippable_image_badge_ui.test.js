@@ -34,7 +34,7 @@ test('shared Thing cards add the sword-shield badge only to equippable items', (
     assert.match(viewSource, /const EQUIPPABLE_ITEM_IMAGE_BADGE = Object\.freeze\(\{[\s\S]*imageUrl:\s*'\/assets\/material-icons\/misc\/sword_shield\.svg'[\s\S]*position:\s*'top-right'/);
     assert.match(viewSource, /function isEquippableItemThing\(thing\)[\s\S]*normalizedThingType === 'item' && getThingSlotInfo\(thing\)\.canModifyEquipment/);
     assert.match(viewSource, /function getThingCollectionImageBadges\(thing,[\s\S]*!isEquippableItemThing\(thing\)[\s\S]*return badges\.concat\(EQUIPPABLE_ITEM_IMAGE_BADGE\)/);
-    assert.equal((viewSource.match(/badges: getThingCollectionImageBadges\(thing, \{ viewMode: resolvedViewMode \}\)/g) || []).length, 2);
+    assert.equal((viewSource.match(/badges: options\.groupPresentation \? \[\] : getThingCollectionImageBadges\(thing, \{ viewMode: resolvedViewMode \}\)/g) || []).length, 2);
 });
 
 test('equippable image badge helper distinguishes item slots, thing types, and table mode', () => {

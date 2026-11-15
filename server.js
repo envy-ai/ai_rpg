@@ -17,6 +17,8 @@ const {
 const {
     parseLocationThingsPlan,
     parseLocationThingsDocument,
+    bindLocationThingsToPlan,
+    formatLocationThingsPlanXml,
     normalizeLocationThingRarities,
     validateLocationThingsAgainstPlan
 } = require('./LocationThingGenerationPlan.js');
@@ -40,6 +42,11 @@ const {
 } = require('./TinyBrainPromptFamilies.js');
 const { buildSceneSummaryResult } = require('./TinyBrainResultBuilders.js');
 const ItemSummaryPresentation = require('./public/js/item-summary-presentation.js');
+const { parseItemFamilyV3 } = require('./ItemFamilyGeneration.js');
+const { parseItemAlterationPlan, parseItemModification } = require('./ItemAlterationPlan.js');
+const CanonicalItemFamilyService = require('./CanonicalItemFamilyService.js');
+const { loadXmlGenerationSchema } = require('./XmlGenerationSchema.js');
+const { xmlValue: itemFamilyXmlValue } = require('./TechniqueSelectionContext.js');
 const attachAxiosMetricsLogger = require('./utils/axios-metrics.js');
 const bodyParser = require('body-parser');
 const nunjucks = require('nunjucks');
@@ -61,6 +68,11 @@ const {
 const { spawn } = require('child_process');
 const { XMLSerializer } = require('@xmldom/xmldom');
 const Utils = require('./Utils.js');
+const {
+    tokenizeSlopText: tokenizePreparedSlopText,
+    countNormalizedNgramOccurrences: countPreparedNgramOccurrences,
+    countBoundaryNgramOccurrences
+} = require('./SlopAnalysisSnapshot.js');
 const { loadMergedConfig } = require('./ConfigLoader.js');
 const {
     resolveStandardWorkflowTemplate,
@@ -196,6 +208,7 @@ const Faction = require('./Faction.js');
 const FactionFavorService = require('./FactionFavorService.js');
 const MainQuest = require('./MainQuest.js');
 const MainQuestService = require('./MainQuestService.js');
+const { resolveQuestFactionReputationRewards } = require('./QuestFactionReputationRewards.js');
 const {
     normalizeFactionEntries,
     resolveInitialFactionStandingBounds,
@@ -234,7 +247,8 @@ const ModExtensionRegistry = require('./ModExtensionRegistry.js');
 const ThingMutationService = require('./ThingMutationService.js');
 const ItemReuseService = require('./ItemReuseService.js');
 const ItemCatalogue = require('./ItemCatalogue.js');
-const { parseItemBatchPlan, validateItemBatchPlanAgainstSeeds, validateItemBatchExpansion, combineItemBatchEntries, formatItemBatchPlanXml } = require('./ItemBatchGenerationPlan.js');
+const { parseItemBatchPlan, describeItemBatchSeedRequirements, validateItemBatchPlanAgainstSeeds, validateItemBatchExpansion, combineItemBatchEntries, formatItemBatchPlanXml } = require('./ItemBatchGenerationPlan.js');
+const { parseItemSeparationPlan } = require('./ItemSeparationPlan.js');
 const { TinyBrainPromptExtension } = require('./TinyBrainPromptRunner.js');
 const {
     formatPlayerActionDestinationAbsence,
@@ -815,6 +829,7 @@ try {
         runtimeOverrideYaml: Globals.getGameConfigOverrideYaml()
     });
     TechniqueBalancePolicy.resolvePolicy(config);
+    resolveQuestFactionReputationRewards(config);
     Globals.config = config;
     Globals.cliTestModes = new Set(cliTestModes);
     Globals.debugVehicles = cliVehicleDebug;
@@ -873,6 +888,7 @@ function reloadConfigAndDefs({
     validateCriticalThresholdFormulas(merged, { formulaEvaluator: FormulaEvaluator });
     validateBarterCurrencyFormula(merged, { formulaEvaluator: FormulaEvaluator });
     TechniqueBalancePolicy.resolvePolicy(merged);
+    resolveQuestFactionReputationRewards(merged);
     const modEnableDiff = diffFrozenEnabledModDirectoryNames(Globals.baseDir || __dirname, { config: merged });
     validateDefinitionOverlays({ baseDir: Globals.baseDir || __dirname });
     loadLocationDangerDefinition({ baseDir: Globals.baseDir || __dirname });
@@ -1279,7 +1295,7 @@ const managedLocalLlmController = new ManagedLocalLlmController({
     inspect: async () => {
         if (config.ai?.strata_runtime) {
             if (!managedStrataRuntime?.getOwnership()) return false;
-            await inspectWithPromptAwareDeadline(signal => managedStrataRuntime.ensureReady({
+            await inspectWithPromptAwareDeadline(signal => managedStrataRuntime.inspectOwnedReadiness({
                 allowRamStandby: resolveImageGenerationHandoff(config.ai)?.mode === 'ram_standby', signal
             }), { hasActivePrompts: () => LLMClient.hasActivePrompts() });
             return true;
@@ -1356,6 +1372,7 @@ const entityImageJobs = new Map(); // Track active jobs per entity key
 
 function advanceRuntimeGeneration(reason = 'runtime-reset') {
     runtimeGenerationId += 1;
+    Globals.notifySlopHistoryReset?.();
     apiScope.resetTurnContextWorkErrors?.();
     modExtensionRegistry.runRuntimeResetContributors({
         reason,
@@ -2908,7 +2925,7 @@ function enqueueImageJob(jobId) {
     }
     jobQueue.push(jobId);
     imageJobEnqueueVersion += 1;
-    setTimeout(() => processJobQueue(), 0);
+    LLMClient.withDetachedPromptScope(() => setTimeout(() => processJobQueue(), 0));
     return job;
 }
 
@@ -3226,7 +3243,7 @@ function scheduleImageRenderBatchIfReady() {
         return false;
     }
 
-    imageRenderBatchTimer = setTimeout(() => {
+    imageRenderBatchTimer = LLMClient.withDetachedPromptScope(() => setTimeout(() => {
         imageRenderBatchTimer = null;
         if (
             imageModelLifecycleCyclePromise
@@ -3269,7 +3286,7 @@ function scheduleImageRenderBatchIfReady() {
                     scheduleImageRenderBatchIfReady();
                 }
             });
-    }, 0);
+    }, 0));
     return true;
 }
 
@@ -3383,18 +3400,19 @@ function beginImageJobProcessing(job, message = 'Starting image generation...') 
 
 function applyCompletedImageJobResult(job, result) {
     // Validate attachment before reporting completion; a removed target is an error.
+    if (job.payload.isThingImage && job.payload.thingId && result.imageId) {
+        const liveThing = things.get(job.payload.thingId);
+        try {
+            assertPlacedThingImageTarget(liveThing, 'image completion');
+        } catch (error) {
+            discardStaleImageJobMetadata(result);
+            throw new Error(`Thing image target ${job.payload.thingId} was removed or unplaced before image completion.`, { cause: error });
+        }
+    }
     if (job.payload.isActionIcon && result.imageId) {
         const target = resolveActionIconTarget(job.payload.entityType, job.payload.entityId, { players });
         target.imageId = result.imageId;
     }
-    job.status = JOB_STATUS.COMPLETED;
-    job.progress = 100;
-    job.renderProgress = 100;
-    job.isRendering = false;
-    job.result = result;
-    job.message = 'Image generation completed successfully';
-    job.completedAt = new Date().toISOString();
-
     if (job.payload.isPlayerPortrait && job.payload.playerId && result.imageId) {
         const player = players.get(job.payload.playerId);
         if (player) {
@@ -3443,7 +3461,28 @@ function applyCompletedImageJobResult(job, result) {
 
     if (job.payload.isThingImage && job.payload.thingId && result.imageId) {
         const thing = things.get(job.payload.thingId);
-        if (thing) {
+        if (job.payload.itemFamilyId) {
+            if (!thing || Thing.getById(thing.id) !== thing) {
+                throw new Error(`Thing family image source ${job.payload.thingId} was removed before completion; do not attach stale art.`);
+            }
+            try {
+                const family = getCanonicalFamilyForThing(thing);
+                if (family.id !== job.payload.itemFamilyId || thing.rarity !== job.payload.familyRarity
+                    || ItemCatalogue.familyFingerprint(family) !== job.payload.familyFingerprint) {
+                    throw new Error(`Thing ${thing.id} canonical family changed before image completion; reject stale art.`);
+                }
+                assignThingFamilyImage(thing, result.imageId, {
+                    expectedImageId: job.payload.expectedFamilyImageId
+                });
+            } catch (error) {
+                discardStaleImageJobMetadata(result);
+                throw error;
+            }
+            const family = getCanonicalFamilyForThing(thing);
+            clearEntityJob('thing-family', `${family.id}:${thing.rarity}`, job.id);
+            delete thing.pendingImageJobId;
+            console.log(`🎨 Updated family ${family.name} ${thing.rarity} imageId to: ${result.imageId}`);
+        } else if (thing) {
             thing.imageId = result.imageId;
             delete thing.pendingImageJobId;
             console.log(`🎨 Updated thing ${thing.name} (${thing.thingType}) imageId to: ${result.imageId}`);
@@ -3465,6 +3504,13 @@ function applyCompletedImageJobResult(job, result) {
         clearEntityJob('faction', job.payload.factionId, job.id);
     }
 
+    job.status = JOB_STATUS.COMPLETED;
+    job.progress = 100;
+    job.renderProgress = 100;
+    job.isRendering = false;
+    job.result = result;
+    job.message = 'Image generation completed successfully';
+    job.completedAt = new Date().toISOString();
     emitJobUpdate(job, { phase: 'completed' });
 }
 
@@ -3622,7 +3668,11 @@ async function processImageJobBatch(jobs) {
                 if (!result) {
                     throw new Error(`Batched image generation returned no result for job ${job.id}.`);
                 }
-                finishImageJobWithResult(job, result);
+                try {
+                    finishImageJobWithResult(job, result);
+                } catch (error) {
+                    failProcessingImageJob(job, error);
+                }
             }
         } catch (error) {
             clearTimeout(timeoutId);
@@ -4633,6 +4683,11 @@ async function validateConfiguration() {
     } catch (error) {
         validationErrors.push(error.message);
     }
+    try {
+        resolveQuestFactionReputationRewards(config);
+    } catch (error) {
+        validationErrors.push(error.message);
+    }
     if (config.hide_hide_checks !== undefined && typeof config.hide_hide_checks !== 'boolean') {
         validationErrors.push('hide_hide_checks must be a boolean when provided');
     }
@@ -5488,7 +5543,7 @@ async function runNpcGenerationPromptWithParseRetries({
         ? responseLabel.trim()
         : 'NPC generation';
     let effectiveMessages = messages;
-    return PromptFailureReporter.run({ metadataLabel, kind: 'parse_retry' }, () => runPromptWithParseRetries({
+    const result = await PromptFailureReporter.run({ metadataLabel, kind: 'parse_retry' }, () => runPromptWithParseRetries({
         metadataLabel: metadataLabel,
         messages,
         maxAttempts: resolveConfiguredPromptMaxAttempts(LLMClient.resolveEffectiveAiConfiguration(metadataLabel, config).aiConfig, { fallbackMaxAttempts: 3 }),
@@ -5542,6 +5597,10 @@ async function runNpcGenerationPromptWithParseRetries({
             });
         }
     }));
+    return {
+        ...result,
+        conversationMessages: [...result.messages, { role: 'assistant', content: result.response }]
+    };
 }
 
 function generateChatMessageId() {
@@ -5957,6 +6016,16 @@ function collectNpcNamesForContext(entry = null) {
 }
 
 function pushChatEntry(entry, collector = null, locationId = null) {
+    const normalized = normalizeChatEntry(entry);
+    if (!normalized) {
+        return null;
+    }
+    const entryId = typeof normalized.id === 'string' ? normalized.id.trim() : '';
+    if (entryId && chatHistory.some(existing => typeof existing?.id === 'string' && existing.id.trim() === entryId)) {
+        const error = new Error(`Cannot append chat entry with duplicate ID "${entryId}". Preserve the existing entry and use a fresh chat/request ID.`);
+        error.code = 'CHAT_ENTRY_ID_DUPLICATE';
+        throw error;
+    }
     if (entry && typeof entry === 'object') {
         const entryRole = typeof entry.role === 'string' ? entry.role.trim().toLowerCase() : '';
         const entryType = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
@@ -5972,11 +6041,6 @@ function pushChatEntry(entry, collector = null, locationId = null) {
         if (shouldScrub && typeof entry.summary === 'string') {
             entry.summary = scrubGeneratedBrackets(entry.summary, scrubOptions);
         }
-    }
-
-    const normalized = normalizeChatEntry(entry);
-    if (!normalized) {
-        return null;
     }
 
     const resolvedLocationId = (() => {
@@ -6025,6 +6089,7 @@ function pushChatEntry(entry, collector = null, locationId = null) {
     }
 
     chatHistory.push(normalized);
+    Globals.notifySlopHistoryChanged?.(normalized);
     if (Array.isArray(collector)) {
         collector.push(normalized);
     }
@@ -6115,16 +6180,7 @@ async function loadSlopwordConfig({ defaultPpmOverride = null } = {}) {
     }
 }
 
-function tokenizeSlopText(text) {
-    if (typeof text !== 'string') {
-        return [];
-    }
-    const trimmed = text.trim();
-    if (!trimmed) {
-        return [];
-    }
-    return trimmed.toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g) || [];
-}
+const tokenizeSlopText = tokenizePreparedSlopText;
 
 function collectActiveSettingCustomSlopEntries() {
     const settingSnapshot = getActiveSettingSnapshot();
@@ -6415,19 +6471,23 @@ async function analyzeSlopRegexesForText(text, {
     defaultPpmOverride = null,
     includeZeroPpm = true,
     includePositivePpm = true,
+    names = null,
+    currentText = null,
     session = null
 } = {}) {
     const regexText = stripAsterisksForSlopRegexText(text);
-    const tokens = tokenizeSlopText(regexText);
-    if (!tokens.length) {
+    const prepared = currentText !== null && session?.preparedHistory ? session.preparedHistory : null;
+    const totalWords = prepared
+        ? prepared.regexWordTotal + tokenizeSlopText(stripAsterisksForSlopRegexText(currentText)).length
+        : tokenizeSlopText(regexText).length;
+    if (!totalWords) {
         throw new Error('Slop regex analysis requires a non-empty string.');
     }
 
     const definitions = filterSlopRegexDefinitions(
         session?.regexDefinitions || await loadSlopRegexDefinitions({ defaultPpmOverride }),
-        { includeZeroPpm, includePositivePpm }
+        { includeZeroPpm, includePositivePpm, names }
     );
-    const totalWords = tokens.length;
     const flagged = [];
     for (const definition of definitions) {
         const count = countRegexMatches(regexText, definition.regex);
@@ -6439,9 +6499,28 @@ async function analyzeSlopRegexesForText(text, {
     return flagged;
 }
 
-async function analyzeSlopwordsForText(text, { defaultPpmOverride = null, session = null } = {}) {
-    const tokens = tokenizeSlopText(text);
-    if (!tokens.length) {
+function buildSlopwordThresholds(loadedConfig, customWords, defaultPpm) {
+    const thresholdsByWord = new Map();
+    for (const [rawWord, rawLimit] of Object.entries(loadedConfig.slopwords)) {
+        if (typeof rawWord !== 'string' || !rawWord.trim()) {
+            throw new Error('Slopwords list contains an invalid word entry.');
+        }
+        const word = rawWord.trim().toLowerCase();
+        thresholdsByWord.set(word, getSlopwordThreshold(rawLimit, defaultPpm, rawWord));
+    }
+    for (const customWord of customWords) {
+        if (!thresholdsByWord.has(customWord)) thresholdsByWord.set(customWord, defaultPpm);
+    }
+    return thresholdsByWord;
+}
+
+async function analyzeSlopwordsForText(text, { defaultPpmOverride = null, session = null, currentText = null } = {}) {
+    const prepared = currentText !== null && session?.preparedHistory && session?.liveDraft
+        ? session.preparedHistory
+        : null;
+    const tokens = prepared ? null : tokenizeSlopText(text);
+    if (!prepared && !tokens.length) throw new Error('Slopword analysis requires a non-empty string.');
+    if (prepared && (typeof currentText !== 'string' || !currentText.trim())) {
         throw new Error('Slopword analysis requires a non-empty string.');
     }
 
@@ -6452,33 +6531,20 @@ async function analyzeSlopwordsForText(text, { defaultPpmOverride = null, sessio
     if (!Number.isFinite(defaultPpm) || defaultPpm < 0) {
         throw new Error('Slopwords default override ppm is invalid.');
     }
-    const { slopwords } = loadedConfig;
     const { customWords } = session?.customEntries || collectActiveSettingCustomSlopEntries();
-    const wordCounts = new Map();
-    for (const token of tokens) {
-        wordCounts.set(token, (wordCounts.get(token) || 0) + 1);
-    }
-
-    const thresholdsByWord = new Map();
-    for (const [rawWord, rawLimit] of Object.entries(slopwords)) {
-        if (typeof rawWord !== 'string' || !rawWord.trim()) {
-            throw new Error('Slopwords list contains an invalid word entry.');
-        }
-        const word = rawWord.trim().toLowerCase();
-        const allowed = getSlopwordThreshold(rawLimit, defaultPpm, rawWord);
-        thresholdsByWord.set(word, allowed);
-    }
-
-    for (const customWord of customWords) {
-        if (!thresholdsByWord.has(customWord)) {
-            thresholdsByWord.set(customWord, defaultPpm);
-        }
-    }
-
-    const totalWords = tokens.length;
+    const wordCounts = prepared ? null : new Map();
+    if (!prepared) for (const token of tokens) wordCounts.set(token, (wordCounts.get(token) || 0) + 1);
+    const thresholdsByWord = prepared && session.wordThresholds
+        && (defaultPpmOverride === null || defaultPpmOverride === undefined)
+        ? session.wordThresholds
+        : buildSlopwordThresholds(loadedConfig, customWords, defaultPpm);
+    const totalWords = prepared ? prepared.wordTotal + session.liveDraft.wordTotal : tokens.length;
+    if (!totalWords) throw new Error('Slopword analysis requires a non-empty string.');
     const flagged = [];
     for (const [word, allowed] of thresholdsByWord.entries()) {
-        const count = wordCounts.get(word) || 0;
+        const count = prepared
+            ? (prepared.wordCounts.get(word) || 0) + (session.liveDraft.wordCounts.get(word) || 0)
+            : (wordCounts.get(word) || 0);
         const ppm = (count / totalWords) * 1000000;
         if (ppm > allowed) {
             flagged.push(word);
@@ -6487,30 +6553,7 @@ async function analyzeSlopwordsForText(text, { defaultPpmOverride = null, sessio
     return flagged;
 }
 
-function countNormalizedNgramOccurrences(tokens, ngramTokens) {
-    if (!Array.isArray(tokens) || !Array.isArray(ngramTokens)) {
-        throw new TypeError('Ngram counting requires token arrays.');
-    }
-    if (!ngramTokens.length || tokens.length < ngramTokens.length) {
-        return 0;
-    }
-
-    let count = 0;
-    for (let i = 0; i <= tokens.length - ngramTokens.length; i += 1) {
-        let matched = true;
-        for (let j = 0; j < ngramTokens.length; j += 1) {
-            if (tokens[i + j] !== ngramTokens[j]) {
-                matched = false;
-                break;
-            }
-        }
-        if (matched) {
-            count += 1;
-        }
-    }
-
-    return count;
-}
+const countNormalizedNgramOccurrences = countPreparedNgramOccurrences;
 
 function normalizeConfiguredNgramEntry(rawNgram) {
     if (typeof rawNgram !== 'string' || !rawNgram.trim()) {
@@ -6526,51 +6569,65 @@ function normalizeConfiguredNgramEntry(rawNgram) {
     };
 }
 
-async function analyzeConfiguredNgramsForText(text, { session = null } = {}) {
-    if (typeof text !== 'string' || !text.trim()) {
-        throw new Error('Configured ngram analysis requires a non-empty string.');
-    }
-    const tokens = Utils.normalizeKgramTokens(text);
-    // Incremental prose can contain only common words or character names;
-    // there is no eligible ngram yet, even though the input is valid prose.
-    if (!tokens.length) return [];
-
-    const { ngramDefault, ngrams } = session?.slopwordConfig || await loadSlopwordConfig();
-    const { customNgrams } = session?.customEntries || collectActiveSettingCustomSlopEntries();
+function buildConfiguredNgramEntries(loadedConfig, customNgrams) {
     const normalizedEntryMap = new Map();
-    for (const [rawNgram, rawLimit] of Object.entries(ngrams)) {
+    for (const [rawNgram, rawLimit] of Object.entries(loadedConfig.ngrams)) {
         const { normalizedTokens, normalizedNgram } = normalizeConfiguredNgramEntry(rawNgram);
         if (normalizedEntryMap.has(normalizedNgram)) {
             throw new Error(`Duplicate configured ngram after normalization: "${normalizedNgram}".`);
         }
-        const allowedPpm = getSlopwordThreshold(rawLimit, ngramDefault, rawNgram);
         normalizedEntryMap.set(normalizedNgram, {
+            normalizedNgram,
             normalizedTokens,
-            allowedPpm
+            allowedPpm: getSlopwordThreshold(rawLimit, loadedConfig.ngramDefault, rawNgram)
         });
     }
-
     for (const normalizedNgram of customNgrams) {
-        if (normalizedEntryMap.has(normalizedNgram)) {
-            continue;
-        }
+        if (normalizedEntryMap.has(normalizedNgram)) continue;
         const normalizedTokens = normalizedNgram.split(' ').filter(Boolean);
         if (normalizedTokens.length < 2) {
             throw new Error(`Custom slop ngram "${normalizedNgram}" normalized to fewer than 2 tokens.`);
         }
         normalizedEntryMap.set(normalizedNgram, {
+            normalizedNgram,
             normalizedTokens,
-            allowedPpm: ngramDefault
+            allowedPpm: loadedConfig.ngramDefault
         });
     }
+    return Array.from(normalizedEntryMap.values());
+}
 
-    const totalWords = tokens.length;
+async function analyzeConfiguredNgramsForText(text, { session = null, currentText = null } = {}) {
+    if (typeof text !== 'string' || !text.trim()) {
+        throw new Error('Configured ngram analysis requires a non-empty string.');
+    }
+    const prepared = currentText !== null && session?.preparedHistory && session?.liveDraft
+        ? session.preparedHistory
+        : null;
+    const tokens = prepared ? null : Utils.normalizeKgramTokens(text);
+    // Incremental prose can contain only common words or character names;
+    // there is no eligible ngram yet, even though the input is valid prose.
+    if (!prepared && !tokens.length) return [];
+
+    const loadedConfig = session?.slopwordConfig || await loadSlopwordConfig();
+    const { customNgrams } = session?.customEntries || collectActiveSettingCustomSlopEntries();
+    const entries = prepared && session.ngramEntries
+        ? session.ngramEntries
+        : buildConfiguredNgramEntries(loadedConfig, customNgrams);
+    const totalWords = prepared
+        ? prepared.ngramTokens.length + session.liveDraft.ngramTokens.length
+        : tokens.length;
+    if (!totalWords) return [];
     const flagged = [];
-    for (const [normalizedNgram, entry] of normalizedEntryMap.entries()) {
-        const count = countNormalizedNgramOccurrences(tokens, entry.normalizedTokens);
+    for (const entry of entries) {
+        const count = prepared
+            ? (prepared.ngramCounts.get(entry.normalizedNgram) || 0)
+                + (session.liveDraft.ngramCounts.get(entry.normalizedNgram) || 0)
+                + countBoundaryNgramOccurrences(prepared.ngramTokens, session.liveDraft.ngramTokens, entry.normalizedTokens)
+            : countNormalizedNgramOccurrences(tokens, entry.normalizedTokens);
         const ppm = (count / totalWords) * 1000000;
         if (ppm > entry.allowedPpm) {
-            flagged.push(normalizedNgram);
+            flagged.push(entry.normalizedNgram);
         }
     }
 
@@ -6618,13 +6675,17 @@ async function createSlopAnalysisSession() {
     const slopwordConfig = await loadSlopwordConfig();
     const customEntries = collectActiveSettingCustomSlopEntries();
     const regexDefinitions = await loadSlopRegexDefinitions({ slopwordConfig });
+    const wordThresholds = buildSlopwordThresholds(slopwordConfig, customEntries.customWords, slopwordConfig.defaultPpm);
+    const ngramEntries = buildConfiguredNgramEntries(slopwordConfig, customEntries.customNgrams);
     return Object.freeze({
         slopwordConfig: Object.freeze({ ...slopwordConfig }),
         customEntries: Object.freeze({
             customWords: Object.freeze([...customEntries.customWords]),
             customNgrams: Object.freeze([...customEntries.customNgrams])
         }),
-        regexDefinitions: Object.freeze([...regexDefinitions])
+        regexDefinitions: Object.freeze([...regexDefinitions]),
+        wordThresholds,
+        ngramEntries
     });
 }
 
@@ -6674,6 +6735,31 @@ function shouldGenerateThingImage(thing) {
         return false;
     }
     return true;
+}
+
+function assertPlacedThingImageTarget(thing, phase = 'image generation') {
+    const thingId = thing?.id;
+    if (!thingId || Thing.getById(thingId) !== thing || things.get(thingId) !== thing) {
+        throw new Error(`Thing image target ${thingId || '(unknown)'} is no longer registered during ${phase}.`);
+    }
+
+    const metadata = thing.metadata || {};
+    const owner = players.get(metadata.ownerId);
+    const barterOwner = players.get(metadata.barterOwnerId);
+    const container = Thing.getById(metadata.containerId);
+    const location = typeof metadata.locationId === 'string'
+        ? (gameLocations.get(metadata.locationId) || Location.get(metadata.locationId))
+        : null;
+    const placed = Boolean(
+        owner?.hasInventoryItem?.(thingId)
+        || barterOwner?.hasBarterInventoryItem?.(thingId)
+        || container?.hasInventoryItem?.(thingId)
+        || location?.thingIds?.includes(thingId)
+    );
+    if (!placed) {
+        throw new Error(`Thing image target ${thingId} must be placed in an inventory, container, or location before ${phase}.`);
+    }
+    return thing;
 }
 
 function queueNpcAssetsForLocation(location) {
@@ -8168,8 +8254,12 @@ function buildBasePromptContext(options = {}) {
         omitAbilities = null,
         omitCraftHistory = null,
         omitEventSummaryHistory = null,
-        includeAllHistoryEntryTypes = null
+        includeAllHistoryEntryTypes = null,
+        excludeHistoryEntryId = null
     } = options;
+    if (excludeHistoryEntryId !== null && (typeof excludeHistoryEntryId !== 'string' || !excludeHistoryEntryId.trim())) {
+        throw new TypeError('buildBasePromptContext.excludeHistoryEntryId must be a nonempty exact entry ID or null.');
+    }
     const baseContextConfig = config?.base_context ?? null;
     if (baseContextConfig !== null && baseContextConfig !== undefined && typeof baseContextConfig !== 'object') {
         throw new Error('base_context config must be an object.');
@@ -8825,15 +8915,7 @@ function buildBasePromptContext(options = {}) {
                 if (!mappedContained) {
                     continue;
                 }
-                containerContents.push({
-                    name: mappedContained.name,
-                    count: mappedContained.count,
-                    shortDescription: mappedContained.shortDescription,
-                    description: mappedContained.description,
-                    isContainer: mappedContained.isContainer,
-                    requiresCheckToOpen: mappedContained.requiresCheckToOpen,
-                    containerContents: mappedContained.containerContents
-                });
+                containerContents.push(mappedContained);
             }
         }
 
@@ -8883,6 +8965,13 @@ function buildBasePromptContext(options = {}) {
             attributeBonuses: Array.isArray(item.attributeBonuses) ? item.attributeBonuses : [],
             causeStatusEffectOnTarget: item.causeStatusEffectOnTarget || null,
             causeStatusEffectOnEquipper: item.causeStatusEffectOnEquipper || null,
+            causeStatusEffects: actualThing?.causeStatusEffects ?? item.causeStatusEffects,
+            causeStatusEffectsOnTarget: actualThing?.causeStatusEffectsOnTarget ?? item.causeStatusEffectsOnTarget,
+            causeStatusEffectsOnEquipper: actualThing?.causeStatusEffectsOnEquipper ?? item.causeStatusEffectsOnEquipper,
+            techniqueGrants: actualThing?.techniqueGrants ?? item.techniqueGrants,
+            moduleInstalledOnItemId: actualThing?.moduleInstalledOnItemId ?? item.moduleInstalledOnItemId ?? metadata.moduleInstalledOnItemId,
+            installedModuleIds: actualThing?.installedModuleIds ?? item.installedModuleIds ?? metadata.installedModuleIds,
+            itemFamilyId: item.itemFamilyId ?? metadata.itemFamilyId,
             value: metadata.value,
             weight: metadata.weight,
             properties: metadata.properties,
@@ -9507,9 +9596,17 @@ function buildBasePromptContext(options = {}) {
         return entries.filter(entry => !excludeIds.has(entry?.id));
     };
 
-    const effectiveHistoryEntries = shouldOmitCraftHistory
+    const craftEligibleHistoryEntries = shouldOmitCraftHistory
         ? filterCraftHistoryEntries(historyEntries)
         : historyEntries;
+    let excludedHistoryEntry = null;
+    const effectiveHistoryEntries = excludeHistoryEntryId === null
+        ? craftEligibleHistoryEntries
+        : craftEligibleHistoryEntries.filter(entry => {
+            if (entry?.id !== excludeHistoryEntryId) return true;
+            excludedHistoryEntry = entry;
+            return false;
+        });
     const summaryConfig = config?.summaries || {};
     const runtimeMetadata = (typeof Globals.getSaveMetadata === 'function'
         ? Globals.getSaveMetadata()
@@ -10053,6 +10150,21 @@ function buildBasePromptContext(options = {}) {
         supplementalPromptHistory = buildHistoryLines(supplementalSegments).join('\n');
     }
 
+    // The current action is already task-local in the foreground prompt. Keep
+    // its relevance cue for the existing standalone memory chooser only.
+    let memorySelectionCurrentInput = '';
+    if (excludedHistoryEntry && shouldIncludeEntryInHistory(excludedHistoryEntry)) {
+        const content = typeof excludedHistoryEntry.content === 'string' ? excludedHistoryEntry.content.trim() : '';
+        if (content) {
+            const roleRaw = typeof excludedHistoryEntry.role === 'string' ? excludedHistoryEntry.role.trim() : 'user';
+            const roleLabel = resolveRoleLabelForHistory(excludedHistoryEntry, roleRaw);
+            memorySelectionCurrentInput = buildHistoryLines([{
+                entry: excludedHistoryEntry,
+                line: `${formatHistoryEntrySpeakerPrefix(excludedHistoryEntry, { roleLabel, roleRaw })} ${content}`
+            }]).join('\n');
+        }
+    }
+
     const fullHistoryLines = buildHistoryLines(historySegments);
     const hasHistorySegments = historySegments.length > 0;
     let fullGameHistory = fullHistoryLines.length
@@ -10270,6 +10382,7 @@ function buildBasePromptContext(options = {}) {
         recentGameHistory,
         fullGameHistory,
         supplementalPromptHistory,
+        memorySelectionCurrentInput,
         plotSummary: latestPlotSummary,
         plotExpander: latestPlotExpander,
         plotAnalysis: typeof Globals.getPlotAnalysis === 'function' ? Globals.getPlotAnalysis() : null,
@@ -10617,7 +10730,9 @@ function kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, t
                 name: actor.name || actor.id || 'Unknown NPC',
                 memories: important
             })),
-            textToCheck: historyText,
+            textToCheck: baseContext.memorySelectionCurrentInput
+                ? `${historyText}\n${baseContext.memorySelectionCurrentInput}`
+                : historyText,
             max_memories_to_recall: maxMemories
         };
 
@@ -10705,7 +10820,7 @@ function kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, t
 function scheduleChooseImportantMemoriesJob({ actors, maxMemories, baseContext, turnKey }) {
     // Defer the chooser so the current foreground request can claim the shared LLM slot first.
     const auditWork = PromptAuditLog.reserveWork();
-    setImmediate(() => {
+    LLMClient.withDetachedPromptScope(() => setImmediate(() => {
         auditWork.run(() => {
             try {
                 const previousJob = chooseImportantMemoriesInFlight;
@@ -10718,7 +10833,7 @@ function scheduleChooseImportantMemoriesJob({ actors, maxMemories, baseContext, 
                 throw error;
             }
         });
-    });
+    }));
 }
 
 function populateNpcSelectedMemories(baseContext, { deferSelectionJob = false } = {}) {
@@ -16073,6 +16188,7 @@ const {
     addEvalFilter,
     addXmlTextFilter,
     addXmlCommentFilter,
+    addItemContextFilter,
     addLocationInfoGlobal,
     addRandomWordGlobal
 } = require('./nunjucks_filters.js');
@@ -16108,6 +16224,7 @@ function addDiceFilters(env) {
 
 addDiceFilters(viewsEnv);
 addDiceFilters(promptEnv);
+addItemContextFilter(promptEnv, { rarityDefinitions: () => Thing.getAllRarityDefinitions() });
 addDiceFilters(imagePromptEnv);
 addDiceFilters(deterministicTemplateEnv);
 addLocationInfoGlobal(promptEnv, {
@@ -16148,6 +16265,7 @@ const rarityDefinitions = Thing.getAllRarityDefinitions();
 });
 if (promptEnv && typeof promptEnv.addGlobal === 'function') {
     promptEnv.addGlobal('getSystemPromptPrefix', resolveSystemPromptPrefix);
+    promptEnv.addGlobal('canonicalItemFamiliesV3', true);
 }
 
 // Add JSON escape filter for ComfyUI templates
@@ -16512,7 +16630,8 @@ function normalizeInventoryGenerationContext(inventoryGeneration = {}) {
     };
 }
 
-async function runItemBatchPlanningPrompt({ messages, metadataLabel, timeoutScale = 1, validatePlan }) {
+async function runItemBatchPlanningPrompt({ messages, metadataLabel, timeoutScale = 1, seeds = null,
+    allowAdditionalEntries = false, minimumSeedCounts = false, validatePlan }) {
     let attemptMessages = messages;
     const result = await runPromptWithParseRetries({
         metadataLabel,
@@ -16524,14 +16643,14 @@ async function runItemBatchPlanningPrompt({ messages, metadataLabel, timeoutScal
             return runGenerationPromptCompletion({
                 requestOptions: {
                     messages: current, metadataLabel, timeoutScale,
-                    xmlSchema: 'items-plan.schema.xml', validateXML: false, throwOnError: true,
+                    xmlSchema: 'items-plan-v3.schema.xml', validateXML: false, throwOnError: true,
                     allowToolCalls: false
                 },
                 metadataLabel
             });
         },
-        parse: response => validatePlan(parseItemBatchPlan(response, { rarityDefinitions: Thing.getAllRarityDefinitions() })),
-        buildRetryInstruction: error => `Item roster validation failed: ${error.message}\nReturn a corrected complete <itemsPlan> root with the full compact roster. Preserve all explicit requested names, counts, rarities and order. Do not generate full item mechanics. Output XML only.`,
+        parse: response => validatePlan(parseItemBatchPlan(response, { rarityDefinitions: Thing.getAllRarityDefinitions(), seeds, allowAdditionalEntries, minimumSeedCounts })),
+        buildRetryInstruction: error => `Item roster validation failed: ${error.message}\nReturn a corrected complete <itemsPlan> root with the full compact roster. A supplied name or count does not supply rarity: include <rarity> for every row whose requested rarity is absent, using a configured rarity key. Omit fields the request already fixed or echo them exactly. Preserve requested row order, do not generate full item mechanics, and output XML only.`,
         onAttempt: ({ attempt, maxAttempts, response, error, accepted }) => LLMClient.logPrompt({
             prefix: 'item_batch_roster', metadataLabel,
             systemPrompt: messages.find(message => message.role === 'system')?.content || '',
@@ -16588,10 +16707,12 @@ async function generateOwnedInventoryForCharacter({
     throwOnError = false
 } = {}) {
     try {
+        const requestRuntimeGenerationId = runtimeGenerationId;
         if (config.omit_item_generation) {
             return [];
         }
         const normalizedInventoryGeneration = normalizeInventoryGenerationContext(inventoryGeneration);
+        const registeredOwnerAtStart = character?.id ? Player.getById(character.id) : null;
 
         const resolvedLocation = location || (character?.currentLocation ? (gameLocations.get(character.currentLocation) || null) : null);
         const resolvedRegion = region || (resolvedLocation ? findRegionByLocationId(resolvedLocation.id) : null);
@@ -16646,7 +16767,9 @@ async function generateOwnedInventoryForCharacter({
                 race: characterDescriptor.race || 'human'
             },
             lorebookEntries,
-            inventoryGeneration: normalizedInventoryGeneration
+            inventoryGeneration: normalizedInventoryGeneration,
+            itemBatchSeedRequirements: describeItemBatchSeedRequirements(normalizedInventoryGeneration.requestedItems),
+            itemBatchRarityKeys: Thing.getAllRarityDefinitions().map(definition => definition.key)
         };
         const renderedTemplate = await renderInventoryPrompt(inventoryPromptContext);
 
@@ -16672,17 +16795,34 @@ async function generateOwnedInventoryForCharacter({
         const planTemplate = parseXMLTemplate(await renderInventoryPrompt({
             ...inventoryPromptContext, itemBatchPlanningOnly: true, itemReuseFamilies: reuseSession.getPromptFamilies()
         }));
-        const approvedPlan = await runItemBatchPlanningPrompt({
+        const fixedBarterRoster = normalizedInventoryGeneration.mode === 'barterStock'
+            && normalizedInventoryGeneration.requestedItems.length > 0
+            && normalizedInventoryGeneration.requestedItems.every(seed =>
+                typeof seed.name === 'string' && seed.name.trim()
+                && typeof seed.rarity === 'string' && seed.rarity.trim()
+                && seed.count !== undefined && seed.relativeLevel !== undefined);
+        const approvedRoster = fixedBarterRoster ? parseItemBatchPlan(
+            formatItemBatchPlanXml(normalizedInventoryGeneration.requestedItems, 'itemsPlan'),
+            { rarityDefinitions: Thing.getAllRarityDefinitions(), seeds: normalizedInventoryGeneration.requestedItems }
+        ) : await runItemBatchPlanningPrompt({
             messages: [{ role: 'system', content: planTemplate.systemPrompt }, { role: 'user', content: planTemplate.generationPrompt }],
             metadataLabel: inventoryMetadataLabel, timeoutScale,
+            seeds: normalizedInventoryGeneration.requestedItems.length ? normalizedInventoryGeneration.requestedItems : null,
             validatePlan: plan => normalizedInventoryGeneration.mode === 'barterStock'
                 ? validateItemBatchPlanAgainstSeeds(plan, normalizedInventoryGeneration.requestedItems, { rarityDefinitions: Thing.getAllRarityDefinitions() })
                 : plan
         });
+        assertCanonicalItemNamesAllowed(approvedRoster, 'inventory.itemsPlan.item.name');
+        const frozenOwnerLevel = Number.isFinite(character?.level) ? character.level : startingPlayerLevel;
+        const approvedPlan = approvedRoster.map(entry => ({ ...entry,
+            absoluteLevel: clampLevel(frozenOwnerLevel + entry.relativeLevel, frozenOwnerLevel) }));
         const { resolvedEntries, unresolvedPlan } = await resolveItemBatchRoster(
             reuseSession, approvedPlan,
             normalizedInventoryGeneration.mode === 'barterStock' ? normalizedInventoryGeneration.requestedItems.map(({ reason, notes, ...seed }) => seed) : []
         );
+        if (unresolvedPlan.length) {
+            throw new Error(`inventory.itemsPlan.item: ${unresolvedPlan.length} approved portable item(s) have no canonical family resolution. Author or repair their exact families; do not generate unbound items.`);
+        }
         messages.push({ role: 'user', content: `Generate complete <items> XML only for the unresolved roster below, in this order. Every other inventory entry is already supplied by the catalogue; omit it. Preserve these exact names, rarities, stack counts, and relative levels. This roster replaces the original requested item list and entry count for this expansion.\n${formatItemBatchPlanXml(unresolvedPlan)}` });
         const inventoryAiConfig = LLMClient.resolveEffectiveAiConfiguration(inventoryMetadataLabel, config).aiConfig;
         let acceptedInventoryItems = null;
@@ -16708,7 +16848,8 @@ async function generateOwnedInventoryForCharacter({
                     ? Math.max(-10, Math.min(10, Math.round(item.relativeLevel)))
                     : 0;
                 const ownerLevel = Number.isFinite(character?.level) ? character.level : startingPlayerLevel;
-                const computedLevel = clampLevel(ownerLevel + relativeLevel, ownerLevel);
+                if (ownerLevel !== frozenOwnerLevel) throw new Error(`Inventory owner level changed after item roster approval for ${JSON.stringify(item.name)}; restart the inventory request.`);
+                const computedLevel = approvedPlan[itemIndex].absoluteLevel;
                 item.level = computedLevel;
 
                 const rawAttributeBonuses = normalizeAttributeBonusesForItem(
@@ -16853,15 +16994,24 @@ async function generateOwnedInventoryForCharacter({
             })) : { value: prepareInventoryEntries(resolvedEntries) };
         const preparedInventoryEntries = result.value;
         const createdThings = [];
+        const newlyPlacedThings = [];
+        const mergedKeeperCounts = new Map();
+        const familySnapshot = ItemCatalogue.getFamilies();
+        let committedInventoryEntries = [];
+        let committedFamilies = [];
 
+        try {
+        if (runtimeGenerationId !== requestRuntimeGenerationId
+            || (registeredOwnerAtStart && Player.getById(character.id) !== registeredOwnerAtStart)
+            || (resolvedLocation?.id && Location.get(resolvedLocation.id) !== resolvedLocation)
+            || (Number.isFinite(character?.level) ? character.level : startingPlayerLevel) !== frozenOwnerLevel) {
+            throw new Error(`Inventory owner ${character?.id || character?.name} level changed after its approved item roster; restart before creating Things.`);
+        }
         reuseSession.assertCurrent();
-        const committedInventoryEntries = thingMutationService.commitCreateBatch(preparedInventoryEntries, {
+        committedInventoryEntries = thingMutationService.commitCreateBatch(preparedInventoryEntries, {
             runtimeRegistry: things
         });
         for (const [itemIndex, { thing }] of committedInventoryEntries.entries()) {
-            if (attachToInventory) {
-                character.addInventoryItem(thing, { suppressNpcEquip: true });
-            }
             const committedMetadata = thing.metadata || {};
             let metadataChanged = false;
             if (attachToInventory && character?.id && committedMetadata.ownerId !== character.id) {
@@ -16877,51 +17027,71 @@ async function generateOwnedInventoryForCharacter({
                 thing.metadata = committedMetadata;
             }
             markItemReuseProvenance(thing, acceptedInventoryItems[itemIndex]);
-            if (shouldGenerateThingImage(thing) && (!thing.imageId || !hasExistingImage(thing.imageId))) {
-                thing.imageId = null;
+            const mergeTarget = attachToInventory && typeof character.getInventoryItems === 'function'
+                ? Thing.findMergeTarget(thing, character.getInventoryItems())
+                : null;
+            if (mergeTarget && !mergedKeeperCounts.has(mergeTarget.id)) {
+                mergedKeeperCounts.set(mergeTarget.id, { thing: mergeTarget, before: mergeTarget.count, added: 0 });
             }
-            createdThings.push(thing);
+            if (attachToInventory && !character.addInventoryItem(thing, { suppressNpcEquip: true })) {
+                throw new Error(`Failed to place generated Thing ${thing.id} in character inventory.`);
+            }
+            if (mergeTarget && Thing.getById(thing.id) !== thing) {
+                mergedKeeperCounts.get(mergeTarget.id).added += thing.count;
+            }
+            const placedThing = Thing.getById(thing.id) === thing ? thing : mergeTarget;
+            if (!placedThing || Thing.getById(placedThing.id) !== placedThing || things.get(placedThing.id) !== placedThing) {
+                throw new Error(`Generated Thing ${thing.id} has no live stack after inventory placement.`);
+            }
+            if (placedThing === thing) {
+                newlyPlacedThings.push(thing);
+                if (attachToInventory && shouldGenerateThingImage(thing) && (!thing.imageId || !hasExistingImage(thing.imageId))) {
+                    thing.imageId = null;
+                }
+            }
+            if (!createdThings.some(created => created.id === placedThing.id)) {
+                createdThings.push(placedThing);
+            }
         }
 
-        if (createdThings.length) {
-            await ensureThingNamesAllowed({ things: createdThings, location: resolvedLocation, region: resolvedRegion });
-        }
-
+        committedFamilies = reuseSession.commit();
+        bindCommittedItemFamilyReferences(createdThings);
         if (autoEquip && attachToInventory) {
             try {
                 await equipBestGearForCharacter({
-                    character,
-                    characterDescriptor,
-                    region: resolvedRegion,
-                    location: resolvedLocation,
-                    settingDescription,
-                    timeoutScale: timeoutScale
+                    character, characterDescriptor, region: resolvedRegion,
+                    location: resolvedLocation, settingDescription, timeoutScale
                 });
             } catch (equipError) {
                 console.warn('Failed to run equip-best flow:', equipError.message);
             }
         }
-
-        if (createdThings.length) {
-            try {
-                await ensureUniqueThingNames({
-                    things: createdThings,
-                    owner: attachToInventory ? character : null,
-                    location: resolvedLocation
-                });
-            } catch (error) {
-                console.warn('Failed to enforce unique thing names for inventory generation:', error.message);
-            }
-        }
-
-        reuseSession.commit();
         return createdThings;
-    } catch (error) {
-        console.warn(`Inventory generation failed for character ${character?.name || 'unknown'}:`, error);
-        if (throwOnError) {
+        } catch (error) {
+            const rollbackErrors = [];
+            for (const { thing, before, added } of mergedKeeperCounts.values()) {
+                try {
+                    if (Thing.getById(thing.id) !== thing || thing.count !== before + added) {
+                        throw new Error(`Merged keeper ${thing.id} changed after placement; cannot restore its count without touching another operation.`);
+                    }
+                    thing.count = before;
+                } catch (cause) { rollbackErrors.push(cause); }
+            }
+            for (const { thing } of committedInventoryEntries.slice().reverse()) {
+                if (Thing.getById(thing.id) !== thing) continue;
+                try { thing.delete({ remember: false }); } catch (cause) { rollbackErrors.push(cause); }
+                things.delete(thing.id);
+            }
+            if (committedFamilies.length) {
+                try { ItemCatalogue.rollbackFamilyCommit(committedFamilies, familySnapshot); }
+                catch (cause) { rollbackErrors.push(cause); }
+            }
+            if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Inventory family generation failed and rollback was incomplete.', { cause: error });
             throw error;
         }
-        return [];
+    } catch (error) {
+        console.warn(`Inventory generation failed for character ${character?.name || 'unknown'}:`, error);
+        throw error;
     }
 }
 
@@ -17214,6 +17384,16 @@ function itemFamilyOwnerLevelText(value) {
 
 async function authorStandardItemFamily(request) {
     const context = request.context || {};
+    const rarityOrder = Thing.getAllRarityDefinitions().map(entry => entry.key);
+    const existingFamily = request.existingFamily || null;
+    const requestedRarity = request.requestedRarity || request.rarity || null;
+    const existingLow = existingFamily ? rarityOrder.indexOf(existingFamily.minimumRarity) : -1;
+    const existingHigh = existingFamily ? rarityOrder.indexOf(existingFamily.maximumRarity) : -1;
+    const requestedIndex = requestedRarity ? rarityOrder.indexOf(requestedRarity) : -1;
+    const missingRarities = existingFamily && requestedIndex >= 0
+        ? rarityOrder.slice(Math.min(existingLow, requestedIndex), Math.max(existingHigh, requestedIndex) + 1)
+            .filter(rarity => !existingFamily.rarities.includes(rarity))
+        : request.renamedDesign && requestedRarity ? [requestedRarity] : [];
     // Uses the ordinary shared base context (prepared like every other prompt, so
     // its prefix matches theirs): Strata holds one cache, and a separate reduced
     // context evicted the main one, costing a ~65k-token re-read after each family.
@@ -17258,10 +17438,15 @@ async function authorStandardItemFamily(request) {
     ].filter(Boolean).join(' '), { maxTokens: 2000 }) : [];
     const templateContext = {
         ...baseContext,
-        promptType: 'item-family',
+        promptType: 'item-family-v3',
         itemFamilyContext,
         lorebookEntries: [...(context.lorebookEntries || baseContext.lorebookEntries || []), ...matchedLore],
-        itemFamilyRequest: request,
+        itemFamilyRequest: { ...request, requestedRarity, missingRarities },
+        itemFamilyExistingXml: existingFamily ? itemFamilyXmlValue('family', {
+            id: existingFamily.id, name: existingFamily.name,
+            minimumRarity: existingFamily.minimumRarity, maximumRarity: existingFamily.maximumRarity,
+            variants: existingFamily.variants
+        }) : '',
         itemFamilySeedXml: itemReuseSeedXml({ ...(request.seed || {}), requestedRarity: request.rarity }),
         rarityDefinitions: baseContext.rarityDefinitions || Thing.getAllRarityDefinitions(),
         attributes: baseContext.attributes || Object.keys(attributeDefinitionsForPrompt || {}),
@@ -17293,47 +17478,29 @@ async function authorStandardItemFamily(request) {
             return runGenerationPromptCompletion({
                 metadataLabel: label,
                 requestOptions: { messages: currentMessages, metadataLabel: label, expectedXmlRootTag: 'itemFamily',
+                    xmlSchema: 'item-family-v3.schema.xml', xmlSchemaExtensions: getThingGenerationSchemaExtensions,
                     validateXML: false, throwOnError: true, allowToolCalls: false, timeoutScale: context.timeoutScale ?? 1 }
             });
         },
         parse: async response => {
-            const xml = Utils.extractFinalXmlRootBlock(response, 'itemFamily');
-            if (!xml) throw new Error('Return one complete <itemFamily>...</itemFamily> response.');
-            const doc = Utils.parseXmlDocumentStrict(xml);
-            const root = doc.documentElement;
-            const children = Array.from(root.childNodes || []).filter(node => node.nodeType === 1);
-            const scalar = name => {
-                const nodes = children.filter(node => node.tagName === name);
-                if (nodes.length !== 1 || Array.from(nodes[0].childNodes || []).some(node => node.nodeType === 1)) throw new Error(`itemFamily.${name} requires one plain-text element.`);
-                const value = nodes[0].textContent.trim();
-                if (!value) throw new Error(`itemFamily.${name} is required.`);
-                return value;
-            };
-            const reusable = scalar('reusable');
-            if (!['true', 'false'].includes(reusable)) throw new Error('itemFamily.reusable must be true or false.');
-            if (reusable === 'false') {
-                if (children.length !== 1) throw new Error('A nonstandard item response must contain only reusable=false; omit family variants.');
-                return null;
-            }
-            const allowed = ['reusable', 'name', 'minimumRarity', 'maximumRarity', 'variants'];
-            if (children.some(node => !allowed.includes(node.tagName))) throw new Error('itemFamily contains an unknown field; use reusable, name, minimumRarity, maximumRarity and variants.');
-            const variantContainers = children.filter(node => node.tagName === 'variants');
-            if (variantContainers.length !== 1) throw new Error('itemFamily.variants requires one collection.');
-            const variants = Array.from(variantContainers[0].childNodes || []).filter(node => node.nodeType === 1);
-            if (variants.some(node => node.tagName !== 'item')) throw new Error('itemFamily.variants may contain only complete item elements.');
-            const parsedItems = await parseThingsXml(`<items>${variants.map(node => node.toString()).join('')}</items>`, {
-                isInventory: true, promptEnv, parseXMLTemplate, prepareBasePromptContext, strictXml: true, expectedThingType: 'item'
+            const parsed = await parseItemFamilyV3(response, {
+                request: { name: request.name, requestedRarity, existingFamily,
+                    renamedDesign: Boolean(request.renamedDesign) },
+                rarityDefinitions: Thing.getAllRarityDefinitions(),
+                schema: loadXmlGenerationSchema('item-family-v3.schema.xml', {
+                    extensions: getThingGenerationSchemaExtensions()
+                }),
+                parseItems: xml => parseThingsXml(xml, {
+                    isInventory: true, promptEnv, parseXMLTemplate, prepareBasePromptContext,
+                    strictXml: true, expectedThingType: 'item'
+                })
             });
-            const family = sharedItemReuseService.validateFamily({
-                name: scalar('name'), minimumRarity: scalar('minimumRarity'), maximumRarity: scalar('maximumRarity'), variants: parsedItems
-            }, request.name);
-            if (request.rarity != null && String(request.rarity).trim()
-                && !family.rarities.includes(sharedItemReuseService.normalizeRarity(request.rarity))) {
-                throw new Error(`itemFamily rarity range must include requested rarity ${request.rarity}, or return reusable=false for this nonstandard request.`);
-            }
-            return family;
+            sharedItemReuseService.validateFamily(parsed, request.name, {
+                existingFamily, requestedRarity, renamedDesign: Boolean(request.renamedDesign)
+            });
+            return parsed;
         },
-        buildRetryInstruction: error => `The item family response is invalid: ${error.message} Return corrected complete itemFamily XML. Preserve every valid rarity variant and the exact requested name.`,
+        buildRetryInstruction: error => `The item family response is invalid: ${error.message} Return corrected complete itemFamily XML. Preserve existing saved tiers, provide only unknown variants, and omit known name/count/level fields.`,
         onAttempt: ({ response, error, accepted, attempt, maxAttempts }) => LLMClient.logPrompt({
             prefix: label, metadataLabel: label, systemPrompt: template.systemPrompt,
             generationPrompt: messages.filter(message => message.role !== 'system').map(formatGenerationPromptMessageForLog).join('\n\n'),
@@ -17345,8 +17512,31 @@ async function authorStandardItemFamily(request) {
 
 function markItemReuseProvenance(thing, itemData) {
     if (!thing || !itemData?.itemReuseFamilyName) return;
+    const matches = ItemCatalogue.getFamiliesByName(itemData.itemReuseFamilyName);
+    if (matches.length > 1) throw new Error(`Item family ${itemData.itemReuseFamilyName} is ambiguous; resolve duplicate saved families before binding Thing ${thing.id}.`);
     thing.metadata = { ...(thing.metadata || {}), itemReuseFamilyName: itemData.itemReuseFamilyName,
+        ...(itemData.itemFamilyId || matches[0]?.id ? { itemFamilyId: itemData.itemFamilyId || matches[0].id } : {}),
         itemReuseFingerprint: createHash('sha256').update(JSON.stringify(ItemCatalogue.blueprintFrom(thing))).digest('hex') };
+}
+
+function bindCommittedItemFamilyReferences(liveThings) {
+    for (const thing of liveThings) {
+        if (!thing || Thing.getById(thing.id) !== thing) continue;
+        const name = thing.metadata?.itemReuseFamilyName;
+        if (!name) continue;
+        const matches = ItemCatalogue.getFamiliesByName(name);
+        if (matches.length !== 1) throw new Error(`Thing ${thing.id} cannot bind canonical family ${name}; expected exactly one saved family.`);
+        const family = matches[0];
+        if (thing.metadata?.itemFamilyId && thing.metadata.itemFamilyId !== family.id) {
+            throw new Error(`Thing ${thing.id} family ID conflicts with saved canonical family ${name}; keep the original Thing unchanged.`);
+        }
+        if (!family.rarities.includes(thing.rarity)) {
+            throw new Error(`Thing ${thing.id} rarity ${thing.rarity} is absent from canonical family ${name}; author the missing tier before binding.`);
+        }
+        thing.metadata = { ...thing.metadata, itemFamilyId: family.id };
+        const sharedImageId = family.imageByRarity?.[thing.rarity] || null;
+        if (sharedImageId) thing.imageId = sharedImageId;
+    }
 }
 
 function createItemReuseSession(context = {}) {
@@ -17448,6 +17638,12 @@ async function generateItemsByNames({
 
     const resolvedRegion = region || (resolvedLocation ? findRegionByLocationId(resolvedLocation.id) : null);
 
+    const committedPhysicalThings = [];
+    const mergedKeeperCounts = new Map();
+    const familySnapshot = ItemCatalogue.getFamilies();
+    const committedFamilies = [];
+    const requestRuntimeGenerationId = runtimeGenerationId;
+
     try {
         const baseContext = await prepareBasePromptContext({ locationOverride: resolvedLocation });
         const attributeList = (baseContext.attributes && baseContext.attributes.length)
@@ -17500,13 +17696,30 @@ async function generateItemsByNames({
             ...extraContext
         });
 
+        if (forcedThingType !== 'scenery') {
+            for (const request of generationRequests) {
+                if (!request.requestedName) continue;
+                if (typeof request.seed?.itemOrScenery === 'string'
+                    && request.seed.itemOrScenery.trim().toLowerCase() === 'scenery') continue;
+                const repaired = await repairNewCanonicalItemName({
+                    name: request.requestedName,
+                    description: request.seed?.description || '',
+                    baseContext, location: resolvedLocation, region: resolvedRegion
+                });
+                request.requestedName = repaired.name;
+                request.seed = { ...request.seed, name: repaired.name, description: repaired.description };
+            }
+        }
+
         const created = [];
+        const newlyPlaced = [];
         const reuseSessionsToCommit = [];
 
         const generationTasks = generationRequests.map(async ({ requestedName, seed = {} }, index) => {
             const requestLabel = (typeof requestedName === 'string' && requestedName.trim())
                 ? requestedName.trim()
                 : `auto_${index + 1}`;
+            const generationMetadataLabel = `thing_generation_${requestLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').toLowerCase() || `auto_${index + 1}`}`;
             const seedThingType = typeof seed.itemOrScenery === 'string'
                 ? seed.itemOrScenery.trim().toLowerCase()
                 : null;
@@ -17533,16 +17746,69 @@ async function generateItemsByNames({
 
             const reuseSession = createItemReuseSession({ baseContext: promptTemplateBase, location: resolvedLocation, region: resolvedRegion, owner, metadataLabel: `thing_generation_${requestLabel.replace(/[^a-z0-9]+/gi, '_').toLowerCase()}` });
             try {
-                const reusableItem = await reuseSession.resolve({ name: requestedName, rarity: seed.rarity,
-                    itemOrScenery: requestedThingType, seed });
-                const renderedTemplate = promptEnv.render('base-context.xml.njk', {
-                    ...promptTemplateBase,
-                    thingSeed,
-                    modGenerationPromptInstructions: collectItemGenerationInstructions({
-                        requestedName,
-                        thingSeed
-                    })
-                });
+                let portableItem = null;
+                let frozenLevel = null;
+                let renderedTemplate;
+                if (requestedThingType !== 'scenery') {
+                    const fixedRarity = seed.rarity ? Thing.getRarityDefinition(seed.rarity)?.key : null;
+                    if (seed.rarity && !fixedRarity) throw new Error(`item.rarity "${seed.rarity}" is unknown; choose a configured rarity.`);
+                    const fixedPlan = requestedName && fixedRarity && Number.isInteger(seed.count ?? 1)
+                        && Number.isInteger(seed.relativeLevel ?? 0)
+                        ? [{ name: requestedName, rarity: fixedRarity, count: seed.count ?? 1,
+                            relativeLevel: seed.relativeLevel ?? 0, itemOrScenery: 'item' }] : null;
+                    const rosterTemplate = parseXMLTemplate(promptEnv.render('base-context.xml.njk', {
+                        ...promptTemplateBase, promptType: 'item-batch-plan-single-v3',
+                        itemBatchRequestXml: itemReuseSeedXml({ ...seed, ...(requestedName ? { name: requestedName } : {}) }),
+                        itemBatchSeedRequirements: describeItemBatchSeedRequirements([{ ...seed, ...(requestedName ? { name: requestedName } : {}) }]),
+                        itemReuseFamilies: reuseSession.getPromptFamilies()
+                    }));
+                    const approvedPlan = fixedPlan || await runItemBatchPlanningPrompt({
+                        messages: [{ role: 'system', content: rosterTemplate.systemPrompt },
+                            { role: 'user', content: rosterTemplate.generationPrompt }],
+                        metadataLabel: generationMetadataLabel,
+                        seeds: [{ ...seed, ...(requestedName ? { name: requestedName } : {}) }],
+                        validatePlan: plan => {
+                            if (plan.length !== 1) throw new Error('Single portable item roster requires exactly one <item>.');
+                            if (requestedName && plan[0].name !== requestedName) throw new Error(`itemsPlan.item[1].name must be ${JSON.stringify(requestedName)}; preserve the requested name.`);
+                            validateItemBatchPlanAgainstSeeds(plan, [{ ...seed, name: requestedName || plan[0].name }],
+                                { rarityDefinitions: Thing.getAllRarityDefinitions() });
+                            return plan;
+                        }
+                    });
+                    let entry = approvedPlan[0];
+                    const repaired = await repairNewCanonicalItemName({
+                        name: entry.name,
+                        description: seed.description || '',
+                        baseContext, location: resolvedLocation, region: resolvedRegion
+                    });
+                    if (repaired.name !== entry.name) {
+                        entry = { ...entry, name: repaired.name };
+                        seed = { ...seed, name: repaired.name, description: repaired.description };
+                    }
+                    assertCanonicalItemNamesAllowed([entry], 'singleItem.itemsPlan.item.name', {
+                        allowExistingName: isExistingCanonicalItemName
+                    });
+                    const referenceLevel = owner?.level || resolvedLocation?.baseLevel
+                        || resolvedRegion?.averageLevel || currentPlayer?.level || 1;
+                    frozenLevel = clampLevel(referenceLevel + entry.relativeLevel, referenceLevel);
+                    portableItem = await reuseSession.resolve({ ...entry, absoluteLevel: frozenLevel,
+                        seed, itemOrScenery: 'item' });
+                    if (!portableItem) throw new Error(`Canonical family resolution returned no portable item for ${JSON.stringify(entry.name)}.`);
+                    renderedTemplate = promptEnv.render('base-context.xml.njk', {
+                        ...promptTemplateBase, promptType: 'item-batch-plan-single-v3',
+                        itemBatchRequestXml: itemReuseSeedXml({ ...seed, name: entry.name }),
+                        itemReuseFamilies: reuseSession.getPromptFamilies()
+                    });
+                } else {
+                    renderedTemplate = promptEnv.render('base-context.xml.njk', {
+                        ...promptTemplateBase,
+                        thingSeed,
+                        modGenerationPromptInstructions: collectItemGenerationInstructions({
+                            requestedName,
+                            thingSeed
+                        })
+                    });
+                }
 
                 const parsedTemplate = parseXMLTemplate(renderedTemplate);
                 if (!parsedTemplate.systemPrompt || !parsedTemplate.generationPrompt) {
@@ -17556,9 +17822,8 @@ async function generateItemsByNames({
 
                 const requestStart = Date.now();
                 let requestPayloadForLog = null;
-                const generationMetadataLabel = `thing_generation_${requestLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').toLowerCase() || `auto_${index + 1}`}`;
                 let effectiveMessages = messages;
-                const generation = reusableItem ? { value: [reusableItem], response: '' } : await runPromptWithParseRetries({
+                const generation = portableItem ? { value: [portableItem], response: '' } : await runPromptWithParseRetries({
                     metadataLabel: generationMetadataLabel,
                     messages,
                     maxAttempts: resolveConfiguredPromptMaxAttempts(config?.ai, { fallbackMaxAttempts: 3 }),
@@ -17689,7 +17954,12 @@ async function generateItemsByNames({
                     : (resolvedLocation?.baseLevel
                         ? resolvedLocation.baseLevel
                         : (resolvedRegion?.averageLevel || currentPlayer?.level || 1));
-                const computedLevel = clampLevel(baseReference + relativeLevel, baseReference);
+                const computedLevel = frozenLevel == null
+                    ? clampLevel(baseReference + relativeLevel, baseReference)
+                    : frozenLevel;
+                if (frozenLevel != null && clampLevel(baseReference + relativeLevel, baseReference) !== frozenLevel) {
+                    throw new Error(`Portable item ${JSON.stringify(finalName)} owner/location level changed after roster approval; restart generation in the current context.`);
+                }
 
                 const rawAttributeBonuses = effectiveThingType === 'item'
                     ? normalizeAttributeBonusesForItem(
@@ -17780,107 +18050,137 @@ async function generateItemsByNames({
                     constraints: seed
                 });
                 reuseSession.assertCurrent();
-                const { thing } = thingMutationService.commitCreate(preparedThing, {
-                    runtimeRegistry: things
-                });
-                if (normalizedOptions.onCreated) normalizedOptions.onCreated(thing);
-
-                const ownerLevelForLog = owner && Number.isFinite(owner?.level)
-                    ? owner.level
-                    : (resolvedLocation?.baseLevel ?? resolvedRegion?.averageLevel ?? 'n/a');
-
-                console.log(
-                    `[ItemGeneration] Calculated stats for "${finalName}": ownerLevel=${ownerLevelForLog}, relativeLevel=${relativeLevel}, computedLevel=${computedLevel}, rarity=${itemData?.rarity || 'unknown'}, slot=${itemData?.slot || 'none'}, bonuses=${bonusSummary || 'none'}`
-                );
-                if (owner && typeof owner.addInventoryItem === 'function') {
-                    owner.addInventoryItem(thing, { mergeStacks });
-                    const committedMetadata = { ...(thing.metadata || {}) };
-                    committedMetadata.ownerId = owner.id;
-                    delete committedMetadata.locationId;
-                    thing.metadata = committedMetadata;
-                } else if (resolvedLocation) {
-                    const committedMetadata = { ...(thing.metadata || {}) };
-                    committedMetadata.locationId = resolvedLocation.id;
-                    delete committedMetadata.ownerId;
-                    thing.metadata = committedMetadata;
-                    if (typeof resolvedLocation.addThingId === 'function') {
-                        resolvedLocation.addThingId(thing.id, { mergeStacks });
-                    }
-                }
-
-                markItemReuseProvenance(thing, itemData);
-                reuseSessionsToCommit.push(reuseSession);
-
-                if (shouldGenerateThingImage(thing)) {
-                    if (!thing.imageId || !hasExistingImage(thing.imageId)) {
-                        thing.imageId = null;
-                    }
-                }
-
-                LLMClient.logPrompt({
-                    prefix: 'event_item',
-                    metadataLabel: 'event_item',
-                    systemPrompt: parsedTemplate.systemPrompt || '',
-                    generationPrompt: parsedTemplate.generationPrompt || '',
-                    response: inventoryContent || '',
-                    sections: [
-                        {
-                            title: 'Duration',
-                            content: formatDurationLine(apiDurationSeconds)
-                        },
-                        {
-                            title: 'Generated Item',
-                            content: JSON.stringify(thing.toJSON ? thing.toJSON() : { id: thing.id, name: thing.name }, null, 2)
-                        }
-                    ],
-                    requestPayload: requestPayloadForLog
-                });
-
-                return thing;
+                return { preparedThing, reuseSession, itemData, finalName, relativeLevel,
+                    computedLevel, baseReference, bonusSummary, parsedTemplate, inventoryContent,
+                    requestPayloadForLog, apiDurationSeconds };
             } catch (itemError) {
                 console.warn(`Failed to generate detailed items from event for "${requestedName || `auto_${index + 1}`}":`, itemError.message);
                 console.warn(itemError);
-                if (generationRequests.length === 1) {
-                    throw itemError;
-                }
-                return null;
+                throw itemError;
             }
         });
 
         const settled = await Promise.allSettled(generationTasks);
         const rejected = settled.filter(result => result.status === 'rejected');
-        if (generationRequests.length === 1 && rejected.length) {
-            throw rejected[0].reason;
+        const cancellation = rejected.find(result => PromptFailureReporter.isCancellation?.(result.reason));
+        if (cancellation) throw cancellation.reason;
+        if (rejected.length === 1) throw rejected[0].reason;
+        if (rejected.length) throw new AggregateError(rejected.map(result => result.reason), 'Named item generation failed; no batch member can be accepted.', { cause: rejected[0].reason });
+        const staged = settled.map(result => result.value);
+        if (runtimeGenerationId !== requestRuntimeGenerationId
+            || (resolvedLocation && Location.get(resolvedLocation.id) !== resolvedLocation)
+            || (owner?.id && players.has(owner.id) && players.get(owner.id) !== owner)
+            || (owner?.id && Thing.getById(owner.id) && Thing.getById(owner.id) !== owner)) {
+            throw new Error('Named item generation source or game runtime changed during preparation; restart before creating any Things.');
         }
-        for (const result of settled) {
-            if (result.status === 'fulfilled' && result.value) {
-                created.push(result.value);
+        for (const entry of staged) {
+            const referenceNow = owner?.level ? owner.level : (resolvedLocation?.baseLevel
+                ? resolvedLocation.baseLevel : (resolvedRegion?.averageLevel || currentPlayer?.level || 1));
+            if (referenceNow !== entry.baseReference) {
+                throw new Error(`Named item ${JSON.stringify(entry.finalName)} level reference changed after its roster was approved; restart before creating any Things.`);
             }
         }
+        for (const entry of staged) entry.reuseSession.assertCurrent();
+        const committed = thingMutationService.commitCreateBatch(staged.map(entry => entry.preparedThing), {
+            runtimeRegistry: things
+        });
+        committedPhysicalThings.push(...committed.map(entry => entry.thing));
+        if (normalizedOptions.onCreated) {
+            for (const { thing } of committed) normalizedOptions.onCreated(thing);
+        }
+        for (const [index, { thing }] of committed.entries()) {
+            const entry = staged[index];
+            const { itemData, finalName, relativeLevel, computedLevel, bonusSummary,
+                parsedTemplate, inventoryContent, requestPayloadForLog, apiDurationSeconds } = entry;
+            const ownerLevelForLog = owner && Number.isFinite(owner?.level)
+                ? owner.level : (resolvedLocation?.baseLevel ?? resolvedRegion?.averageLevel ?? 'n/a');
+            console.log(`[ItemGeneration] Calculated stats for "${finalName}": ownerLevel=${ownerLevelForLog}, relativeLevel=${relativeLevel}, computedLevel=${computedLevel}, rarity=${itemData?.rarity || 'unknown'}, slot=${itemData?.slot || 'none'}, bonuses=${bonusSummary || 'none'}`);
+            markItemReuseProvenance(thing, itemData);
+            let mergeTarget = null;
+            if (owner && typeof owner.addInventoryItem === 'function') {
+                const committedMetadata = { ...(thing.metadata || {}), ownerId: owner.id };
+                delete committedMetadata.locationId;
+                thing.metadata = committedMetadata;
+                mergeTarget = mergeStacks && typeof owner.getInventoryItems === 'function'
+                    ? Thing.findMergeTarget(thing, owner.getInventoryItems()) : null;
+                if (mergeTarget && !mergedKeeperCounts.has(mergeTarget.id)) mergedKeeperCounts.set(mergeTarget.id, { thing: mergeTarget, before: mergeTarget.count, added: 0 });
+                if (!owner.addInventoryItem(thing, { mergeStacks })) throw new Error(`Failed to place generated Thing ${thing.id} in owner inventory.`);
+                if (mergeTarget && Thing.getById(thing.id) !== thing) mergedKeeperCounts.get(mergeTarget.id).added += thing.count;
+            } else if (resolvedLocation) {
+                const committedMetadata = { ...(thing.metadata || {}), locationId: resolvedLocation.id };
+                delete committedMetadata.ownerId;
+                thing.metadata = committedMetadata;
+                if (typeof resolvedLocation.addThingId === 'function') {
+                    mergeTarget = mergeStacks ? Thing.findMergeTarget(thing, (resolvedLocation.thingIds || [])
+                        .map(id => Thing.getById(id)).filter(Boolean)) : null;
+                    if (mergeTarget && !mergedKeeperCounts.has(mergeTarget.id)) mergedKeeperCounts.set(mergeTarget.id, { thing: mergeTarget, before: mergeTarget.count, added: 0 });
+                    if (!resolvedLocation.addThingId(thing.id, { mergeStacks })) throw new Error(`Failed to place generated Thing ${thing.id} in location ${resolvedLocation.id}.`);
+                    if (mergeTarget && Thing.getById(thing.id) !== thing) mergedKeeperCounts.get(mergeTarget.id).added += thing.count;
+                }
+            }
+            const placedThing = Thing.getById(thing.id) === thing ? thing : mergeTarget;
+            if (!placedThing || Thing.getById(placedThing.id) !== placedThing || things.get(placedThing.id) !== placedThing) {
+                throw new Error(`Generated Thing ${thing.id} has no live stack after placement.`);
+            }
+            reuseSessionsToCommit.push(entry.reuseSession);
+            if (placedThing === thing) {
+                newlyPlaced.push(thing);
+                if ((owner || resolvedLocation) && shouldGenerateThingImage(thing)
+                    && (!thing.imageId || !hasExistingImage(thing.imageId))) thing.imageId = null;
+            }
+            if (!created.some(candidate => candidate.id === placedThing.id)) created.push(placedThing);
+            LLMClient.logPrompt({
+                prefix: 'event_item', metadataLabel: 'event_item',
+                systemPrompt: parsedTemplate.systemPrompt || '',
+                generationPrompt: parsedTemplate.generationPrompt || '', response: inventoryContent || '',
+                sections: [
+                    { title: 'Duration', content: formatDurationLine(apiDurationSeconds) },
+                    { title: 'Generated Item', content: JSON.stringify(placedThing.toJSON ? placedThing.toJSON() : { id: placedThing.id, name: placedThing.name }, null, 2) }
+                ], requestPayload: requestPayloadForLog
+            });
+        }
 
-        if (created.length) {
+        const newlyPlacedScenery = newlyPlaced.filter(thing => thing.thingType === 'scenery');
+        if (newlyPlacedScenery.length) {
             try {
-                await ensureUniqueThingNames({ things: created, location: resolvedLocation, owner, region: resolvedRegion });
+                await ensureUniqueThingNames({ things: newlyPlacedScenery, location: resolvedLocation, owner, region: resolvedRegion });
             } catch (error) {
                 console.warn('Failed to enforce unique thing names for generated items:', error.message);
                 console.warn(error);
             }
         }
 
-        if (created.length) {
-            await ensureThingNamesAllowed({ things: created, location: resolvedLocation, region: resolvedRegion });
+        if (newlyPlacedScenery.length) {
+            await ensureThingNamesAllowed({ things: newlyPlacedScenery, location: resolvedLocation, region: resolvedRegion });
         }
 
         for (const session of reuseSessionsToCommit) session.assertCurrent();
-        for (const session of reuseSessionsToCommit) session.commit();
+        for (const session of reuseSessionsToCommit) committedFamilies.push(...session.commit());
+        bindCommittedItemFamilyReferences(created);
         return created;
     } catch (error) {
         console.warn('Failed to prepare item generation context:', error.message);
         console.warn(error);
-        if (generationRequests.length === 1) {
-            throw error;
+        const rollbackErrors = [];
+        for (const { thing, before, added } of mergedKeeperCounts.values()) {
+            try {
+                if (Thing.getById(thing.id) !== thing || thing.count !== before + added) {
+                    throw new Error(`Merged keeper ${thing.id} changed after placement; cannot restore its count without touching another operation.`);
+                }
+                thing.count = before;
+            } catch (cause) { rollbackErrors.push(cause); }
         }
-        return [];
+        for (const thing of committedPhysicalThings.slice().reverse()) {
+            if (Thing.getById(thing.id) !== thing) continue;
+            try { thing.delete({ remember: false }); } catch (cause) { rollbackErrors.push(cause); }
+            things.delete(thing.id);
+        }
+        if (committedFamilies.length) {
+            try { ItemCatalogue.rollbackFamilyCommit(committedFamilies, familySnapshot); }
+            catch (cause) { rollbackErrors.push(cause); }
+        }
+        if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Named item generation failed and rollback was incomplete.', { cause: error });
+        throw error;
     }
 }
 
@@ -17903,6 +18203,8 @@ async function generateContainerContentsForThing({
     const pendingContents = Array.isArray(container.containerContents)
         ? container.containerContents
         : [];
+    const pendingContentsFingerprint = JSON.stringify(pendingContents);
+    const requestRuntimeGenerationId = runtimeGenerationId;
     if (!pendingContents.length) {
         return [];
     }
@@ -17935,6 +18237,8 @@ async function generateContainerContentsForThing({
         attributes: attributeList,
         attributeDefinitions: baseContext.attributeDefinitions || attributeDefinitionsForPrompt,
         thingGeneratorPromptFields: getThingGeneratorPromptFields(),
+        itemBatchSeedRequirements: describeItemBatchSeedRequirements(pendingContents),
+        itemBatchRarityKeys: Thing.getAllRarityDefinitions().map(definition => definition.key),
         container: {
             id: container.id || null,
             name: container.name || 'Container',
@@ -17960,17 +18264,29 @@ async function generateContainerContentsForThing({
     ];
 
     const planTemplate = parseXMLTemplate(promptEnv.render('base-context.xml.njk', {
-        ...renderContext, itemBatchPlanningOnly: true, itemReuseFamilies: reuseSession.getPromptFamilies()
+        ...renderContext, itemBatchPlanningOnly: true, itemBatchAllowAdditionalEntries: true,
+        itemReuseFamilies: reuseSession.getPromptFamilies()
     }));
-    const approvedPlan = await runItemBatchPlanningPrompt({
+    const approvedRoster = await runItemBatchPlanningPrompt({
         messages: [{ role: 'system', content: planTemplate.systemPrompt }, { role: 'user', content: planTemplate.generationPrompt }],
         metadataLabel: contentsMetadataLabel,
+        seeds: pendingContents,
+        allowAdditionalEntries: true, minimumSeedCounts: true,
         validatePlan: plan => {
             validateGeneratedContainerContentsAgainstSeeds(plan, pendingContents, { containerName: container.name || container.id });
             return plan;
         }
     });
+    assertCanonicalItemNamesAllowed(approvedRoster, 'container.itemsPlan.item.name');
+    const frozenBaseReference = Number.isFinite(resolvedLocation?.baseLevel)
+        ? resolvedLocation.baseLevel : Number.isFinite(resolvedRegion?.averageLevel)
+            ? resolvedRegion.averageLevel : Number.isFinite(currentPlayer?.level) ? currentPlayer.level : 1;
+    const approvedPlan = approvedRoster.map(entry => ({ ...entry,
+        absoluteLevel: clampLevel(frozenBaseReference + entry.relativeLevel, frozenBaseReference) }));
     const { resolvedEntries, unresolvedPlan } = await resolveItemBatchRoster(reuseSession, approvedPlan);
+    if (unresolvedPlan.length) {
+        throw new Error(`container.itemsPlan.item: ${unresolvedPlan.length} approved portable item(s) have no canonical family resolution. Author or repair their exact families; do not create unbound contents.`);
+    }
     messages.push({ role: 'user', content: `Generate complete <items> XML only for the unresolved roster below, in this order. Other entries are already supplied by the catalogue; omit them. Preserve these exact names, rarities, stack counts, and relative levels. The original pending minimums will be validated after the catalogue entries are combined; do not repeat catalogue entries or add new entries during expansion.\n${formatItemBatchPlanXml(unresolvedPlan)}` });
 
     const requestStart = Date.now();
@@ -17982,6 +18298,7 @@ async function generateContainerContentsForThing({
             : (Number.isFinite(currentPlayer?.level) ? currentPlayer.level : 1));
     let acceptedContentsItems = null;
     const prepareContentsEntries = parsed => {
+        if (baseReference !== frozenBaseReference) throw new Error(`Container ${container.id} location level changed after contents roster approval; restart the request.`);
         if (!Array.isArray(parsed) || !parsed.length) {
             throw new Error(`Container contents generation for "${container.name || container.id}" returned no items.`);
         }
@@ -17994,12 +18311,12 @@ async function generateContainerContentsForThing({
         });
         const preparedThingEntries = [];
 
-        for (const itemData of parsed) {
+        for (const [itemIndex, itemData] of parsed.entries()) {
             if (!itemData?.name) {
                 continue;
             }
             const relativeLevel = Number.isFinite(itemData.relativeLevel) ? Math.round(itemData.relativeLevel) : 0;
-            const computedLevel = clampLevel(baseReference + relativeLevel, baseReference);
+            const computedLevel = approvedPlan[itemIndex].absoluteLevel;
             const rawAttributeBonuses = normalizeAttributeBonusesForItem(
                 Array.isArray(itemData.attributeBonuses) ? itemData.attributeBonuses : []
             );
@@ -18118,7 +18435,18 @@ async function generateContainerContentsForThing({
         })) : { value: prepareContentsEntries(resolvedEntries) };
     const preparedThingEntries = contentsResult.value;
     const createdThings = [];
+    const familySnapshot = ItemCatalogue.getFamilies();
+    let committedFamilies = [];
 
+    if (runtimeGenerationId !== requestRuntimeGenerationId
+        || Thing.getById(container.id) !== container
+        || (resolvedLocation?.id && Location.get(resolvedLocation.id) !== resolvedLocation)
+        || JSON.stringify(container.containerContents) !== pendingContentsFingerprint
+        || (Number.isFinite(resolvedLocation?.baseLevel) ? resolvedLocation.baseLevel
+        : Number.isFinite(resolvedRegion?.averageLevel) ? resolvedRegion.averageLevel
+            : Number.isFinite(currentPlayer?.level) ? currentPlayer.level : 1) !== frozenBaseReference) {
+        throw new Error(`Container ${container.id} level reference changed after its approved contents roster; restart before creating Things.`);
+    }
     reuseSession.assertCurrent();
     const committedThingEntries = thingMutationService.commitCreateBatch(preparedThingEntries, {
         runtimeRegistry: things
@@ -18136,8 +18464,6 @@ async function generateContainerContentsForThing({
             throw new Error(`Container contents generation for "${container.name || container.id}" created no valid items.`);
         }
 
-        await ensureThingNamesAllowed({ things: createdThings, location: resolvedLocation, region: resolvedRegion });
-        await ensureUniqueThingNames({ things: createdThings, location: resolvedLocation, region: resolvedRegion });
         contentsCleared = true;
         container.clearContainerContents();
         const apiDurationSeconds = (Date.now() - requestStart) / 1000;
@@ -18166,7 +18492,8 @@ async function generateContainerContentsForThing({
         if (things instanceof Map && container.id) {
             things.set(container.id, container);
         }
-        reuseSession.commit();
+        committedFamilies = reuseSession.commit();
+        bindCommittedItemFamilyReferences(createdThings);
     } catch (error) {
         const rollbackErrors = [];
         for (const { thing } of committedThingEntries.slice().reverse()) {
@@ -18182,6 +18509,10 @@ async function generateContainerContentsForThing({
             } catch (rollbackError) {
                 rollbackErrors.push(rollbackError);
             }
+        }
+        if (committedFamilies.length) {
+            try { ItemCatalogue.rollbackFamilyCommit(committedFamilies, familySnapshot); }
+            catch (rollbackError) { rollbackErrors.push(rollbackError); }
         }
         if (rollbackErrors.length) {
             throw new AggregateError([error, ...rollbackErrors], `Container contents generation failed and rollback was incomplete: ${error.message}`, { cause: error });
@@ -18301,128 +18632,79 @@ function buildThingPromptItem(thing) {
     };
 }
 
-async function separateThingByPrompt({
-    thing
-} = {}) {
-    if (!thing || typeof thing !== 'object' || typeof thing.name !== 'string') {
-        throw new Error('separateThingByPrompt requires a valid Thing instance.');
-    }
-
-    if (Number.isInteger(thing.count) && thing.count > 1) {
-        console.log(`🧺 Separating thing "${thing.name}" (${thing.id}) via stack split shortcut...`);
-        const itemForPrompt = buildThingPromptItem(thing);
-        const shortDescription = typeof thing.shortDescription === 'string'
-            ? thing.shortDescription.trim()
-            : '';
-        return Array.from({ length: thing.count }, () => ({
-            ...itemForPrompt,
-            shortDescription,
-            count: 1
-        }));
-    }
-
-    console.log(`🧺 Separating thing "${thing.name}" (${thing.id}) via AI prompt...`);
-
+async function separateThingByPrompt({ thing, portableOnly = thing?.thingType === 'item',
+    baseReferenceLevel, prepareOutputs } = {}) {
+    if (!(thing instanceof Thing)) throw new TypeError('separateThingByPrompt requires the original live Thing.');
+    if (Number.isSafeInteger(thing.count) && thing.count > 1) return { physicalSplit: true };
+    if (typeof prepareOutputs !== 'function') throw new TypeError('Generated separation requires native detached prepareOutputs(entries,{session}).');
+    if (!Number.isSafeInteger(baseReferenceLevel)) throw new Error('separation.baseReferenceLevel must be frozen before requesting the roster.');
+    if (!hasConfiguredAiBackend()) throw new Error('AI configuration missing; cannot separate thing.');
     const baseContext = await prepareBasePromptContext();
-    const itemForPrompt = buildThingPromptItem(thing);
-    const originalState = thing.toJSON();
-
-    if (!hasConfiguredAiBackend()) {
-        throw new Error('AI configuration missing; cannot separate thing.');
-    }
-
-    let renderedTemplate;
-    try {
-        renderedTemplate = promptEnv.render('base-context.xml.njk', {
-            ...baseContext,
-            promptType: 'thing-separate',
-            item: itemForPrompt,
-            thingGeneratorPromptFields: getThingGeneratorPromptFields()
-        });
-    } catch (renderError) {
-        try {
-            const logDir = Globals.getLogDirectory();
-            if (!fs.existsSync(logDir)) {
-                fs.mkdirSync(logDir, { recursive: true });
-            }
-            const debugPath = path.join(logDir, `event_item_separate_render_error_${Date.now()}.log`);
-            const debugPayload = {
-                message: renderError.message,
-                stack: renderError.stack,
-                thingId: thing.id,
-                promptType: 'thing-separate',
-                item: itemForPrompt,
-                thingGeneratorPromptFields: getThingGeneratorPromptFields()
-            };
-            fs.writeFileSync(debugPath, JSON.stringify(debugPayload, null, 2), 'utf8');
-        } catch (logError) {
-            console.warn('Failed to log thing separation render error:', logError.message);
-        }
-        throw renderError;
-    }
-
-    const parsedTemplate = parseXMLTemplate(renderedTemplate);
-
-    if (!parsedTemplate?.systemPrompt || !parsedTemplate?.generationPrompt) {
-        throw new Error('Thing separation template did not produce prompts.');
-    }
-
-    const messages = [
-        { role: 'system', content: parsedTemplate.systemPrompt },
-        { role: 'user', content: parsedTemplate.generationPrompt }
-    ];
-
-    const requestStart = Date.now();
-    let requestPayloadForLog = null;
-    let separatedItems;
-    const aiResponse = await LLMClient.chatCompletion({
-        messages,
-        temperature: parsedTemplate.temperature,
-        metadataLabel: 'separate_thing',
-        expectedXmlRootTags: ['items', 'stack'],
-        throwOnError: true, responseValidationRetryFeedback: true,
-        responseValidator: async response => {
-            Utils.parseXmlDocumentStrict(response, 'text/xml');
-            const parsed = await parseThingSeparateResponse(response, {
-                promptEnv, parseXMLTemplate, prepareBasePromptContext, thing, strictXml: true
+    const item = buildThingPromptItem(thing);
+    const session = createItemReuseSession({ baseContext, metadataLabel: 'separate_thing',
+        itemContext: `Separate whole outputs from ${thing.name}. Original description: ${thing.description}` });
+    const templateContext = { ...baseContext, promptType: 'thing-separate-v3', item,
+        separationPortableOnly: portableOnly, separationBaseLevel: baseReferenceLevel,
+        itemReuseFamilies: session.getPromptFamilies(), thingGeneratorPromptFields: getThingGeneratorPromptFields() };
+    return LLMClient.withPromptQueueReservation(async reservation => LLMClient.withPromptQueueReservationNested(reservation, async () => {
+        const runStage = async ({ context, schema, rootTag, stage, parse }) => {
+            const template = parseXMLTemplate(promptEnv.render('base-context.xml.njk', context));
+            if (!template?.systemPrompt || !template?.generationPrompt) throw new Error(`Separation ${stage} template did not produce prompts.`);
+            let messages = [{ role: 'system', content: template.systemPrompt }, { role: 'user', content: template.generationPrompt }];
+            const result = await runPromptWithParseRetries({
+                metadataLabel: 'separate_thing', stage, messages,
+                maxAttempts: resolveConfiguredPromptMaxAttempts(LLMClient.resolveEffectiveAiConfiguration('separate_thing', config).aiConfig),
+                complete: ({ messages: current }) => {
+                    messages = current;
+                    return LLMClient.chatCompletion({ messages: current, queueReservation: reservation,
+                        metadataLabel: 'separate_thing', temperature: template.temperature,
+                        xmlSchema: schema, xmlSchemaExtensions: getThingGenerationSchemaExtensions,
+                        expectedXmlRootTags: [rootTag], validateXML: false, throwOnError: true, allowToolCalls: false });
+                },
+                parse,
+                buildRetryInstruction: error => `Separation ${stage} validation failed: ${error.message} Return the complete corrected <${rootTag}> XML only. Preserve accepted known roster fields and do not invent portable mechanics.`,
+                onAttempt: ({ attempt, maxAttempts, response, error, accepted }) => LLMClient.logPrompt({
+                    prefix: 'event_item_separate_v3', metadataLabel: 'separate_thing', systemPrompt: template.systemPrompt,
+                    generationPrompt: messages.filter(message => message.role !== 'system').map(formatGenerationPromptMessageForLog).join('\n\n'), response,
+                    sections: [{ title: 'Validation', content: `${stage} ${attempt}/${maxAttempts}: ${accepted ? 'accepted' : error?.stack || error}` }]
+                })
             });
-            validateParsedThingCandidateBatch(parsed, { label: `separation of ${thing.name}` });
-            separatedItems = parsed;
-        },
-        captureRequestPayload: (payload) => { requestPayloadForLog = payload; }
-    });
-
-    const apiDurationSeconds = (Date.now() - requestStart) / 1000;
-
-    if (!aiResponse || !aiResponse.trim()) {
-        throw new Error('Empty thing separation response from AI.');
-    }
-
-
-    LLMClient.logPrompt({
-        prefix: 'event_item_separate',
-        metadataLabel: 'event_item_separate',
-        systemPrompt: parsedTemplate.systemPrompt || '',
-        generationPrompt: parsedTemplate.generationPrompt || '',
-        response: aiResponse || '',
-        requestPayload: requestPayloadForLog,
-        sections: [
-            {
-                title: 'Duration',
-                content: formatDurationLine(apiDurationSeconds)
-            },
-            {
-                title: 'Original Thing State',
-                content: JSON.stringify(originalState, null, 2)
-            },
-            {
-                title: 'Separated Thing Definitions',
-                content: JSON.stringify(separatedItems, null, 2)
+            return result.value;
+        };
+        const plan = await runStage({ context: templateContext, schema: 'thing-separate-plan-v3.schema.xml', rootTag: 'thingsPlan', stage: 'separation-roster',
+            parse: response => {
+                const roster = parseItemSeparationPlan(response, { portableOnly, rarityDefinitions: Thing.getAllRarityDefinitions() });
+                assertCanonicalItemNamesAllowed(roster.map(entry => ({ ...entry, itemOrScenery: 'item' })), 'separation.thingsPlan.item.name');
+                return roster.map((entry, index) => {
+                    const absoluteLevel = baseReferenceLevel + entry.relativeLevel;
+                    if (!Number.isSafeInteger(absoluteLevel) || absoluteLevel < 1) throw new Error(`separation.thingsPlan.item[${index + 1}].relativeLevel yields invalid absolute level ${absoluteLevel}; choose an offset yielding a level at least one.`);
+                    return { ...entry, level: absoluteLevel };
+                });
             }
-        ]
-    });
-
-    return separatedItems;
+        });
+        session.assertCurrent();
+        if (!plan.length) return { physicalSplit: false, preparedEntries: [], resolvedEntries: [], roster: [], session };
+        const sceneryPlan = plan.filter(entry => entry.itemOrScenery === 'scenery');
+        let scenery = [];
+        if (sceneryPlan.length) scenery = await runStage({ context: { ...templateContext, separationSceneryExpansion: true,
+                approvedSeparationPlanXml: formatLocationThingsPlanXml(sceneryPlan) },
+            schema: 'location-things-v3.schema.xml', rootTag: 'things', stage: 'separation-scenery',
+            parse: async response => {
+                const bound = bindLocationThingsToPlan(response, sceneryPlan, { rarityDefinitions: Thing.getAllRarityDefinitions() });
+                const parsed = await parseThingsXml(bound, { promptEnv, parseXMLTemplate, prepareBasePromptContext, strictXml: true, expectedThingType: 'scenery' });
+                validateLocationThingsAgainstPlan(parsed, sceneryPlan);
+                validateParsedThingCandidateBatch(parsed, { label: 'separated scenery', forcedThingType: 'scenery' });
+                return parsed.map((entry, index) => ({ ...entry, level: sceneryPlan[index].level }));
+            }
+        });
+        let sceneryIndex = 0;
+        const entries = plan.map(entry => entry.itemOrScenery === 'scenery' ? scenery[sceneryIndex++] : entry);
+        // The callback resolves every portable family and prepares every candidate
+        // under this same retained queue owner, for standard and TinyBrain models.
+        const prepared = await prepareOutputs(entries, { session });
+        session.assertCurrent();
+        return { ...prepared, physicalSplit: false, session };
+    }));
 }
 
 async function enrichAlteredThingStatusEffects({ target = null, equipper = null, level = null } = {}) {
@@ -18518,6 +18800,237 @@ async function enrichAlteredThingStatusEffects({ target = null, equipper = null,
     };
 }
 
+async function preparePortableAlterationByPrompt({ thing, changeDescription = '', newName = null,
+    location = null, owner = null } = {}) {
+    if (!(thing instanceof Thing) || Thing.getById(thing.id) !== thing || thing.thingType !== 'item') {
+        throw new Error('alterThing.thing: choose one live portable item before preparing an alteration.');
+    }
+    if (!hasConfiguredAiBackend()) throw new Error('AI configuration missing; cannot alter item.');
+    const original = thing.toJSON();
+    const stableState = value => {
+        const copy = JSON.parse(JSON.stringify(value));
+        for (const field of ['id', 'count', 'createdAt', 'lastUpdated']) delete copy[field];
+        if (copy.metadata) delete copy.metadata.count;
+        return JSON.stringify(copy);
+    };
+    const sourceState = stableState(original);
+    const holderKey = item => {
+        const holders = [
+            ...item.whoseInventory().map(actor => `inventory:${actor.id}`),
+            ...item.whoseContainer().map(container => `container:${container.id}`),
+            ...Player.getAll().filter(actor => actor.hasBarterInventoryItem?.(item.id)).map(actor => `barter:${actor.id}`),
+            ...Location.getAll().filter(place => place.thingIds.includes(item.id)).map(place => `location:${place.id}`)
+        ];
+        if (holders.length !== 1) throw new Error(`alterThing.holder: item ${item.id} must have exactly one real holder; found ${holders.length}.`);
+        return holders[0];
+    };
+    const originalHolder = holderKey(thing);
+    const originalFamily = CanonicalItemFamilyService.resolveFamily({
+        name: thing.name, familyId: thing.metadata?.itemFamilyId || null, catalogue: ItemCatalogue
+    });
+    if (!originalFamily || !thing.metadata?.itemFamilyId) {
+        throw new Error(`alterThing.itemFamilyId: ${thing.name} has no reviewed canonical family. Review its saved design before changing intrinsic mechanics.`);
+    }
+    const requestEpoch = runtimeGenerationId;
+    const familyFingerprint = ItemCatalogue.familyFingerprint(originalFamily);
+    const actor = owner || thing.whoseInventory()[0] || null;
+    const place = location || Globals.location || null;
+    const baseContext = await prepareBasePromptContext({ locationOverride: place });
+    const contextXml = itemFamilyXmlValue('itemAlterationContext', {
+        source: original,
+        canonicalFamily: originalFamily,
+        selectedHolder: actor ? { kind: 'actor', id: actor.id, name: actor.name }
+            : place ? { kind: 'location', id: place.id, name: place.name } : null,
+        fixedNewName: typeof newName === 'string' && newName.trim() ? newName.trim() : null
+    });
+    const runStage = async ({ promptType, metadataLabel, root, schemaName, parse, extraContext = {} }) => {
+        const rendered = promptEnv.render('base-context.xml.njk', {
+            ...baseContext, promptType,
+            itemAlterationRequest: changeDescription || 'Preserve this item unless the event explicitly changes it.',
+            itemAlterationContextXml: contextXml,
+            ...extraContext
+        });
+        const template = parseXMLTemplate(rendered);
+        if (!template?.systemPrompt || !template?.generationPrompt) {
+            const error = new Error(`${promptType}: template omitted the system or task prompt.`);
+            error.fatalTinyBrainExecution = true;
+            throw error;
+        }
+        const result = await runPromptWithParseRetries({
+            metadataLabel, messages: [{ role: 'system', content: template.systemPrompt },
+                { role: 'user', content: template.generationPrompt }],
+            maxAttempts: resolveConfiguredPromptMaxAttempts(LLMClient.resolveEffectiveAiConfiguration(metadataLabel, config).aiConfig),
+            complete: async ({ messages }) => runGenerationPromptCompletion({
+                metadataLabel,
+                requestOptions: { messages, metadataLabel, expectedXmlRootTag: root,
+                    xmlSchema: schemaName, xmlSchemaExtensions: getThingGenerationSchemaExtensions,
+                    validateXML: false, throwOnError: true, allowToolCalls: false }
+            }),
+            parse,
+            buildRetryInstruction: error => `The ${root} XML failed validation: ${error.message} Return one corrected complete <${root}>...</${root}> response. Keep known fields omitted and use nested XML for structured values.`,
+            onAttempt: ({ response, error, accepted, attempt, maxAttempts }) => LLMClient.logPrompt({
+                prefix: metadataLabel, metadataLabel, systemPrompt: template.systemPrompt,
+                generationPrompt: template.generationPrompt, response,
+                sections: [{ title: 'Validation', content: accepted ? `accepted ${attempt}/${maxAttempts}` : String(error?.stack || error) }]
+            })
+        });
+        return result.value;
+    };
+    const rarities = Thing.getAllRarityDefinitions();
+    const decision = await runStage({
+        promptType: 'item-alteration-plan-v3', metadataLabel: 'item_alteration_plan_v3',
+        root: 'itemAlterationPlan', schemaName: 'item-alteration-plan-v3.schema.xml',
+        parse: response => {
+            const parsed = parseItemAlterationPlan(response, { rarityDefinitions: rarities,
+                schema: loadXmlGenerationSchema('item-alteration-plan-v3.schema.xml') });
+            if (typeof newName === 'string' && newName.trim()
+                && newName.trim().normalize('NFC').toLowerCase() !== thing.name.normalize('NFC').toLowerCase()
+                && !parsed.additionalChanges) {
+                throw new Error('itemAlterationPlan.additionalChanges: the requested distinct permanent name requires true and a new design; return true or preserve the original family name.');
+            }
+            return parsed;
+        }
+    });
+    const targetFamily = originalFamily.rarities.includes(decision.rarity) ? originalFamily
+        : await authorStandardItemFamily({ name: originalFamily.name, existingFamily: originalFamily,
+            requestedRarity: decision.rarity, rarity: decision.rarity, seed: {},
+            context: { owner: actor, location: place, region: Globals.region,
+                metadataLabel: 'item_alteration_family_extension_v3' } });
+    const targetVariant = targetFamily.variants.find(variant => variant.rarity === decision.rarity);
+    const baselineSource = !original.chargePool && targetVariant?.chargePool && original.count > 1
+        ? { ...original, count: 1, metadata: { ...(original.metadata || {}), count: 1 } } : original;
+    const baseline = CanonicalItemFamilyService.materialize({ family: targetFamily,
+        rarity: decision.rarity, absoluteLevel: decision.level, instance: baselineSource,
+        scaleBonuses: scaleAttributeBonusesForItem });
+    let modifiedFamily = null;
+    if (decision.additionalChanges) {
+        const finalName = typeof newName === 'string' && newName.trim() ? newName.trim() : null;
+        modifiedFamily = await runStage({
+            promptType: 'item-modification-v3', metadataLabel: 'item_modification_v3',
+            root: 'itemModification', schemaName: 'item-modification-v3.schema.xml',
+            extraContext: { itemAlterationContextXml: itemFamilyXmlValue('itemAlterationContext', {
+                source: original, resolvedCanonicalBaseline: baseline, fixedNewName: finalName
+            }) },
+            parse: response => parseItemModification(response, {
+                originalName: thing.name, targetRarity: decision.rarity, rarityDefinitions: rarities,
+                fixedName: finalName, schema: loadXmlGenerationSchema('item-modification-v3.schema.xml',
+                    { extensions: getThingGenerationSchemaExtensions() }),
+                familySchema: loadXmlGenerationSchema('item-family-v3.schema.xml',
+                    { extensions: getThingGenerationSchemaExtensions() }),
+                parseItems: xml => parseThingsXml(xml, { isInventory: true, promptEnv, parseXMLTemplate,
+                    prepareBasePromptContext, strictXml: true, expectedThingType: 'item' })
+            })
+        });
+        if (!sharedItemReuseService) createItemReuseSession();
+        modifiedFamily = sharedItemReuseService.validateFamily(modifiedFamily, modifiedFamily.name, {
+            requestedRarity: decision.rarity, renamedDesign: true
+        });
+        const existingNamed = ItemCatalogue.getFamiliesByName(modifiedFamily.name);
+        if (existingNamed.length > 1) throw new Error(`itemModification.name: ${modifiedFamily.name} matches multiple families; resolve catalogue identity first.`);
+        if (existingNamed.length) {
+            const equivalent = existingNamed[0].variants.find(variant => variant.rarity === decision.rarity);
+            const ordered = value => Array.isArray(value) ? value.map(ordered)
+                : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])])) : value;
+            if (!equivalent || JSON.stringify(ordered(equivalent)) !== JSON.stringify(ordered(modifiedFamily.variants[0]))) {
+                throw new Error(`itemModification.name: ${modifiedFamily.name} exists but its ${decision.rarity} design differs. Reuse exact existing mechanics or choose a distinct new name.`);
+            }
+            modifiedFamily = existingNamed[0];
+        }
+    } else if (typeof newName === 'string' && newName.trim() && newName.trim().normalize('NFC').toLowerCase() !== thing.name.normalize('NFC').toLowerCase()) {
+        throw new Error('itemAlterationPlan.additionalChanges: a new permanent name requires an authored changed design; use true or keep the original canonical name.');
+    }
+    const proposals = [targetFamily !== originalFamily ? targetFamily : null,
+        modifiedFamily && !modifiedFamily.id ? modifiedFamily : null].filter(Boolean);
+    ItemCatalogue.validateFamilyCommit(proposals);
+    if (runtimeGenerationId !== requestEpoch || Thing.getById(thing.id) !== thing
+        || !ItemCatalogue.getFamilyById(originalFamily.id)
+        || ItemCatalogue.familyFingerprint(ItemCatalogue.getFamilyById(originalFamily.id)) !== familyFingerprint
+        || stableState(thing.toJSON()) !== sourceState || holderKey(thing) !== originalHolder) {
+        throw new Error('alterThing.source: the game, source Thing or family changed while planning. Retry against the current state.');
+    }
+    return {
+        decision, originalName: original.name,
+        commitTo(targetThing = thing, { selectedQuantity = null } = {}) {
+            const selectedCount = selectedQuantity === null ? original.count : selectedQuantity;
+            const splitSelection = targetThing !== thing;
+            if (!Number.isSafeInteger(selectedCount) || selectedCount < 1
+                || targetThing?.count !== selectedCount
+                || thing.count !== original.count - (splitSelection ? selectedCount : 0)
+                || (splitSelection && (selectedCount >= original.count || stableState(thing.toJSON()) !== sourceState
+                    || holderKey(thing) !== originalHolder))) {
+                throw new Error('alterThing.count: selected quantity or source stack changed after preparation; keep both stacks unchanged and retry.');
+            }
+            if (!(targetThing instanceof Thing) || Thing.getById(targetThing.id) !== targetThing
+                || runtimeGenerationId !== requestEpoch
+                || !ItemCatalogue.getFamilyById(originalFamily.id)
+                || ItemCatalogue.familyFingerprint(ItemCatalogue.getFamilyById(originalFamily.id)) !== familyFingerprint
+                || stableState(targetThing.toJSON()) !== sourceState
+                || holderKey(targetThing) !== originalHolder) {
+                throw new Error('alterThing.source: the selected item or canonical family changed before commit. Keep the item unchanged and retry.');
+            }
+            const before = targetThing.toJSON();
+            const catalogueBefore = ItemCatalogue.captureTransactionalState();
+            const addedUnits = [];
+            let committed;
+            try {
+                const committedFamilies = proposals.length ? ItemCatalogue.commitFamilies(proposals) : [];
+                const committedTarget = committedFamilies.find(family => family.name === targetFamily.name) || targetFamily;
+                const selectedFamily = modifiedFamily
+                    ? committedFamilies.find(family => family.name === modifiedFamily.name) || modifiedFamily : committedTarget;
+                if (!selectedFamily) throw new Error('alterThing.family: committed modified family is missing.');
+                const selectedVariant = selectedFamily.variants.find(variant => variant.rarity === decision.rarity);
+                const individualUnits = !before.chargePool && selectedVariant?.chargePool && before.count > 1;
+                const instance = individualUnits
+                    ? { ...before, count: 1, metadata: { ...(before.metadata || {}), count: 1 } } : before;
+                const data = CanonicalItemFamilyService.materialize({ family: selectedFamily,
+                    rarity: decision.rarity, absoluteLevel: decision.level, instance,
+                    scaleBonuses: scaleAttributeBonusesForItem });
+                data.metadata = { ...(data.metadata || {}), itemFamilyId: selectedFamily.id,
+                    itemReuseFamilyName: selectedFamily.name };
+                data.imageId = selectedFamily.imageByRarity?.[decision.rarity] || null;
+                data.imagePrompt = data.imageId ? before.imagePrompt : null;
+                data.metadata.itemReuseFingerprint = createHash('sha256')
+                    .update(JSON.stringify(ItemCatalogue.blueprintFrom(data))).digest('hex');
+                const prepared = thingMutationService.prepareReplacement(targetThing, data);
+                committed = thingMutationService.commitReplacement(targetThing, prepared);
+                if (individualUnits) {
+                    for (let index = 1; index < before.count; index++) {
+                        const copy = targetThing.copy({ count: 1 });
+                        addedUnits.push(copy);
+                        things.set(copy.id, copy);
+                        const holder = originalHolder.split(':');
+                        const holderType = holder[0];
+                        const holderId = holder.slice(1).join(':');
+                        let placed;
+                        if (holderType === 'inventory') placed = Player.getById(holderId)?.addInventoryItem(copy, { suppressNpcEquip: true, mergeStacks: false });
+                        else if (holderType === 'barter') placed = Player.getById(holderId)?.addBarterInventoryItem(copy);
+                        else if (holderType === 'container') placed = Thing.getById(holderId)?.addInventoryItem(copy, { mergeStacks: false });
+                        else if (holderType === 'location') placed = Location.get(holderId)?.addThingId(copy.id, { mergeStacks: false });
+                        if (!placed) throw new Error(`alterThing.chargePool: failed to place charged unit ${copy.id} in ${originalHolder}; roll back the selected quantity.`);
+                    }
+                }
+                return { originalName: original.name, newName: targetThing.name,
+                    changeDescription, thing: targetThing, things: [targetThing, ...addedUnits],
+                    mutationReceipt: committed.receipt };
+            } catch (error) {
+                const rollbackErrors = [];
+                for (const copy of addedUnits.reverse()) {
+                    try { if (Thing.getById(copy.id) === copy) copy.delete({ remember: false }); things.delete(copy.id); }
+                    catch (cause) { rollbackErrors.push(cause); }
+                }
+                try { targetThing.replaceStateFrom(Thing.fromJSON(before, { register: false }),
+                    { preserveCreatedAt: false, restoreLastUpdated: true }); }
+                catch (cause) { rollbackErrors.push(cause); }
+                try { ItemCatalogue.restoreTransactionalState(catalogueBefore); }
+                catch (cause) { rollbackErrors.push(cause); }
+                if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors],
+                    'Portable item alteration failed and rollback was incomplete.', { cause: error });
+                throw error;
+            }
+        }
+    };
+}
+
 async function alterThingByPrompt({
     thing,
     changeDescription = '',
@@ -18525,6 +19038,10 @@ async function alterThingByPrompt({
 } = {}) {
     if (!thing || typeof thing !== 'object' || typeof thing.name !== 'string') {
         throw new Error('alterThingByPrompt requires a valid Thing instance.');
+    }
+    if (thing.thingType === 'item') {
+        const prepared = await preparePortableAlterationByPrompt({ thing, changeDescription, newName });
+        return prepared.commitTo(thing);
     }
 
     console.log(`🛠️ Altering item "${thing.name}" (${thing.id}) via AI prompt...`);
@@ -20964,6 +21481,8 @@ async function renderInventoryPrompt(context = {}) {
                 ? context.inventoryGeneration
                 : {},
             itemBatchPlanningOnly: context.itemBatchPlanningOnly === true,
+            itemBatchSeedRequirements: context.itemBatchSeedRequirements || [],
+            itemBatchRarityKeys: context.itemBatchRarityKeys || [],
             itemReuseFamilies: context.itemReuseFamilies || [],
             thingGeneratorPromptFields: getThingGeneratorPromptFields(),
             thingSeed: {}
@@ -24018,7 +24537,7 @@ function normalizeAbilityNameForLookup(rawName) {
         return '';
     }
     const trimmed = rawName.trim();
-    return trimmed ? trimmed.toLowerCase() : '';
+    return trimmed ? trimmed.normalize('NFC').toLowerCase() : '';
 }
 
 function resolvePlayerAbilitySelectionConfig() {
@@ -24099,7 +24618,7 @@ function ensureUniqueAbilityNames(abilities, { context = 'ability list' } = {}) 
         if (!name) {
             continue;
         }
-        const key = name.toLowerCase();
+        const key = normalizeAbilityNameForLookup(name);
         if (seen.has(key)) {
             throw new Error(`Duplicate ability "${name}" found in ${context}.`);
         }
@@ -24280,35 +24799,12 @@ async function buildLevelUpAbilityPromptRequest({
 
     const baseContext = await prepareBasePromptContext({ locationOverride: locationObj || null });
     const levelUpLine = `[system] ${trimmedName} advanced ${Number.isFinite(priorLevel) ? `from level ${priorLevel} ` : ''}to level ${Number.isFinite(currentLevel) ? currentLevel : 'unknown'}.`;
-    const baseHistoryText = typeof baseContext?.fullGameHistory === 'string'
-        ? baseContext.fullGameHistory.trim()
-        : null;
-    if (baseHistoryText === null) {
-        throw new Error('Base context is missing fullGameHistory.');
-    }
-    const gameHistory = baseHistoryText ? `${baseHistoryText}\n${levelUpLine}` : levelUpLine;
-
     const existingNpcSummaries = collectNpcSummariesForLevelUp({
         character,
         locationObj,
         regionObj,
         previousLevel: priorLevel
     });
-
-    const activePlayer = Player.getCurrentPlayer?.() || currentPlayer || null;
-    const currentPlayerContext = activePlayer ? {
-        name: activePlayer.name || '',
-        description: activePlayer.description || '',
-        level: Number.isFinite(activePlayer.level) ? activePlayer.level : null,
-        class: activePlayer.class || '',
-        race: activePlayer.race || ''
-    } : {
-        name: '',
-        description: '',
-        level: null,
-        class: '',
-        race: ''
-    };
 
     const availableSkillsForPrompt = Array.from(Player.getAvailableSkills().values())
         .filter(skill => skill && typeof skill.name === 'string' && skill.name.trim())
@@ -24346,7 +24842,6 @@ async function buildLevelUpAbilityPromptRequest({
     const promptTemplateBase = {
         ...baseContext,
         promptType: 'npc-generate-abilities-levelup',
-        gameHistory,
         existingNpcSummaries,
         levelUpSummary: levelUpLine,
         levelsGained: Number.isFinite(currentLevel) && Number.isFinite(priorLevel)
@@ -24364,7 +24859,6 @@ async function buildLevelUpAbilityPromptRequest({
         },
         locationContext,
         regionContext,
-        currentPlayer: currentPlayerContext,
         availableSkillsForPrompt,
         availableAttributesForPrompt,
         npcLevelUpProgressionBudget,
@@ -24396,10 +24890,11 @@ async function buildLevelUpAbilityPromptRequest({
 async function requestLevelUpAbilityAssignmentsForCharacter({
     character, previousLevel = null, newLevel = null,
     metadataLabel = 'levelup_abilities', logPrefix = 'levelup_abilities',
-    extraTemplateFields = {}, retryFeedback = [], xmlSchema = 'npc-abilities.schema.xml'
+    extraTemplateFields = {}, retryFeedback = [], xmlSchema = 'npc-abilities.schema.xml',
+    preparedRequest = null
 } = {}) {
     if (!Array.isArray(retryFeedback)) throw new TypeError('Ability retry feedback must be a message array.');
-    const request = await buildLevelUpAbilityPromptRequest({ character, previousLevel, newLevel, extraTemplateFields });
+    const request = preparedRequest || await buildLevelUpAbilityPromptRequest({ character, previousLevel, newLevel, extraTemplateFields });
     const messages = [...request.messages, ...retryFeedback];
     const response = await LLMClient.chatCompletion({
         messages, xmlSchema, temperature: request.temperature, metadataLabel,
@@ -24419,6 +24914,116 @@ function parseLevelUpAbilityResponse(response) {
     const doc = Utils.parseXmlDocumentStrict(xml, 'text/xml');
     if (doc.documentElement?.tagName !== 'npcs') throw new Error('Ability generation requires a complete <npcs> root.');
     return { xml, doc, assignments: parseNpcAbilityAssignments(xml, { strict: true }) };
+}
+
+function parseNpcLevelUpAbilityRows(parsed, { characterName, previousLevel, currentLevel, ownedNames, acceptedNames }) {
+    const elementChildren = node => Array.from(node?.childNodes || []).filter(child => child.nodeType === 1);
+    const npcNodes = elementChildren(parsed.doc.documentElement);
+    if (npcNodes.length !== 1 || npcNodes[0].tagName !== 'npc') {
+        throw new Error(`Level-up response for ${characterName} requires exactly one <npc> for that character.`);
+    }
+    const npc = npcNodes[0];
+    const direct = (parent, tag) => elementChildren(parent).filter(child => child.tagName === tag);
+    const actorNodes = direct(npc, 'name');
+    const actorName = actorNodes.length === 1 ? actorNodes[0].textContent.trim() : '';
+    if (normalizeAbilityNameForLookup(actorName) !== normalizeAbilityNameForLookup(characterName)) {
+        throw new Error(`npcs/npc/name must be the exact character ${JSON.stringify(characterName)} (case-insensitive); received ${JSON.stringify(actorName)}.`);
+    }
+    const abilityLists = direct(npc, 'abilities');
+    if (abilityLists.length > 1) throw new Error(`npcs/npc/abilities may appear only once for ${characterName}.`);
+    const abilityNodes = abilityLists.length ? elementChildren(abilityLists[0]) : [];
+    const proposed = [];
+    const issues = [];
+    const ownedIssues = [];
+    const seenNew = new Set();
+    const requestedCountByLevel = new Map();
+    for (const [index, node] of abilityNodes.entries()) {
+        const path = `npcs/npc/abilities/ability[${index + 1}]`;
+        if (node.tagName !== 'ability') {
+            issues.push(`${path} must be an <ability> element.`);
+            continue;
+        }
+        const nameNodes = direct(node, 'name');
+        const name = nameNodes.length === 1 ? nameNodes[0].textContent.trim() : '';
+        const key = normalizeAbilityNameForLookup(name);
+        if (!key) {
+            issues.push(`${path}/name requires a nonblank ability name.`);
+            continue;
+        }
+        // An accepted proposal is already held locally. Its echoed fields have
+        // no authority and need no second validation or generation.
+        if (acceptedNames.has(key) || seenNew.has(key)) continue;
+        const rawLevelNode = direct(node, 'level');
+        const rawLevelForCount = rawLevelNode.length === 1 ? rawLevelNode[0].textContent.trim() : '';
+        const intendedLevel = Number(rawLevelForCount);
+        if (/^[1-9]\d*$/.test(rawLevelForCount) && Number.isSafeInteger(intendedLevel)
+            && intendedLevel > previousLevel && intendedLevel <= currentLevel) {
+            requestedCountByLevel.set(intendedLevel, (requestedCountByLevel.get(intendedLevel) || 0) + 1);
+        }
+        if (ownedNames.has(key)) {
+            ownedIssues.push(`${path}/name ${JSON.stringify(name)} is already owned by ${characterName}; replace it with a genuinely new ability name.`);
+            continue;
+        }
+        const read = tag => {
+            const nodes = direct(node, tag);
+            if (nodes.length !== 1 || elementChildren(nodes[0]).length) {
+                throw new Error(`${path}/${tag} requires one plain-text <${tag}> value.`);
+            }
+            const value = nodes[0].textContent.trim();
+            if (!value) throw new Error(`${path}/${tag} requires a nonblank value.`);
+            return value;
+        };
+        try {
+            const description = read('description');
+            const shortDescriptionNodes = direct(node, 'shortDescription');
+            if (shortDescriptionNodes.length > 1 || elementChildren(shortDescriptionNodes[0]).length) {
+                throw new Error(`${path}/shortDescription must be one plain-text value when supplied.`);
+            }
+            const shortDescription = shortDescriptionNodes[0]?.textContent?.trim() || '';
+            const rawType = read('type');
+            const type = ['active', 'passive', 'triggered'].find(value => value === rawType.toLowerCase());
+            if (!type) throw new Error(`${path}/type must be Active, Passive, or Triggered; received ${JSON.stringify(rawType)}.`);
+            const rawLevel = read('level');
+            const level = Number(rawLevel);
+            if (!/^[1-9]\d*$/.test(rawLevel) || !Number.isSafeInteger(level)
+                || (Number.isFinite(currentLevel) && level > currentLevel)
+                || (Number.isFinite(previousLevel) && currentLevel > previousLevel && level <= previousLevel)) {
+                throw new Error(`${path}/level must be a gained level from ${previousLevel + 1} through ${currentLevel}; received ${JSON.stringify(rawLevel)}.`);
+            }
+            proposed.push({ name, description, shortDescription,
+                type: type.charAt(0).toUpperCase() + type.slice(1), level });
+            seenNew.add(key);
+        } catch (error) {
+            issues.push(error.message);
+        }
+    }
+    return { proposed, issues, ownedIssues, requestedCountByLevel };
+}
+
+function assertNpcLevelUpPointFields(doc) {
+    const elementChildren = node => Array.from(node?.childNodes || []).filter(child => child.nodeType === 1);
+    const npc = elementChildren(doc.documentElement)[0];
+    for (const [listTag, itemTag] of [['skills', 'skill'], ['attributes', 'attribute']]) {
+        const lists = elementChildren(npc).filter(child => child.tagName === listTag);
+        if (lists.length > 1) throw new Error(`npcs/npc/${listTag} may appear only once.`);
+        if (!lists.length) continue;
+        for (const [index, item] of elementChildren(lists[0]).entries()) {
+            const path = `npcs/npc/${listTag}/${itemTag}[${index + 1}]`;
+            if (item.tagName !== itemTag) throw new Error(`${path} must be <${itemTag}>.`);
+            for (const tag of ['name', 'points']) {
+                const fields = elementChildren(item).filter(child => child.tagName === tag);
+                if (fields.length !== 1 || elementChildren(fields[0]).length || !fields[0].textContent.trim()) {
+                    throw new Error(`${path}/${tag} requires one nonblank plain-text value.`);
+                }
+                if (tag === 'points') {
+                    const raw = fields[0].textContent.trim();
+                    if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+                        throw new Error(`${path}/points must be a nonnegative safe integer; received ${JSON.stringify(raw)}.`);
+                    }
+                }
+            }
+        }
+    }
 }
 
 async function generatePlayerAbilityOptionsForLevel(character, {
@@ -24942,7 +25547,23 @@ async function generateLevelUpAbilitiesForCharacter(character, {
         if (!character.isNPC) return resolvePlayerAbilitySelectionState(character, { ensureOptionsForNext: false });
         const currentAbilities = getCharacterAbilities(character);
         const existingNames = new Set(currentAbilities.map(ability => normalizeAbilityNameForLookup(ability.name)).filter(Boolean));
-        const maxAttempts = requireAbilityAddition ? 3 : 1;
+        const preparedRequest = await buildLevelUpAbilityPromptRequest({
+            character, previousLevel, newLevel,
+            extraTemplateFields: { npcAbilityGeneration: { excludedAbilityNames: currentAbilities.map(ability => ability.name) } }
+        });
+        const gainedLevels = Number.isInteger(preparedRequest.priorLevel)
+            && Number.isInteger(preparedRequest.currentLevel)
+            && preparedRequest.currentLevel > preparedRequest.priorLevel
+            ? preparedRequest.currentLevel - preparedRequest.priorLevel : 0;
+        const requiresNewAbilities = gainedLevels > 0 || requireAbilityAddition;
+        const maxAttempts = requiresNewAbilities
+            ? resolveConfiguredPromptMaxAttempts(
+                LLMClient.resolveEffectiveAiConfiguration('levelup_abilities', config).aiConfig,
+                { fallbackMaxAttempts: 3 }
+            ) : 1;
+        const acceptedNewByName = new Map();
+        const targetByLevel = new Map();
+        let acceptedProgressionEntry = null;
         let retryFeedback = [];
         let accepted = null;
         let lastError = null;
@@ -24951,20 +25572,46 @@ async function generateLevelUpAbilitiesForCharacter(character, {
             PromptAuditLog.setAttempt(attempt);
             const requestResult = await requestLevelUpAbilityAssignmentsForCharacter({
                 character, previousLevel, newLevel, metadataLabel: 'levelup_abilities', logPrefix: 'levelup_abilities', retryFeedback,
-                extraTemplateFields: { npcAbilityGeneration: { excludedAbilityNames: currentAbilities.map(ability => ability.name) } }
+                preparedRequest,
+                xmlSchema: gainedLevels > 0 ? 'npc-levelup-abilities.schema.xml' : 'npc-abilities.schema.xml'
             });
             try {
                 const parsed = parseLevelUpAbilityResponse(requestResult.response);
-                const entry = resolveAssignmentEntry(parsed.assignments, trimmedName.toLowerCase());
-                const abilities = entry?.abilities || [];
-                ensureUniqueAbilityNames(abilities, { context: `level-up response for ${trimmedName}` });
-                const additions = abilities.filter(ability => !existingNames.has(normalizeAbilityNameForLookup(ability.name)));
-                for (const ability of additions) if (Number.isFinite(requestResult.currentLevel) && ability.level > requestResult.currentLevel) {
-                    throw new Error(`Ability "${ability.name}" has level ${ability.level}, above ${trimmedName}'s current level ${requestResult.currentLevel}.`);
+                const rows = parseNpcLevelUpAbilityRows(parsed, {
+                    characterName: trimmedName,
+                    previousLevel: preparedRequest.priorLevel,
+                    currentLevel: preparedRequest.currentLevel,
+                    ownedNames: existingNames,
+                    acceptedNames: acceptedNewByName
+                });
+                const issues = [...rows.issues, ...(requiresNewAbilities ? rows.ownedIssues : [])];
+                if (gainedLevels > 0) {
+                    const overfull = [];
+                    for (let level = preparedRequest.priorLevel + 1; level <= preparedRequest.currentLevel; level += 1) {
+                        const proposedCount = rows.requestedCountByLevel.get(level) || 0;
+                        if (proposedCount > 4) {
+                            overfull.push(`npcs/npc/abilities has ${proposedCount} entries for gained level ${level}; use 2 to 4 per gained level.`);
+                        }
+                    }
+                    if (overfull.length) throw new Error(overfull.join(' '));
+                    if (targetByLevel.size === 0) {
+                        for (let level = preparedRequest.priorLevel + 1; level <= preparedRequest.currentLevel; level += 1) {
+                            const proposedCount = rows.requestedCountByLevel.get(level) || 0;
+                            targetByLevel.set(level, proposedCount >= 2 ? proposedCount : 2);
+                        }
+                    }
                 }
-                if (requireAbilityAddition && !additions.length) throw new Error(`Level-up abilities for ${trimmedName} produced no new entries.`);
-                const mergedAbilities = sortAbilitiesByLevelAndName([...currentAbilities.map(ability => ({ ...ability })), ...additions]);
-                ensureUniqueAbilityNames(mergedAbilities, { context: `level-up abilities for ${trimmedName}` });
+                for (const ability of rows.proposed) {
+                    const key = normalizeAbilityNameForLookup(ability.name);
+                    if (acceptedNewByName.has(key)) continue;
+                    if (gainedLevels > 0) {
+                        const target = targetByLevel.get(ability.level);
+                        const held = Array.from(acceptedNewByName.values()).filter(entry => entry.level === ability.level).length;
+                        if (!target || held >= target) continue;
+                    }
+                    acceptedNewByName.set(key, ability);
+                }
+                if (gainedLevels > 0) assertNpcLevelUpPointFields(parsed.doc);
                 const progressionAssignments = parseNpcSkillAssignments(parsed.xml, { strict: true });
                 const progressionEntry = resolveAssignmentEntry(progressionAssignments, trimmedName.toLowerCase());
                 if (progressionEntry) {
@@ -24973,16 +25620,42 @@ async function generateLevelUpAbilitiesForCharacter(character, {
                     const skills = new Set([...Player.getAvailableSkills().keys()].map(name => name.toLowerCase()));
                     for (const value of progressionEntry.attributes || []) if (!attributes.has(runtime.normalizeVariableKey(value.name))) throw new Error(`Unknown level-up attribute "${value.name}" for ${trimmedName}.`);
                     for (const value of progressionEntry.skills || []) if (!skills.has(value.name.toLowerCase())) throw new Error(`Unknown level-up skill "${value.name}" for ${trimmedName}.`);
+                    if ((progressionEntry.skills?.length || 0) + (progressionEntry.attributes?.length || 0) > 0) {
+                        acceptedProgressionEntry = progressionEntry;
+                    }
                 }
-                accepted = { requestResult, progressionEntry, mergedAbilities, additions };
+                if (gainedLevels > 0) {
+                    for (const [level, target] of targetByLevel) {
+                        const held = Array.from(acceptedNewByName.values()).filter(entry => entry.level === level).length;
+                        if (held < target) issues.push(`Gained level ${level} still needs ${target - held} new ability ${target - held === 1 ? 'name' : 'names'} (2 to 4 new abilities per gained level).`);
+                    }
+                } else if (requireAbilityAddition && acceptedNewByName.size === 0) {
+                    issues.push(`Level-up abilities for ${trimmedName} produced no new entries.`);
+                }
+                if (issues.length) throw new Error(issues.join(' '));
+                const additions = Array.from(acceptedNewByName.values());
+                const mergedAbilities = sortAbilitiesByLevelAndName([...currentAbilities.map(ability => ({ ...ability })), ...additions]);
+                ensureUniqueAbilityNames(mergedAbilities, { context: `level-up abilities for ${trimmedName}` });
+                accepted = { requestResult, progressionEntry: acceptedProgressionEntry, mergedAbilities, additions };
                 break;
             } catch (error) {
                 lastError = error;
                 PromptAuditLog.recordFailure(error, { phase: 'validation', attempt, terminal: attempt >= maxAttempts, source: 'server.js:generateLevelUpAbilitiesForCharacter' });
                 if (attempt < maxAttempts) PromptFailureReporter.validationRetry('levelup_abilities');
+                const remaining = gainedLevels > 0
+                    ? (targetByLevel.size ? Array.from(targetByLevel, ([level, target]) => {
+                        const held = Array.from(acceptedNewByName.values()).filter(entry => entry.level === level).length;
+                        return `level ${level}: ${target - held}`;
+                    }).join(', ') : '2 to 4 per gained level after correcting the response')
+                    : (requireAbilityAddition ? (acceptedNewByName.size ? '0' : '1') : 'optional');
                 retryFeedback = [{ role: 'assistant', content: requestResult.response },
                     { role: 'user', content: withResponseRetryFeedback(
-                        `Level-up validation failed for ${trimmedName}: ${error.message}\nReturn corrected complete <npcs> XML with valid progression targets and ${requireAbilityAddition ? 'at least one new nonexcluded ability' : 'the appropriate abilities, which may be empty'}. No progression points or abilities were applied.`,
+                        `Level-up validation failed for ${trimmedName}: ${error.message}\nAlready owned ability names: ${currentAbilities.map(ability => ability.name).join(', ') || '(none)'}. `
+                        + `Accepted new abilities held locally: ${Array.from(acceptedNewByName.values()).map(ability => `${ability.name} (level ${ability.level})`).join(', ') || '(none)'}. `
+                        + `Remaining new abilities: ${remaining}. Replace every already owned ability named in your response with a new one. `
+                        + `Do not resend accepted new abilities; if repeated, their rows are ignored. `
+                        + `Return corrected complete <npcs> XML with valid progression targets. ${acceptedProgressionEntry ? 'The valid skill/attribute allocation was retained; it need not be repeated. ' : ''}`
+                        + `No progression points or abilities were applied.`,
                         { error, response: requestResult.response, previousFailedResponse, expectedRootTags: 'npcs' }
                     ) }];
                 previousFailedResponse = requestResult.response;
@@ -25387,6 +26060,51 @@ function getSlopWordsFromName(name, slopWordSet) {
     }
 
     return Array.from(matches);
+}
+
+function assertCanonicalItemNamesAllowed(items, field = 'itemsPlan.item.name', { allowExistingName = null } = {}) {
+    const slopWords = getSlopWordList();
+    if (!Array.isArray(slopWords) || slopWords.length === 0) {
+        throw new Error('Slopword list is unavailable for canonical item name validation.');
+    }
+    const banned = new Set(slopWords);
+    for (const [index, item] of items.entries()) {
+        if (item?.itemOrScenery === 'scenery' || item?.thingType === 'scenery') continue;
+        const name = typeof item?.name === 'string' ? item.name.trim() : '';
+        if (!name) throw new Error(`${field}[${index + 1}] requires a nonblank canonical item name.`);
+        const matches = getSlopWordsFromName(name, banned);
+        if (matches.length) {
+            if (typeof allowExistingName === 'function' && allowExistingName(name)) continue;
+            const error = new Error(`${field}[${index + 1}] ${JSON.stringify(name)} contains disallowed name word(s) ${matches.join(', ')}; choose a distinct canonical family name without those words before creating the item.`);
+            error.code = 'ITEM_CANONICAL_NAME_BANNED';
+            error.field = `${field}[${index + 1}]`;
+            error.nameValue = name;
+            error.bannedWords = matches;
+            throw error;
+        }
+    }
+}
+
+function isExistingCanonicalItemName(name) {
+    const match = findThingByName(name);
+    if (match && match.name?.trim().toLowerCase() === name.trim().toLowerCase()) return true;
+    return ItemCatalogue.getFamiliesByName(name).length > 0;
+}
+
+async function repairNewCanonicalItemName({ name, description = '', baseContext, location, region }) {
+    const slopWords = getSlopWordList();
+    if (!Array.isArray(slopWords) || !slopWords.length) {
+        throw new Error('Slopword list is unavailable for canonical item name repair.');
+    }
+    if (!getSlopWordsFromName(name, new Set(slopWords)).length || isExistingCanonicalItemName(name)) {
+        return { name, description };
+    }
+    // This is a detached request marker, never a registered Thing or saved ID.
+    const request = { id: 'item_name_request_1', name, description };
+    await ensureThingNamesAllowed({ things: [request], location, region, baseContext });
+    assertCanonicalItemNamesAllowed([{ name: request.name, itemOrScenery: 'item' }],
+        'repairedItem.name');
+    return { name: request.name, description: request.description };
 }
 
 async function ensureLocationNameAllowed(location, { maxAttempts = 3 } = {}) {
@@ -26936,7 +27654,7 @@ async function renderLocationThingsPrompt(context = {}) {
 
         const templatePayload = {
             ...baseContext,
-            promptType: 'location-generator-things',
+            promptType: 'location-generator-things-v3',
             settingDescription: safeSetting,
             region: {
                 regionName: safeRegion.name || safeRegion.regionName || 'Unknown Region',
@@ -27701,9 +28419,10 @@ async function parseThingSeparateResponse(xmlContent, options = {}) {
 }
 
 async function generateLocationThingsForLocation({ location } = {}) {
+    const requestRuntimeGenerationId = runtimeGenerationId;
     return LLMClient.withPromptQueueReservation(reservation =>
         LLMClient.withPromptQueueReservationNested(reservation, () =>
-            generateOwnedLocationThingsForLocation({ location })));
+            generateOwnedLocationThingsForLocation({ location, requestRuntimeGenerationId })));
 }
 
 async function runLocationPopulationTasks(generateThings, generateNpcs) {
@@ -27714,7 +28433,7 @@ async function runLocationPopulationTasks(generateThings, generateNpcs) {
     return Promise.all([generateThings(), generateNpcs()]);
 }
 
-async function generateOwnedLocationThingsForLocation({ location } = {}) {
+async function generateOwnedLocationThingsForLocation({ location, requestRuntimeGenerationId = runtimeGenerationId } = {}) {
     if (!location || typeof location.id !== 'string') {
         return [];
     }
@@ -27836,15 +28555,34 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
         itemCount,
         sceneryCount,
         rarityList,
-        rarityDefinitions: Thing.getAllRarityDefinitions()
+        rarityDefinitions: Thing.getAllRarityDefinitions(),
+        schema: loadXmlGenerationSchema('things-plan-v3.schema.xml')
     };
+    const locationExpansionSchema = loadXmlGenerationSchema('location-things-v3.schema.xml', {
+        extensions: getThingGenerationSchemaExtensions()
+    });
     const maxAttempts = resolveConfiguredPromptMaxAttempts(config?.ai, { fallbackMaxAttempts: 3 });
     let approvedPlan = null;
     let resolvedEntries = [];
     let unresolvedPlan = [];
+    const frozenLocationBaseLevel = Number.isFinite(location.baseLevel)
+        ? location.baseLevel
+        : (location.stubMetadata?.computedBaseLevel
+            ?? location.stubMetadata?.regionAverageLevel ?? currentPlayer?.level ?? 1);
     const resolveLocationPlan = async (response, { withNestedPrompt } = {}) => {
-        approvedPlan = parseLocationThingsPlan(response, requirements);
-        ({ resolvedEntries, unresolvedPlan } = await resolveItemBatchRoster(reuseSession, approvedPlan, [], { withNestedPrompt }));
+        approvedPlan = parseLocationThingsPlan(response, requirements).map(entry => ({
+            ...entry, level: clampLevel(frozenLocationBaseLevel + entry.relativeLevel, frozenLocationBaseLevel)
+        }));
+        assertCanonicalItemNamesAllowed(approvedPlan, 'thingsPlan.thing.name');
+        try {
+            ({ resolvedEntries, unresolvedPlan } = await resolveItemBatchRoster(reuseSession, approvedPlan, [], { withNestedPrompt }));
+        } catch (error) {
+            // The roster is already accepted. Its nested family authoring has
+            // its own correction budget, so another roster reply cannot fix it.
+            error.fatalTinyBrainExecution = true;
+            throw error;
+        }
+        resolvedEntries = resolvedEntries.map((entry, index) => entry ? { ...entry, level: approvedPlan[index].level } : null);
         return unresolvedPlan;
     };
     let parsedItems = null;
@@ -27891,14 +28629,9 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
             );
             Object.assign(metadata, booleanFlags);
     
-            const baseReference = Number.isFinite(location.baseLevel)
-                ? location.baseLevel
-                : (location.stubMetadata?.computedBaseLevel
-                    ?? location.stubMetadata?.regionAverageLevel
-                    ?? currentPlayer?.level
-                    ?? 1);
             const relativeLevel = Number.isFinite(metadata.relativeLevel) ? metadata.relativeLevel : 0;
-            const computedLevel = clampLevel(baseReference + relativeLevel, baseReference);
+            const computedLevel = itemData.level;
+            if (!Number.isInteger(computedLevel)) throw new Error(`Location thing ${itemData.name}.level is missing its frozen approved absolute level; accept the roster before preparing candidates.`);
             metadata.level = computedLevel;
             itemData.level = computedLevel;
     
@@ -27958,7 +28691,7 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
         const expandedByName = new Map(normalized.map(entry => [entry.name, entry]));
         const combinedItems = combineItemBatchEntries(
             approvedPlan, resolvedEntries, unresolvedPlan.map(entry => expandedByName.get(entry.name))
-        );
+        ).map((entry, index) => ({ ...entry, level: approvedPlan[index].level }));
         const validatedItems = validateGeneratedLocationThingBatch(combinedItems, requirements);
         validateLocationThingsAgainstPlan(validatedItems, approvedPlan);
         validateParsedThingCandidateBatch(validatedItems, {
@@ -27968,7 +28701,9 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
         return validatedItems;
     };
     const parseAndValidateThings = async response => {
-        const { xml } = parseLocationThingsDocument(response);
+        const xml = bindLocationThingsToPlan(response, unresolvedPlan, {
+            rarityDefinitions: requirements.rarityDefinitions, schema: locationExpansionSchema
+        });
         const generatedItems = await parseThingsXml(xml, {
             promptEnv,
             parseXMLTemplate,
@@ -28002,7 +28737,7 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
                     location_things_catalogue_result: () => {
                         if (!approvedPlan || unresolvedPlan.length) throw new Error('Catalogue location result requires a fully resolved approved roster.');
                         parsedItems = validateAndPrepareLocationItems([]);
-                        return formatItemBatchPlanXml(parsedItems, 'catalogueThings');
+                        return formatLocationThingsPlanXml(parsedItems, 'catalogueThings');
                     }
                 },
                 finalParser: async response => {
@@ -28015,7 +28750,7 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
                         messages: stage.messages,
                         queueReservation: stage.queueReservation,
                         metadataLabel: 'location_things_generation',
-                        xmlSchema: stage.isFinal ? 'things.schema.xml' : 'things-plan.schema.xml',
+                        xmlSchema: stage.isFinal ? 'location-things-v3.schema.xml' : 'things-plan-v3.schema.xml',
                         xmlSchemaExtensions: getThingGenerationSchemaExtensions,
                         temperature: parsedTemplate.temperature,
                         throwOnError: true,
@@ -28042,13 +28777,13 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
                 planMessages = current;
                 return runGenerationPromptCompletion({
                     requestOptions: { messages: current, temperature: parsedTemplate.temperature,
-                        metadataLabel: 'location_things_generation', xmlSchema: 'things-plan.schema.xml',
+                        metadataLabel: 'location_things_generation', xmlSchema: 'things-plan-v3.schema.xml',
                         validateXML: false, throwOnError: true, allowToolCalls: false },
                     metadataLabel: 'location_things_generation'
                 });
             },
             parse: resolveLocationPlan,
-            buildRetryInstruction: error => `Location roster validation failed: ${error.message}\nReturn a corrected complete <thingsPlan> roster with every required kind and rarity minimum. Use only name, itemOrScenery, rarity and description fields. Output XML only.`,
+            buildRetryInstruction: error => `Location roster validation failed: ${error.message}\nReturn a corrected complete <thingsPlan> roster with every required kind and rarity minimum. Use name, itemOrScenery, rarity and optional count/relativeLevel; a brief scenery description hint is optional. Portable descriptions/mechanics are authored through canonical families. Output XML only.`,
             onAttempt: ({ attempt, maxAttempts: limit, response, error, accepted }) => LLMClient.logPrompt({
                 prefix: 'location_things_roster', metadataLabel: 'location_things_generation',
                 systemPrompt: parsedTemplate.systemPrompt,
@@ -28062,7 +28797,7 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
         }));
         const expansionMessages = [
             { role: 'system', content: expansionTemplate.systemPrompt },
-            { role: 'user', content: `${formatItemBatchPlanXml(unresolvedPlan, 'approvedThingsPlan')}\nGenerate full Thing XML for only this unresolved roster. Catalogue entries have already been supplied and will be combined before location-wide count and rarity validation.\n${expansionTemplate.generationPrompt}` }
+            { role: 'user', content: `${formatLocationThingsPlanXml(unresolvedPlan)}\nGenerate only unknown scenery fields for these unresolved rows in listed order. Omit known name, itemOrScenery, rarity, count and relativeLevel; the server binds them. Canonical portable entries are already supplied and will be combined before location-wide validation.\n${expansionTemplate.generationPrompt}` }
         ];
         const locationThingsResult = unresolvedPlan.length ? await PromptFailureReporter.run({
             metadataLabel: 'location_things_generation',
@@ -28077,7 +28812,7 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
                         messages: completionMessages,
                         temperature: parsedTemplate.temperature,
                         metadataLabel: 'location_things_generation',
-                        xmlSchema: 'things.schema.xml', xmlSchemaExtensions: getThingGenerationSchemaExtensions,
+                        xmlSchema: 'location-things-v3.schema.xml', xmlSchemaExtensions: getThingGenerationSchemaExtensions,
                         throwOnError: true,
                         validateXML: false
                     },
@@ -28100,7 +28835,7 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
                 'The preceding location item/scenery XML failed structured validation: '
                 + `${error.message}\n`
                 + 'Return a corrected, complete response as exactly one <things>...</things> block. '
-                + 'Return each unresolved approved roster entry exactly once, preserving its name, kind and rarity. Catalogue entries are already supplied; omit them. '
+                + 'Return each unresolved approved scenery row exactly once in approved order. Omit known name, kind, rarity, count and relativeLevel; the server binds them. Portable families are already supplied; omit them. '
                 + 'Output XML only.'
             ),
             onAttempt: ({ attempt, maxAttempts: limit, error }) => {
@@ -28114,30 +28849,50 @@ async function generateOwnedLocationThingsForLocation({ location } = {}) {
     if (!Array.isArray(parsedItems)) throw new Error('Location things generation finished without a validated batch.');
 
     const createdThings = [];
-    reuseSession.assertCurrent();
-    const committedThingEntries = thingMutationService.commitCreateBatch(preparedThingEntries, {
-        runtimeRegistry: things
-    });
-    for (const [itemIndex, { thing }] of committedThingEntries.entries()) {
-        location.addThingId(thing.id, { mergeStacks: false });
-        markItemReuseProvenance(thing, parsedItems[itemIndex]);
-        if (shouldGenerateThingImage(thing) && (!thing.imageId || !hasExistingImage(thing.imageId))) {
-            thing.imageId = null;
+    const familySnapshot = ItemCatalogue.getFamilies();
+    let committedThingEntries = [];
+    let committedFamilies = [];
+    try {
+        const currentLocationBaseLevel = Number.isFinite(location.baseLevel)
+            ? location.baseLevel
+            : (location.stubMetadata?.computedBaseLevel
+                ?? location.stubMetadata?.regionAverageLevel ?? currentPlayer?.level ?? 1);
+        if (runtimeGenerationId !== requestRuntimeGenerationId
+            || currentLocationBaseLevel !== frozenLocationBaseLevel || Location.get(location.id) !== location) {
+            throw new Error(`Location ${location.id} or its base level changed after the approved item roster; restart generation before creating Things.`);
         }
-        createdThings.push(thing);
-    }
-
-    if (createdThings.length) {
-        try {
-            await ensureUniqueThingNames({ things: createdThings, location });
-        } catch (error) {
-            console.warn('Failed to enforce unique thing names for location generation:', error.message);
+        reuseSession.assertCurrent();
+        committedThingEntries = thingMutationService.commitCreateBatch(preparedThingEntries, { runtimeRegistry: things });
+        for (const [itemIndex, { thing }] of committedThingEntries.entries()) {
+            markItemReuseProvenance(thing, parsedItems[itemIndex]);
+            if (!location.addThingId(thing.id, { mergeStacks: false })) {
+                throw new Error(`Failed to place generated Thing ${thing.id} in location ${location.id}.`);
+            }
+            if (shouldGenerateThingImage(thing) && (!thing.imageId || !hasExistingImage(thing.imageId))) thing.imageId = null;
+            createdThings.push(thing);
         }
-        await ensureThingNamesAllowed({ things: createdThings, location, region });
+        const scenery = createdThings.filter(thing => thing.thingType === 'scenery');
+        if (scenery.length) {
+            await ensureUniqueThingNames({ things: scenery, location });
+            await ensureThingNamesAllowed({ things: scenery, location, region });
+        }
+        committedFamilies = reuseSession.commit();
+        bindCommittedItemFamilyReferences(createdThings);
+        return createdThings;
+    } catch (error) {
+        const rollbackErrors = [];
+        for (const { thing } of committedThingEntries.slice().reverse()) {
+            if (Thing.getById(thing.id) !== thing) continue;
+            try { thing.delete({ remember: false }); } catch (cause) { rollbackErrors.push(cause); }
+            things.delete(thing.id);
+        }
+        if (committedFamilies.length) {
+            try { ItemCatalogue.rollbackFamilyCommit(committedFamilies, familySnapshot); }
+            catch (cause) { rollbackErrors.push(cause); }
+        }
+        if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Location thing generation failed and rollback was incomplete.', { cause: error });
+        throw error;
     }
-
-    reuseSession.commit();
-    return createdThings;
 }
 
 function renderSkillsPrompt(context = {}) {
@@ -28829,6 +29584,7 @@ async function ensureThingNamesAllowed({
     things = [],
     location = null,
     region = null,
+    baseContext: preparedBaseContext = null,
     maxAttempts = 3
 } = {}) {
     if (!Array.isArray(things)) {
@@ -28905,7 +29661,7 @@ async function ensureThingNamesAllowed({
     let renderedTemplate;
     try {
         // Rendered through the base context so it shares the cached prompt prefix.
-        const baseContext = await prepareBasePromptContext();
+        const baseContext = preparedBaseContext || await prepareBasePromptContext();
         renderedTemplate = promptEnv.render('base-context.xml.njk', {
             ...baseContext,
             promptType: 'item-name-regen',
@@ -28915,14 +29671,14 @@ async function ensureThingNamesAllowed({
             }
         });
     } catch (error) {
-        throw new Error(`Failed to render item name regeneration template: ${error.message}`);
+        throw new Error(`Failed to render item name regeneration template: ${error.message}`, { cause: error });
     }
 
     let parsedTemplate;
     try {
         parsedTemplate = parseXMLTemplate(renderedTemplate);
     } catch (error) {
-        throw new Error(`Failed to parse item name regeneration template: ${error.message}`);
+        throw new Error(`Failed to parse item name regeneration template: ${error.message}`, { cause: error });
     }
 
     const systemPrompt = parsedTemplate?.systemPrompt;
@@ -30338,7 +31094,8 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
             console.trace();
             npcs = await enforceBannedNpcNames({
                 npcDataList: npcs,
-                existingNames
+                existingNames,
+                conversationMessages: npcGenerationResult.conversationMessages
             });
 
             npcRenameMap = computeNpcRenameMap(originalNpcNames, npcs);
@@ -30779,7 +31536,8 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
             Globals.updateSpinnerText({ message: `Naming NPCs for region ${region.name || region.id}...` });
             parsedNpcs = await enforceBannedNpcNames({
                 npcDataList: parsedNpcs,
-                existingNames
+                existingNames,
+                conversationMessages: npcGenerationResult.conversationMessages
             });
 
             regionNpcRenameMap = computeNpcRenameMap(originalRegionNpcNames, parsedNpcs);
@@ -32483,36 +33241,42 @@ async function runTrackedImagePromptGeneration(executor) {
 }
 
 function flushImagePromptBatchQueue() {
-    if (imagePromptBatchTimer) {
-        clearTimeout(imagePromptBatchTimer);
-        imagePromptBatchTimer = null;
-    }
-    if (!imagePromptBatchQueue.length) {
-        return;
-    }
-
-    const { maxItems } = getImagePromptBatchConfig();
-    const pending = imagePromptBatchQueue.splice(0);
-    const groups = [];
-    for (const request of pending) {
-        let group = groups.find(entry => entry.key === request.batchKey && entry.requests.length < maxItems);
-        if (!group) {
-            group = { key: request.batchKey, requests: [] };
-            groups.push(group);
+    return LLMClient.withDetachedPromptScope(() => {
+        if (imagePromptBatchTimer) {
+            clearTimeout(imagePromptBatchTimer);
+            imagePromptBatchTimer = null;
         }
-        group.requests.push(request);
-    }
+        if (!imagePromptBatchQueue.length) {
+            return;
+        }
 
-    for (const group of groups) {
-        runTrackedImagePromptGeneration(() => PromptAuditLog.withoutTurn(
-            () => processImagePromptBatchGroup(group.requests),
-            { failureContexts: group.requests.map(request => request.auditWork) }
-        )).catch(error => {
-            for (const request of group.requests) {
-                request.reject(error);
+        const { maxItems } = getImagePromptBatchConfig();
+        const pending = imagePromptBatchQueue.splice(0);
+        const groups = [];
+        for (const request of pending) {
+            let group = groups.find(entry => entry.key === request.batchKey
+                && entry.executionScope.isCompatibleWith(request.executionScope)
+                && entry.requests.length < maxItems);
+            if (!group) {
+                group = { key: request.batchKey, executionScope: request.executionScope, requests: [] };
+                groups.push(group);
             }
-        });
-    }
+            group.requests.push(request);
+        }
+
+        for (const group of groups) {
+            Promise.resolve().then(() => group.executionScope.run(() =>
+                runTrackedImagePromptGeneration(() => PromptAuditLog.withoutTurn(
+                    () => processImagePromptBatchGroup(group.requests),
+                    { failureContexts: group.requests.map(request => request.auditWork) }
+                ))
+            )).catch(error => {
+                for (const request of group.requests) {
+                    request.reject(error);
+                }
+            });
+        }
+    });
 }
 
 function scheduleImagePromptBatchFlush() {
@@ -32542,6 +33306,7 @@ function enqueueImagePromptGenerationRequest(prompts, options = {}) {
             prefixType: options.prefixType || null,
             requestStart: Date.now(),
             batchKey: buildImagePromptBatchKey(prompts),
+            executionScope: LLMClient.capturePromptExecutionScope(),
             runtimeGenerationId,
             auditWork,
             resolve: value => { auditWork.release(); resolve(value); },
@@ -32568,6 +33333,7 @@ function buildImagePromptWriterContext(prompts) {
     // Use the ordinary current-scene cohort, without scheduling unused memory
     // selection. The target entity's own facts stay in its original task text.
     const baseContext = buildBasePromptContext();
+    populateNpcSelectedMemoriesSync(baseContext);
     const renderedTemplate = promptEnv.render('base-context.xml.njk', {
         ...baseContext,
         promptType: 'image-prompt-writer',
@@ -33525,6 +34291,38 @@ async function generateLocationExitImage(locationExit, options = {}) {
     }
 }
 
+function getCanonicalFamilyForThing(thing) {
+    if (!thing || thing.thingType !== 'item') return null;
+    const familyId = thing.metadata?.itemFamilyId;
+    if (!familyId) return null;
+    const family = ItemCatalogue.getFamilyById(familyId);
+    if (!family || family.name.trim().normalize('NFC').toLowerCase() !== thing.name.trim().normalize('NFC').toLowerCase()) {
+        throw new Error(`Thing ${thing.id} itemFamilyId ${familyId} does not match its canonical name; review the saved family binding.`);
+    }
+    if (!family.rarities.includes(thing.rarity)) throw new Error(`Thing ${thing.id} rarity ${thing.rarity} is missing from family ${familyId}.`);
+    return family;
+}
+
+function assignThingFamilyImage(thing, imageId, { expectedImageId } = {}) {
+    assertPlacedThingImageTarget(thing, 'family art assignment');
+    const family = getCanonicalFamilyForThing(thing);
+    if (!family) {
+        thing.imageId = imageId;
+        return { imageId, thingIds: [thing.id], familyId: null };
+    }
+    const updated = ItemCatalogue.setFamilyImage(family.id, thing.rarity, imageId, {
+        expectedFingerprint: ItemCatalogue.familyFingerprint(family), expectedImageId
+    });
+    const thingIds = [];
+    for (const member of things.values()) {
+        if (member?.metadata?.itemFamilyId !== updated.id || member.rarity !== thing.rarity
+            || Thing.getById(member.id) !== member) continue;
+        member.imageId = imageId;
+        thingIds.push(member.id);
+    }
+    return { imageId, thingIds, familyId: updated.id, rarity: thing.rarity };
+}
+
 // Function to generate thing image
 async function generateThingImage(thing, options = {}) {
     try {
@@ -33563,10 +34361,19 @@ async function generateThingImage(thing, options = {}) {
         if (!thing) {
             throw new Error('Thing object is required');
         }
+        assertPlacedThingImageTarget(thing, 'image prompt preparation');
+        const family = getCanonicalFamilyForThing(thing);
+        const familySlot = family ? `${family.id}:${thing.rarity}` : null;
+        const familyArtAtStart = family?.imageByRarity?.[thing.rarity] || null;
+        const familyFingerprintAtStart = family ? ItemCatalogue.familyFingerprint(family) : null;
+        if (familyArtAtStart && !force && hasExistingImage(familyArtAtStart)) {
+            thing.imageId = familyArtAtStart;
+            return { success: true, skipped: true, imageId: familyArtAtStart, familyId: family.id };
+        }
 
         //console.log(`Checking existing image for thing ${thing.name}: ${thing.imageId || 'none'}`);
 
-        const activeJobId = getEntityJob('thing', thing.id);
+        const activeJobId = familySlot ? getEntityJob('thing-family', familySlot) : getEntityJob('thing', thing.id);
         if (activeJobId) {
             console.log(`🎒 Image job ${activeJobId} already running for ${thing.name}, returning existing job`);
             addJobSubscriber(activeJobId, clientId, { emitSnapshot: true });
@@ -33596,7 +34403,7 @@ async function generateThingImage(thing, options = {}) {
             };
         }
 
-        if (force && thing.imageId) {
+        if (force && thing.imageId && !family) {
             thing.imageId = null;
         }
 
@@ -33615,6 +34422,22 @@ async function generateThingImage(thing, options = {}) {
                     return buildImagePromptSkippedResult(error);
                 }
                 throw error;
+            }
+        }
+        assertPlacedThingImageTarget(thing, 'image job creation');
+        if (familySlot) {
+            const concurrentJobId = getEntityJob('thing-family', familySlot);
+            if (concurrentJobId) {
+                addJobSubscriber(concurrentJobId, clientId, { emitSnapshot: true });
+                return { success: true, existingJob: true, jobId: concurrentJobId,
+                    job: getJobSnapshot(concurrentJobId) };
+            }
+        }
+        if (family) {
+            const current = getCanonicalFamilyForThing(thing);
+            if (ItemCatalogue.familyFingerprint(current) !== familyFingerprintAtStart
+                || (current.imageByRarity?.[thing.rarity] || null) !== familyArtAtStart) {
+                throw new Error(`Thing ${thing.id} family/rarity art changed while its image prompt was prepared; retry against the current canonical slot.`);
             }
         }
         finalImagePrompt = assignEntityImagePrompt(thing, finalImagePrompt, 'Thing');
@@ -33636,6 +34459,9 @@ async function generateThingImage(thing, options = {}) {
             megapixels: getDefaultMegapixels(),
             // Track which thing this image is for
             thingId: thing.id,
+            ...(family ? { itemFamilyId: family.id, familyRarity: thing.rarity,
+                familyFingerprint: familyFingerprintAtStart,
+                expectedFamilyImageId: familyArtAtStart } : {}),
             renderedTemplate: promptTemplate?.renderedTemplate || null,
             isThingImage: true,
             force,
@@ -33651,6 +34477,7 @@ async function generateThingImage(thing, options = {}) {
         enqueueImageJob(jobId);
 
         setEntityJob('thing', thing.id, jobId);
+        if (familySlot) setEntityJob('thing-family', familySlot, jobId);
         thing.pendingImageJobId = jobId;
         console.log(`🎨 Queued ${thing.thingType} image generation for ${thing.name}, tracking with job ID: ${jobId}`);
 
@@ -36989,6 +37816,9 @@ app.use((req, res, next) => {
     res.locals.sequentialIdsEnabled = true;
     let idBootstrap;
     res.locals.sequentialIdsBootstrapJson = () => {
+        // Reserved ranges are single-use page data. Replaying cached HTML must
+        // not restart a browser allocator at a previously consumed range.
+        res.setHeader('Cache-Control', 'no-store');
         if (!idBootstrap) {
             const categories = ['request', 'client', 'editor_operation'];
             if (req.path.includes('stories')) categories.push('story_request', 'story_bible', 'story_draft', 'story_dialog', 'story_generation', 'faction_seed');
@@ -37033,6 +37863,7 @@ app.get('/', (req, res) => {
     res.render('index.njk', {
         title: 'AI RPG Chat Interface',
         craftingQuantitySelectionEnabled: true,
+        itemFamilyCapabilities: { familySchemaVersion: 3, migrationReview: true, aggregateTransfer: true },
         //systemPrompt: systemPrompt,
         chatHistory: filteredChatHistory,
         currentPage: 'chat',
@@ -37604,6 +38435,9 @@ Events.initialize({
     findActorById,
     findLocationById: id => gameLocations.get(id) || null,
     findThingByName,
+    isExistingCanonicalItemName,
+    getSlopWordList,
+    getSlopWordsFromName,
     findLocationByNameLoose,
     findRegionByNameLoose,
     findRegionByLocationId,
@@ -37623,6 +38457,7 @@ Events.initialize({
     generateStubName,
     ensureNpcByName,
     generateThingImage,
+    assignThingFamilyImage,
     shouldGenerateThingImage,
     createRegionStubFromEvent,
     getCurrencyLabel,
@@ -37631,6 +38466,7 @@ Events.initialize({
     clearLocationImageVariants,
     pendingRegionStubs,
     alterThingByPrompt,
+    preparePortableAlterationByPrompt,
     separateThingByPrompt,
     regenerateLocationName,
     confirmQuestWithPlayer: (request) => questConfirmationManager.requestConfirmation(request),
@@ -37678,6 +38514,10 @@ const apiScope = {
     createImageJob,
     enqueueImageJob,
     generateInventoryForCharacter,
+    createItemReuseSession,
+    assertCanonicalItemNamesAllowed,
+    markItemReuseProvenance,
+    bindCommittedItemFamilyReferences,
     generateStartingTechniques,
     restoreCharacterHealthToMaximum,
     generateLocationFromPrompt,
@@ -37718,6 +38558,7 @@ const apiScope = {
     parseThingsXml,
     parseThingSeparateResponse,
     alterThingByPrompt,
+    preparePortableAlterationByPrompt,
     separateThingByPrompt,
     queueNpcAssetsForLocation,
     resolveActionOutcome,
@@ -37808,7 +38649,11 @@ defineApiStateProperty('config', () => config, value => { config = value; });
 defineApiStateProperty('currentPlayer', () => currentPlayer, value => { currentPlayer = value; });
 defineApiStateProperty('currentSetting', () => currentSetting, value => { currentSetting = value; });
 defineApiStateProperty('comfyUIClient', () => comfyUIClient, value => { comfyUIClient = value; });
-defineApiStateProperty('chatHistory', () => chatHistory, value => { chatHistory = value; });
+defineApiStateProperty('chatHistory', () => chatHistory, value => {
+    chatHistory = value;
+    Globals.notifySlopHistoryReset?.();
+    Globals.notifySlopHistoryChanged?.();
+});
 defineApiStateProperty('isProcessingJob', () => isProcessingJob, value => { isProcessingJob = value; });
 defineApiStateProperty('currentTurnToken', () => currentTurnToken, value => { currentTurnToken = value; });
 
@@ -38087,6 +38932,13 @@ if (require.main === module) {
         } catch (error) {
             resolvedExitCode = 1;
             console.error(`Failed to delete llama.cpp context caches during ${reason}:`, error.message);
+        }
+
+        try {
+            await Globals.closeSlopHistoryRefresh?.();
+        } catch (error) {
+            resolvedExitCode = 1;
+            console.error(`Failed to close slop history worker during ${reason}:`, error);
         }
 
         process.exit(resolvedExitCode);

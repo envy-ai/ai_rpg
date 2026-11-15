@@ -160,7 +160,7 @@ class StrataRuntime {
         this.ownership = { ownerId: status.owner_id, instanceId: status.instance_id, hostPid: status.host_pid, apiStarted: null };
     }
 
-    async verifyStatus(status, { allowRamStandby = false, signal = null } = {}) {
+    async verifyStatus(status, { allowRamStandby = false, signal = null, recordApiStart = true } = {}) {
         const owned = this.ownership;
         if (!owned || status.owner_id !== owned.ownerId || status.instance_id !== owned.instanceId || status.host_pid !== owned.hostPid) {
             throw new Error('Managed Strata ownership changed or the owned runtime exited.');
@@ -178,8 +178,24 @@ class StrataRuntime {
         const ramResident = allowRamStandby && api.gpu_residency?.state === 'ram_resident';
         if (api.loaded !== true && !ramResident) throw new Error('Managed Strata model is neither loaded nor in permitted RAM standby.');
         if (owned.apiStarted !== null && api.started !== owned.apiStarted) throw new Error('Managed Strata HTTP server identity changed.');
-        owned.apiStarted = api.started;
+        if (recordApiStart) owned.apiStarted = api.started;
         return this.getOwnership();
+    }
+
+    // Header inspection is read-only and must not wait behind model lifecycle
+    // operations. Those operations retain the serialized ensureReady() path.
+    async inspectOwnedReadiness({ signal = null, allowRamStandby = false } = {}) {
+        const owned = this.ownership;
+        const service = this.runtimeService;
+        if (!owned || this.stopping) throw new Error('Managed Strata has no active owned runtime to inspect.');
+        if (signal?.aborted) throw signal.reason || new Error('Managed Strata inspection cancelled.');
+        const status = await this.cli('status', [], this.timeoutMs, signal);
+        await this.verifyStatus(status, { allowRamStandby, signal, recordApiStart: false });
+        if (signal?.aborted) throw signal.reason || new Error('Managed Strata inspection cancelled.');
+        if (this.ownership !== owned || this.runtimeService !== service || this.stopping) {
+            throw new Error('Managed Strata ownership changed during status inspection.');
+        }
+        return { ...owned };
     }
 
     start() {

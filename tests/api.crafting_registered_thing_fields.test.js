@@ -1,7 +1,5 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const path = require('path');
 
 const Globals = require('../Globals.js');
 const ModExtensionRegistry = require('../ModExtensionRegistry.js');
@@ -55,19 +53,21 @@ test('crafting Thing construction preserves registered parsed fields and clears 
     }
 });
 
-test('crafting instantiateThingFromBlueprint forwards registered blueprint values', () => {
-    const apiSource = fs.readFileSync(path.join(__dirname, '..', 'api.js'), 'utf8');
-
-    assert.match(
-        apiSource,
-        /const registeredBlueprintFields = extractRegisteredThingBlueprintFields\(itemBlueprint\);/
-    );
-    assert.match(
-        apiSource,
-        /slot: registeredBlueprintFields\.shouldClearSlot\s*\?\s*null\s*:\s*\(itemBlueprint\.slot \|\| null\)/
-    );
-    assert.match(
-        apiSource,
-        /\.\.\.registeredBlueprintFields\.values/
-    );
+test('canonical craft output retains registered implant field and clears equipment slot', async () => {
+    const registry = new ModExtensionRegistry();
+    registerImplantField(registry);
+    const previousRegistry = Globals.modExtensionRegistry;
+    Globals.modExtensionRegistry = registry;
+    try {
+        const result = await require('../CanonicalItemOutputBatch.js').prepare(
+            [{ name: 'Implant', rarity: Thing.getAllRarityDefinitions()[0].key }],
+            { session: { assertCurrent() {}, async resolve(entry) { return { ...entry, description: 'An implant.', implantSlot: 'dermal', slot: 'gloves' }; } },
+                mutationService: new (require('../ThingMutationService.js'))(), resolveLevel: () => 1, scaleBonuses: bonuses => bonuses }
+        );
+        assert.equal(result.preparedEntries[0].candidate.implantSlot, 'dermal');
+        assert.equal(result.preparedEntries[0].candidate.slot, null);
+    } finally {
+        Globals.modExtensionRegistry = previousRegistry;
+        Thing.clear();
+    }
 });

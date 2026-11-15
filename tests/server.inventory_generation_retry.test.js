@@ -112,13 +112,16 @@ function loadInventoryGenerator({ responses, retryAttempts = 1, mode = 'inventor
         addInventoryItem(thing) {
             this.inventory.push(thing);
             thing.metadata = { ...(thing.metadata || {}), ownerId: this.id };
+            return true;
         }
     };
 
     const context = {
         Array, Boolean, Date, Error, JSON, Map, Math, Number, Object, Promise, Set, String, TypeError,
-        Utils,
-        Thing: { getAllRarityDefinitions: () => [{ key: 'common', label: 'Common' }] },
+        Utils, runtimeGenerationId: 1, Player: { getById: () => null }, ItemCatalogue: require('../ItemCatalogue.js'),
+        describeItemBatchSeedRequirements: require('../ItemBatchGenerationPlan.js').describeItemBatchSeedRequirements,
+        assertCanonicalItemNamesAllowed() {}, bindCommittedItemFamilyReferences() {},
+        Thing: { getAllRarityDefinitions: () => [{ key: 'common', label: 'Common' }], getById: id => Thing.getById(id) },
         normalizeLocationThingRarities: entries => entries.map(item => ({ ...item, rarity: 'common' })),
         markItemReuseProvenance: () => {},
         createItemReuseSession: () => reuseSession || ({ getPromptFamilies: () => [], assertCurrent() {}, commit() {} }),
@@ -246,184 +249,15 @@ function loadInventoryGenerator({ responses, retryAttempts = 1, mode = 'inventor
     };
 }
 
-test('inventory generation corrects an invalid module slot before preparing or attaching inventory', { concurrency: false }, async () => {
-    const invalidXml = '<items><item><name>Modular Kit</name><description>A kit with an unusable socket.</description><moduleSlots><moduleSlot><type>core</type></moduleSlot></moduleSlots></item></items>';
-    const validXml = '<items><item><name>Modular Kit</name><description>A kit with a usable socket.</description><slot>head</slot><moduleSlots><moduleSlot><type>core</type></moduleSlot></moduleSlots></item></items>';
-    let invalidCandidate;
-    const harness = loadInventoryGenerator({
-        responses: [invalidXml, validXml],
-        parseInventoryItems(xml) {
-            const candidate = {
-                name: 'Modular Kit',
-                description: xml.includes('usable socket') ? 'A kit with a usable socket.' : 'A kit with an unusable socket.',
-                itemOrScenery: 'item',
-                type: 'gear',
-                slot: xml.includes('<slot>head</slot>') ? 'head' : null,
-                count: 1,
-                moduleSlots: [{ type: 'core' }]
-            };
-            if (!candidate.slot) invalidCandidate = candidate;
-            return [candidate];
-        }
-    });
-
+test('inventory rejects an unresolved portable family before committing or attaching any item', { concurrency: false }, async () => {
+    const harness = loadInventoryGenerator({ responses: [], planOverride: [{ name: 'Modular Kit', rarity: 'common', count: 1, relativeLevel: 0, itemOrScenery: 'item' }] });
     try {
-        const created = await harness.generate({ characterDescriptor: { class: 'Mage' } });
-        const moduleError = 'Only equippable items may have module slots; "Modular Kit" has no equipment slot.';
-        assert.equal(created.length, 1);
-        assert.equal(harness.character.inventory.length, 1);
-        assert.equal(harness.runtimeThings.size, 1);
-        assert.equal(harness.commitCalls.length, 1);
-        assert.equal(harness.prepareCalls.length, 1, 'only the accepted fully validated candidate reaches prepareCreate');
-        assert.equal(invalidCandidate.level, undefined, 'the rejected item object is not normalized or mutated before validation');
-        assert.deepEqual(harness.worldStateAtCompletions, [
-            { inventory: 0, things: 0, committed: 0 },
-            { inventory: 0, things: 0, committed: 0 }
-        ]);
-        assert.equal(harness.completionCalls.length, 2);
-        const correction = harness.completionCalls[1].messages.at(-1).content;
-        assert.ok(correction.includes(moduleError));
-        assert.match(correction, /Return corrected complete <items>/);
-        assert.equal(harness.completionCalls[1].messages.at(-2).content, invalidXml);
-        const validationLogs = harness.promptLogs.filter(entry => entry.sections?.some(section => section.title === 'Validation'));
-        assert.equal(validationLogs.length, 2);
-        assert.ok(validationLogs[0].sections[0].content.includes(moduleError));
-        assert.match(validationLogs[1].sections[0].content, /accepted/);
-    } finally {
-        harness.cleanup();
-    }
-});
-
-test('inventory correction explains a conflicting implant field and accepts corrected modular greaves atomically', { concurrency: false }, async () => {
-    const item = implant => `<item><name>Vera's Greaves</name><description>Armored greaves.</description><shortDescription>Armored greaves</shortDescription><itemOrScenery>item</itemOrScenery><type>gear</type><slot>legs</slot><implantSlot>${implant}</implantSlot><moduleSlots><moduleSlot><type>core</type></moduleSlot></moduleSlots></item>`;
-    const validFirst = '<item><name>Lantern</name><description>A lantern.</description><shortDescription>Lantern</shortDescription><itemOrScenery>item</itemOrScenery></item>';
-    const invalidXml = `<items>${validFirst}${item('skeletal')}</items>`;
-    const validXml = `<items>${validFirst}${item('N/A')}</items>`;
-    const parseThingsXml = loadRealThingParser();
-    const parsed = [];
-    const harness = loadInventoryGenerator({
-        responses: [invalidXml, validXml],
-        async parseInventoryItems(xml) {
-            const result = await parseThingsXml(xml, { strictXml: true, expectedThingType: 'item' });
-            parsed.push(result[1]);
-            return result;
-        }
-    });
-    try {
-        const created = await harness.generate({ throwOnError: true });
-        assert.equal(parsed.length, 1, 'invalid implant and module combination is rejected before parsing returns');
-        assert.equal(parsed[0].slot, 'legs');
-        assert.equal(created.length, 2);
-        assert.equal(created[1].slot, 'legs');
-        assert.deepEqual(created[1].getExtensionField('moduleSlots'), [{ type: 'core' }]);
-        assert.equal(harness.character.inventory.length, 2);
-        assert.equal(harness.runtimeThings.size, 2);
-        assert.equal(harness.commitCalls.length, 1);
-        assert.deepEqual(harness.worldStateAtCompletions, [
-            { inventory: 0, things: 0, committed: 0 },
-            { inventory: 0, things: 0, committed: 0 }
-        ]);
-        const correction = harness.completionCalls[1].messages.at(-1).content;
-        assert.match(correction, /implantSlot/i);
-        assert.match(correction, /skeletal/i);
-        assert.match(correction, /clear/i);
-        assert.match(correction, /N\/A/i);
-        assert.match(correction, /moduleSlots/i);
-        assert.match(correction, /remov/i);
-        assert.equal(harness.completionCalls[1].messages.at(-2).content, invalidXml);
-    } finally {
-        harness.cleanup();
-    }
-});
-
-test('malformed inventory XML and barter stock count errors share one configured correction budget', { concurrency: false }, async () => {
-    const malformed = '<items><item><name>Lantern</name>';
-    const oneItem = '<items><item><name>Lantern</name><description>A lantern.</description></item></items>';
-    const twoItems = '<items><item><name>Lantern</name><description>A lantern.</description></item><item><name>Rope</name><description>A rope.</description></item></items>';
-    const expectedXmlError = (() => {
-        try { Utils.parseXmlDocumentStrict(malformed, 'text/xml'); }
-        catch (error) { return error.message; }
-        assert.fail('Expected the malformed XML fixture to be rejected.');
-    })();
-    const harness = loadInventoryGenerator({
-        responses: [malformed, oneItem, twoItems],
-        retryAttempts: 2,
-        mode: 'barterStock',
-        requestedItems: [{ name: 'Lantern', reason: 'night trade' }, { name: 'Rope', reason: 'travel trade' }]
-    });
-
-    try {
-        const created = await harness.generate({ inventoryGeneration: { mode: 'barterStock', requestedItems: [{ name: 'Lantern' }, { name: 'Rope' }] } });
-        assert.equal(created.length, 2);
-        assert.equal(harness.completionCalls.length, 3);
-        assert.equal(harness.parsedCalls.length, 2, 'malformed XML is rejected before Thing parsing');
-        assert.ok(harness.completionCalls[1].messages.at(-1).content.includes(expectedXmlError));
-        assert.equal(harness.completionCalls[1].messages.at(-2).content, malformed);
-        const countError = 'Item expansion returned 1 entries; return exactly the 2 unresolved roster entries';
-        assert.ok(harness.completionCalls[2].messages.at(-1).content.includes(countError));
-        assert.equal(harness.completionCalls[2].messages.at(-2).content, oneItem);
-        const validationLogs = harness.promptLogs.filter(entry => entry.sections?.some(section => section.title === 'Validation'));
-        assert.equal(validationLogs.length, 3, 'every rejected and accepted response is logged');
-        assert.deepEqual(harness.worldStateAtCompletions, [
-            { inventory: 0, things: 0, committed: 0 },
-            { inventory: 0, things: 0, committed: 0 },
-            { inventory: 0, things: 0, committed: 0 }
-        ]);
-    } finally {
-        harness.cleanup();
-    }
-});
-
-test('exhaustion reports one terminal prompt failure and preserves throwOnError behavior', { concurrency: false }, async () => {
-    const invalidXml = '<items><item><name>Modular Kit</name><description>A kit.</description><moduleSlots><moduleSlot><type>core</type></moduleSlot></moduleSlots></item></items>';
-    const makeCandidate = () => ({ name: 'Modular Kit', description: 'A kit.', itemOrScenery: 'item', slot: null, moduleSlots: [{ type: 'core' }], count: 1 });
-    const firstHarness = loadInventoryGenerator({
-        responses: [invalidXml, invalidXml], retryAttempts: 1,
-        parseInventoryItems: () => [makeCandidate()]
-    });
-    try {
-        await assert.rejects(firstHarness.generate({ throwOnError: true }), /failed to parse after 2 attempts:.*Only equippable items may have module slots/s);
-        assert.equal(firstHarness.completionCalls.length, 2);
-        assert.equal(firstHarness.promptFailures.length, 1, 'transient parse failure is reported only once after exhaustion');
-        assert.equal(firstHarness.promptFailures[0].validationRetries, 1);
-        assert.equal(firstHarness.promptFailures[0].transportAttempts, 0);
-        assert.equal(firstHarness.prepareCalls.length, 0);
-        assert.equal(firstHarness.commitCalls.length, 0);
-        assert.equal(firstHarness.character.inventory.length, 0);
-    } finally {
-        firstHarness.cleanup();
-    }
-
-    const caughtHarness = loadInventoryGenerator({
-        responses: [invalidXml], retryAttempts: 0,
-        parseInventoryItems: () => [makeCandidate()]
-    });
-    try {
-        const caughtResult = await caughtHarness.generate();
-        assert.equal(caughtResult.length, 0, 'the existing default nonthrowing catch remains available to callers');
-        assert.equal(caughtHarness.promptFailures.length, 1);
-        assert.equal(caughtHarness.promptFailures[0].validationRetries, 0);
-        assert.equal(caughtHarness.character.inventory.length, 0);
-    } finally {
-        caughtHarness.cleanup();
-    }
-});
-
-test('inventory transport failures propagate without spending semantic validation attempts', { concurrency: false }, async () => {
-    const transportError = new Error('Provider transport exhausted.');
-    const harness = loadInventoryGenerator({ responses: [transportError], retryAttempts: 3 });
-    try {
-        await assert.rejects(harness.generate({ throwOnError: true }), error => error === transportError);
-        assert.equal(harness.completionCalls.length, 1);
-        assert.equal(harness.parsedCalls.length, 0);
-        assert.equal(harness.promptLogs.filter(entry => entry.sections?.some(section => section.title === 'Validation')).length, 0);
-        assert.equal(harness.promptFailures.length, 1);
-        assert.equal(harness.promptFailures[0].validationRetries, 0);
-        assert.equal(harness.character.inventory.length, 0);
+        await assert.rejects(harness.generate({ throwOnError: true }), /no canonical family resolution/i);
         assert.equal(harness.commitCalls.length, 0);
-    } finally {
-        harness.cleanup();
-    }
+        assert.equal(harness.character.inventory.length, 0);
+        assert.equal(harness.runtimeThings.size, 0);
+        assert.equal(harness.completionCalls.length, 0);
+    } finally { harness.cleanup(); }
 });
 
 test('known inventory item uses native scaling once at the new owner level without a full-item completion', { concurrency: false }, async () => {

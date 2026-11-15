@@ -147,3 +147,16 @@ test('recent notices respect zero recent turns and do not create a prose turn', 
     assert.match(recent.recentGameHistory, /Only notice/);
     assert.doesNotMatch(recent.gameHistory, /Only notice/);
 });
+
+test('excluding the current input leaves stored scene coverage and older history unchanged', () => {
+    const history = createHistory();
+    history.push({ id: 'current', role: 'user', content: 'A current action.' });
+    const build = loadBuildBasePromptContext({ chatHistory: history, sceneSummaries: createSceneSummaryStore(), saveMetadata: { summaryStyle: 'scene' },
+        config: { prompt_uses_caching: true, recent_history_turns: 1, recent_history_batch_interval: 1, summaries: { max_unsummarized_log_entries: 100, max_summarized_log_entries: 100 } } });
+    const filtered = build({ excludeHistoryEntryId: 'current' }), full = build();
+    assert.equal(filtered.gameHistory, full.gameHistory);
+    assert.match(filtered.gameHistory, /The stable summarized scene\./);
+    assert.doesNotMatch(filtered.fullGameHistory, /A current action/);
+    assert.match(full.fullGameHistory, /A current action/);
+    assert.equal(history.at(-1).id, 'current');
+});

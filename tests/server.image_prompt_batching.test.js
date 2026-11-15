@@ -15,6 +15,7 @@ function loadImagePromptBatchHarness({
     settingSnapshot = {},
     promptGenerationAttempts = undefined,
     chatCompletion = null,
+    nativeClient = null,
     unloadDuringImageGeneration = false,
     terminateDuringImageGeneration = false
 } = {}) {
@@ -56,6 +57,7 @@ function loadImagePromptBatchHarness({
         },
         getActiveSettingSnapshot: () => settingSnapshot,
         buildBasePromptContext: () => ({}),
+        populateNpcSelectedMemoriesSync: () => {},
         promptEnv: { render: (_name, values) => JSON.stringify(values) },
         parseXMLTemplate: rendered => {
             const values = JSON.parse(rendered);
@@ -74,6 +76,8 @@ function loadImagePromptBatchHarness({
             .replace(/'/g, '&apos;'),
         Utils,
         LLMClient: {
+            withDetachedPromptScope: callback => callback(),
+            capturePromptExecutionScope: () => ({ run: callback => callback(), isCompatibleWith: () => true }),
             resolveEffectiveAiConfiguration: (_label, fullConfig) => ({ aiConfig: fullConfig.ai }),
             resolveBackend: aiConfig => aiConfig.backend,
             getBaseContextEndMarker: () => BASE_CONTEXT_END_MARKER,
@@ -102,7 +106,12 @@ function loadImagePromptBatchHarness({
                 }
                 return 'generated single prompt';
             },
-            logPrompt: entry => logs.push(entry)
+            logPrompt: entry => logs.push(entry),
+            ...(nativeClient ? {
+                withDetachedPromptScope: callback => nativeClient.withDetachedPromptScope(callback),
+                capturePromptExecutionScope: () => nativeClient.capturePromptExecutionScope(),
+                chatCompletion: options => nativeClient.chatCompletion(options)
+            } : {})
         },
         imageModelLifecycleCyclePromise: null,
         runtimeGenerationId: 0,
@@ -449,4 +458,33 @@ test('local-server-termination image prompt requests flush immediately instead o
     harness.flushImagePromptBatchQueue();
     const result = await resultPromise;
     assert.equal(result.prompt, 'generated single prompt');
+});
+
+test('awaited owned image writer and independent queued writer keep separate reservation scopes', { concurrency: false, timeout: 10000 }, async () => {
+    const axios = require('axios');
+    const NativeLLMClient = require('../LLMClient.js');
+    const oldConfig = Globals.config, oldPost = axios.post;
+    const labels = [];
+    Globals.config = { max_concurrent_requests_all_models: 1, ai: { backend: 'openai_compatible', endpoint: 'https://example.invalid/v1/chat/completions', apiKey: 'test', model: `image-scope-${Date.now()}`, stream: false, retryAttempts: 0, max_concurrent_requests: 1 } };
+    axios.post = async (_url, payload) => {
+        const content = payload.messages.map(message => message.content).join('\n');
+        const label = content.includes('PARENT_ONE') ? 'parent one' : content.includes('PARENT_TWO') ? 'parent two' : content.includes('OWNED_IMAGE') ? 'owned image' : 'independent image';
+        labels.push(label);
+        return { status: 200, data: { model: payload.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: label.includes('image') ? 'clean visual description' : label } }] } };
+    };
+    const harness = loadImagePromptBatchHarness({ nativeClient: NativeLLMClient });
+    const request = text => NativeLLMClient.chatCompletion({ messages: [{ role: 'user', content: text }], metadataLabel: 'image_scope_parent', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+    try {
+        const independent = harness.generateImagePromptFromTemplate({ systemPrompt: 'writer', generationPrompt: 'INDEPENDENT_IMAGE' });
+        await NativeLLMClient.withPromptQueueReservation(reservation => NativeLLMClient.withPromptQueueReservationNested(reservation, async () => {
+            await request('PARENT_ONE');
+            const owned = harness.generateImagePromptFromTemplate({ systemPrompt: 'writer', generationPrompt: 'OWNED_IMAGE' });
+            harness.flushImagePromptBatchQueue();
+            assert.equal((await owned).prompt, 'clean visual description');
+            await request('PARENT_TWO');
+            assert.deepEqual(labels, ['parent one', 'owned image', 'parent two']);
+        }));
+        assert.equal((await independent).prompt, 'clean visual description');
+        assert.deepEqual(labels, ['parent one', 'owned image', 'parent two', 'independent image']);
+    } finally { Globals.config = oldConfig; axios.post = oldPost; }
 });

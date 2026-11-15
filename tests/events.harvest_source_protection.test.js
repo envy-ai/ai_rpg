@@ -1,13 +1,20 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Events = require('../Events.js');
+const Thing = require('../Thing.js');
+const Region = require('../Region.js');
+const Location = require('../Location.js');
 
-test.afterEach(() => Events.initialize({}));
+let activeLocation;
+test.afterEach(() => { Events.initialize({}); Thing.clear(); Region.clear(); if (activeLocation) Location.removeFromIndex(activeLocation); activeLocation = null; });
 
 function setup(preferredId = 'source') {
-    const source = { id: 'source', name: 'Berry Bush', count: 3 };
-    const duplicate = { id: 'duplicate', name: 'Berry Bush', count: 2 };
-    const snack = { id: 'snack', name: 'Snack', count: 3 };
+    new Region({ id: 'harvest_region', name: 'Region', description: 'A region.' });
+    const location = activeLocation = new Location({ id: 'harvest_location', name: 'Garden', description: 'A garden.', regionId: 'harvest_region' });
+    const source = new Thing({ id: 'source', name: 'Berry Bush', description: 'A bush.', thingType: 'item', rarity: 'common', level: preferredId === 'source' ? 1 : 2, count: 3 });
+    const duplicate = new Thing({ id: 'duplicate', name: 'Berry Bush', description: 'A bush.', thingType: 'item', rarity: 'common', level: preferredId === 'duplicate' ? 1 : 2, count: 2 });
+    const snack = new Thing({ id: 'snack', name: 'Snack', description: 'A snack.', thingType: 'item', rarity: 'common', level: 1, count: 3 });
+    for (const thing of [source, duplicate, snack]) location.addThingId(thing.id, { mergeStacks: false });
     const things = new Map([source, duplicate, snack].map(thing => [thing.id, thing]));
     Events.initialize({
         things,
@@ -22,7 +29,7 @@ function setup(preferredId = 'source') {
 
 async function apply(rows, protectedConsumptionThingIds = []) {
     const events = { parsed: { consume_item: rows }, rawEntries: {} };
-    await Events.applyEventOutcomes(events, { protectedConsumptionThingIds });
+    await Events.applyEventOutcomes(events, { protectedConsumptionThingIds, location: activeLocation });
     return events;
 }
 
@@ -86,7 +93,7 @@ test('XML event checks carry source protection through parsing and return only a
         if (thing === snack) duplicate.count = 1; // Stock changed after parsing but before the later event.
         return result;
     };
-    const player = { name: 'Harvester', isNPC: false, currency: 0, adjustCurrency(amount) { this.currency += amount; } };
+    const player = { name: 'Harvester', currentLocation: activeLocation.id, isNPC: false, currency: 0, adjustCurrency(amount) { this.currency += amount; } };
     Globals.config = { ai: {}, event_checks: { enabled: true }, quests: { enabled: false }, omit_npc_generation: true };
     Globals.currentPlayer = player;
     LLMClient.logPrompt = () => {};
@@ -101,7 +108,7 @@ test('XML event checks carry source protection through parsing and return only a
         promptEnv: { render: () => 'prompt' },
         parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'prompt' }),
         prepareBasePromptContext: async () => ({ needBarDefinitions: [], npcs: [], party: [] }),
-        Location: { get: () => null },
+        Location: { get: () => activeLocation },
         findRegionByLocationId: () => null,
         getCurrentPlayer: () => player,
         getConfig: () => Globals.config,
@@ -124,9 +131,11 @@ test('XML event checks carry source protection through parsing and return only a
 });
 
 test('consecutive same-name events follow native lookup order after a preferred stack is exhausted', async () => {
-    const first = { id: 'first', name: 'Berry Bush', count: 1 };
-    const second = { id: 'second', name: 'Berry Bush', count: 1 };
-    const source = { id: 'source', name: 'Berry Bush', count: 10 };
+    new Region({ id: 'harvest_region', name: 'Region', description: 'A region.' });
+    const location = activeLocation = new Location({ id: 'harvest_location', name: 'Garden', description: 'A garden.', regionId: 'harvest_region' });
+    const make = (id, count, level) => new Thing({ id, name: 'Berry Bush', description: 'A bush.', thingType: 'item', rarity: 'common', level, count });
+    const first = make('first', 1, 1), second = make('second', 1, 2), source = make('source', 10, 3);
+    for (const thing of [first, second, source]) location.addThingId(thing.id, { mergeStacks: false });
     const things = new Map([first, second, source].map(thing => [thing.id, thing]));
     Events.initialize({
         things,

@@ -4,14 +4,15 @@ const activeByDocument = new WeakMap();
 
 /** Owned popup dismissal/portal lifetime; placement and action policy are injected. */
 export class AnchoredPopup {
-    constructor(root, { trigger = null, portalTarget = null, position = null, onOpen = null, onClose = null, closeOnAction = true, repositionOnScroll = true, repositionOnResize = true, closeOnResize = false, outsideBoundary = null, outsideEvents = ['pointerdown', 'click'], dismissOnEscape = true, restoreFocusOnEscape = true } = {}) {
+    constructor(root, { trigger = null, portalTarget = null, position = null, onOpen = null, onClose = null, closeOnAction = true, repositionOnScroll = true, repositionOnResize = true, closeOnResize = false, outsideBoundary = null, outsideEvents = ['pointerdown', 'click'], dismissOnEscape = true, restoreFocusOnEscape = true, exclusiveGroup = 'default' } = {}) {
         const view = root?.ownerDocument?.defaultView;
         if (!view || !(root instanceof view.HTMLElement)) throw new TypeError('AnchoredPopup requires an HTML root.');
         if (trigger && (!(trigger instanceof view.HTMLElement) || trigger.ownerDocument !== root.ownerDocument)) throw new TypeError('AnchoredPopup trigger must belong to its document.');
         if (portalTarget && (!(portalTarget instanceof view.HTMLElement) || portalTarget.ownerDocument !== root.ownerDocument)) throw new TypeError('AnchoredPopup portal target must belong to its document.');
         if (outsideBoundary && (!(outsideBoundary instanceof view.HTMLElement) || outsideBoundary.ownerDocument !== root.ownerDocument)) throw new TypeError('AnchoredPopup outside boundary must belong to its document.');
         if (!Array.isArray(outsideEvents) || outsideEvents.some(type => !['pointerdown', 'mousedown', 'click', 'contextmenu'].includes(type))) throw new TypeError('AnchoredPopup outside events must be pointerdown, mousedown, click or contextmenu.');
-        Object.assign(this, { root, trigger, portalTarget, position, onOpen, onClose, closeOnAction, repositionOnScroll, repositionOnResize, closeOnResize, outsideBoundary, outsideEvents, dismissOnEscape, restoreFocusOnEscape });
+        if (typeof exclusiveGroup !== 'string' || !exclusiveGroup.trim()) throw new TypeError('AnchoredPopup exclusiveGroup must be a nonblank string.');
+        Object.assign(this, { root, trigger, portalTarget, position, onOpen, onClose, closeOnAction, repositionOnScroll, repositionOnResize, closeOnResize, outsideBoundary, outsideEvents, dismissOnEscape, restoreFocusOnEscape, exclusiveGroup });
         this.document = root.ownerDocument;
         this.view = view;
         this.opened = false;
@@ -35,7 +36,9 @@ export class AnchoredPopup {
 
     open({ point = null, initialFocus = null } = {}) {
         this.assertAlive();
-        const previous = activeByDocument.get(this.document);
+        let activeGroups = activeByDocument.get(this.document);
+        if (!activeGroups) { activeGroups = new Map(); activeByDocument.set(this.document, activeGroups); }
+        const previous = activeGroups.get(this.exclusiveGroup);
         if (previous && previous !== this) previous.close({ reason: 'switch' });
         if (this.opened) this.close({ reason: 'reopen' });
         this.assertAlive();
@@ -47,7 +50,7 @@ export class AnchoredPopup {
         if (!root.isConnected) throw new Error('AnchoredPopup root must be mounted or have a mounted portal target before opening.');
         this.point = point;
         this.opened = true;
-        activeByDocument.set(document, this);
+        activeGroups.set(this.exclusiveGroup, this);
         root.hidden = false;
         root.classList.add('is-open');
         trigger?.setAttribute('aria-expanded', 'true');
@@ -66,6 +69,8 @@ export class AnchoredPopup {
             if (this.closeOnAction && action && root.contains(action)) this.close({ reason: 'action', restoreFocus: root.contains(document.activeElement) });
         }, { capture: true, signal });
         document.addEventListener('keydown', event => {
+            const activeGroups = activeByDocument.get(document);
+            if ([...(activeGroups?.values() || [])].at(-1) !== this) return;
             if (!this.dismissOnEscape || event.key !== 'Escape' || event.defaultPrevented || nativeDialogOwnsKeys(document, root, trigger)) return;
             event.preventDefault();
             event.stopImmediatePropagation();
@@ -88,7 +93,8 @@ export class AnchoredPopup {
         this.activeListeners.abort();
         this.activeListeners = null;
         this.detachObserver.disconnect();
-        if (activeByDocument.get(document) === this) activeByDocument.delete(document);
+        const activeGroups = activeByDocument.get(document);
+        if (activeGroups?.get(this.exclusiveGroup) === this) activeGroups.delete(this.exclusiveGroup);
         root.hidden = true;
         root.classList.remove('is-open');
         trigger?.setAttribute('aria-expanded', 'false');

@@ -79,13 +79,13 @@ const outputDir = path.resolve(__dirname, '..', 'tmp', 'quest-offer-inline-verif
     await page.evaluate(() => {
         const chat = window.AIRPG_CHAT;
         const updated = chat.serverHistory.map(entry => entry.type === 'quest-offer'
-            ? { ...entry, status: 'accepted', questId: 'quest-accepted-1' }
+            ? { ...entry, status: 'accepted', decisionRevisable: true, questId: 'quest-accepted-1' }
             : entry);
         chat.updateServerHistory(updated);
     });
     await page.locator('.quest-offer__badge--accepted').waitFor({ state: 'visible' });
-    if (await page.locator('.quest-offer__decision-button').count() !== 0) {
-        throw new Error('Resolved quest offer still displayed decision buttons.');
+    if (await page.locator('.quest-offer__decision-button').count() !== 2) {
+        throw new Error('Revisable quest offer is missing decision buttons.');
     }
     await page.screenshot({ path: path.join(outputDir, 'accepted.png'), fullPage: true });
 

@@ -100,8 +100,12 @@ async function runLocationNpcGenerationProgram({
     for (const accepted of acceptedEntries) {
         for (const [name, entries] of accepted.memories) memories.set(name, entries);
     }
+    if (!Array.isArray(result.conversationMessages) || !result.conversationMessages.length) {
+        throw new Error('Location NPC generation requires the native runner\'s accepted conversation for followup naming.');
+    }
     return {
         response: result.aiResponse,
+        conversationMessages: result.conversationMessages,
         value: { npcs: acceptedEntries.map(entry => entry.npc), memories }
     };
 }

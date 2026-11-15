@@ -22,8 +22,11 @@ const Utils = require('./Utils.js');
 const { normalizeWeatherExposure } = require('./location_region_utils.js');
 const { applyRegexReplace } = require('./regex_replace_runtime.js');
 const Quest = require('./Quest.js');
+const Globals = require('./Globals.js');
 const { questRewardBenefitRegistry } = require('./QuestRewardBenefitRegistry.js');
 const ThingMutationService = require('./ThingMutationService.js');
+const ItemCatalogue = require('./ItemCatalogue.js');
+const CanonicalItemFamilyService = require('./CanonicalItemFamilyService.js');
 const ThingFieldRegistry = require('./ThingFieldRegistry.js');
 const StatusEffect = require('./StatusEffect.js');
 const { buildSkillCheckOutcomeToolContent } = require('./utils/skill-check-outcome-guidance.js');
@@ -8207,16 +8210,32 @@ const createChatToolRuntime = ({
                     candidatePatch.shortDescription = regeneratedShortDescription;
                 }
                 const prepared = thingMutationService.prepareUpdate(target.record, candidatePatch);
+                const scaleBonuses = (bonuses, { level, rarity }) => bonuses.map(({ attribute, bonus }) => ({
+                    attribute, bonus: Utils.roundAwayFromZero(Thing.getMaxAttributeBonus(rarity, level) * bonus / 4)
+                }));
+                prepared.candidate = CanonicalItemFamilyService.prepareCanonicalUpdate({
+                    thing: target.record, candidate: prepared.candidate, catalogue: ItemCatalogue, scaleBonuses
+                });
+                thingMutationService.validateCandidate(prepared.candidate, { operation: 'update', existingThing: target.record });
+                CanonicalItemFamilyService.assertCanonicalCandidate({
+                    thing: target.record, candidate: prepared.candidate, catalogue: ItemCatalogue,
+                    scaleBonuses
+                });
                 const committed = thingMutationService.commitUpdate(target.record, prepared);
                 mutationReceipt = committed.receipt;
                 updatedFields.push(...Object.keys(candidatePatch));
             } catch (error) {
-                throw new ToolVisibleError(
+                const visibleError = new ToolVisibleError(
                     `Failed to atomically update thing "${target.name || target.id || object}": ${error?.message || error}`,
-                    { code: 'field_update_failed' }
+                    { code: 'field_update_failed', details: { field: error.field, fix: error.fix } }
                 );
+                visibleError.cause = error;
+                throw visibleError;
             }
         } else {
+            if (operations.length && ['quest', 'objective'].includes(canonicalObjectType)) {
+                Globals.sealQuestOfferDecisions?.({ questId: canonicalObjectType === 'quest' ? target.record.id : target.owner.id });
+            }
             for (const operation of operations) {
                 try {
                     operation.apply();

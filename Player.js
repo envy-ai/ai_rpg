@@ -213,10 +213,10 @@ class Player {
     static #experienceThreshold = 100;
     static #experienceRolloverMultiplier = 2 / 3;
 
-    static #normalizeHealthValue(value, fieldName = 'Health') {
+    static #normalizeHealthValue(value, fieldName = 'Health', { allowNegative = false } = {}) {
         const numericValue = Number(value);
-        if (!Number.isFinite(numericValue) || numericValue < 0) {
-            throw new Error(`${fieldName} must be a non-negative finite number`);
+        if (!Number.isFinite(numericValue) || (!allowNegative && numericValue < 0)) {
+            throw new Error(`${fieldName} must be a ${allowNegative ? '' : 'non-negative '}finite number`);
         }
         return numericValue;
     }
@@ -1862,20 +1862,46 @@ class Player {
             try { referenceMaximum = this.maxHealth; }
             finally { this.#excludeNeedBarStatusEffects = false; }
         }
-        if (previous.health < 0 || previous.health > referenceMaximum || !Number.isFinite(previous.health)) {
-            const error = new Error(`Player ${this.#id}.health is outside its saved maxHealth reference; restore valid saved Health/maxHealth values.`);
+        if (!Number.isFinite(referenceMaximum) || referenceMaximum <= 0) {
+            const error = new Error(`Player ${this.#id}.maxHealth has no usable positive saved reference for Health projection.`);
             error.code = 'NEED_BAR_STATE_INVALID'; throw error;
         }
-        this.#health = referenceMaximum === nextMaximum ? previous.health : previous.health / referenceMaximum * nextMaximum;
+        if (!Number.isFinite(previous.health)) {
+            const error = new Error(`Player ${this.#id}.health is not finite; restore a usable saved Health value.`);
+            error.code = 'NEED_BAR_STATE_INVALID'; throw error;
+        }
+        const projectedHealth = referenceMaximum === nextMaximum ? previous.health : previous.health / referenceMaximum * nextMaximum;
+        if (!Number.isFinite(projectedHealth)) {
+            const error = new Error(`Player ${this.#id}.health cannot be projected to the current maxHealth as a finite number; restore usable saved Health/maxHealth values.`);
+            error.code = 'NEED_BAR_STATE_INVALID'; throw error;
+        }
+        this.#health = projectedHealth;
         this.#pendingNeedBarFinalization = null;
+        if (previous.health >= 0 && previous.health <= referenceMaximum) return null;
+        return {
+            code: 'HEALTH_OUTSIDE_SAVED_REFERENCE', field: `players.${this.#id}.health`,
+            actorId: this.#id, actorName: this.#name,
+            savedHealth: previous.health,
+            savedMaxHealth: Number.isFinite(previous.maxHealth) ? previous.maxHealth : null,
+            referenceMaxHealth: referenceMaximum,
+            effectiveMaxHealth: nextMaximum, loadedHealth: projectedHealth,
+            message: `${this.#name} (${this.#id}) had saved Health ${previous.health} outside 0..${referenceMaximum}. The game loaded it at ${projectedHealth} after projecting its saved percentage to the current maximum ${nextMaximum}.`
+        };
     }
 
-    static finalizeNeedBarStateAfterWorldRestore() {
+    static finalizeNeedBarStateAfterWorldRestore(loadWarnings = []) {
+        if (!Array.isArray(loadWarnings)) throw new TypeError('Load warnings must be an array.');
         NeedBarStatusEffects.validateReferences(this.needBarDefinitions, { skills: this.availableSkills });
         const actors = [...this.#instances].filter(actor => actor.#pendingNeedBarFinalization);
         const states = actors.map(actor => [actor, actor.#captureNeedBarState()]);
-        try { for (const actor of actors) actor.#finalizeNeedBarState(); }
+        const stagedWarnings = [];
+        try { for (const actor of actors) {
+            const warning = actor.#finalizeNeedBarState();
+            if (warning) stagedWarnings.push(warning);
+        } }
         catch (error) { for (const [actor, state] of states) actor.#restoreNeedBarState(state); throw error; }
+        loadWarnings.push(...stagedWarnings);
+        return loadWarnings;
     }
 
     /** Absolute percentages are resulting states, never percentage-scaled deltas. */
@@ -2280,7 +2306,9 @@ class Player {
 
         const initialMaxHealth = this.#calculateBaseHealth();
         this.#health = options.health !== undefined && options.health !== null
-            ? Player.#normalizeHealthValue(options.health)
+            ? Player.#normalizeHealthValue(options.health, 'Health', {
+                allowNegative: options.deferNeedBarFinalization === true && options.allowOutOfRangeSavedHealth === true
+            })
             : initialMaxHealth;
 
         // Player identification
@@ -4733,6 +4761,19 @@ class Player {
         return this.getBarterInventoryItems();
     }
 
+    captureBarterInventoryOrderRollback() {
+        const ordered = [...this.#barterInventory];
+        const lastUpdated = this.#lastUpdated;
+        return () => {
+            if (ordered.length !== this.#barterInventory.size
+                || ordered.some(thing => !this.#barterInventory.has(thing))) {
+                throw new Error('Barter inventory membership or object identity changed before rollback ordering.');
+            }
+            this.#barterInventory = new Set(ordered);
+            this.#lastUpdated = lastUpdated;
+        };
+    }
+
     get willingToTrade() {
         this.refreshTradeWillingness();
         return this.#isNPC ? this.#willingToTrade : true;
@@ -6990,7 +7031,8 @@ class Player {
     /**
      * Create player from saved data
      */
-    static fromJSON(data, { deferNeedBarFinalization = false } = {}) {
+    static fromJSON(data, { deferNeedBarFinalization = false, loadWarnings = null } = {}) {
+        if (loadWarnings !== null && !Array.isArray(loadWarnings)) throw new TypeError('Load warnings must be an array.');
         const savedNeedEntries = Array.isArray(data.needBars) ? data.needBars
             : Object.entries(data.needBars || {}).map(([id, value]) => value && typeof value === 'object' ? { ...value, id } : { id, value });
         const legacyNeedBarState = !Object.prototype.hasOwnProperty.call(data, 'derivedNeedRatesAppliedAt')
@@ -7028,6 +7070,7 @@ class Player {
             savedMaxHealth: data.maxHealth,
             legacyNeedBarState,
             deferNeedBarFinalization: true,
+            allowOutOfRangeSavedHealth: true,
             attributes: data.attributes,
             imageId: data.imageId,
             imagePrompt: data.imagePrompt,
@@ -7182,7 +7225,13 @@ class Player {
         }
 
         if (!deferNeedBarFinalization) {
-            try { player.#finalizeNeedBarState(); }
+            try {
+                const warning = player.#finalizeNeedBarState();
+                if (warning) {
+                    if (Array.isArray(loadWarnings)) loadWarnings.push(warning);
+                    else console.warn(warning.message);
+                }
+            }
             catch (error) { Player.unregister(player); throw error; }
         }
         return player;
@@ -7229,6 +7278,19 @@ class Player {
         this.#syncModStateWithInventory({ action: 'set' });
         this.#lastUpdated = new Date().toISOString();
         return this.getInventoryItems();
+    }
+
+    captureInventoryOrderRollback() {
+        const ordered = [...this.#inventory];
+        const lastUpdated = this.#lastUpdated;
+        return () => {
+            if (ordered.length !== this.#inventory.size
+                || ordered.some(thing => !this.#inventory.has(thing))) {
+                throw new Error('Inventory membership or object identity changed before rollback ordering.');
+            }
+            this.#inventory = new Set(ordered);
+            this.#lastUpdated = lastUpdated;
+        };
     }
 
     getGear() {

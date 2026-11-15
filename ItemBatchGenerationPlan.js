@@ -1,8 +1,21 @@
 'use strict';
 
 const Utils = require('./Utils.js');
+const { ValidationIssueCollector } = require('./ResponseValidation.js');
 
-function parseItemBatchPlan(response, { rarityDefinitions = [] } = {}) {
+const populated = value => value !== undefined && value !== null && !(typeof value === 'string' && !value.trim());
+
+function describeItemBatchSeedRequirements(seeds = []) {
+    return seeds.map((seed, index) => ({
+        index: index + 1,
+        name: populated(seed.name) ? String(seed.name).trim() : '',
+        needsName: !populated(seed.name),
+        needsRarity: !populated(seed.rarity)
+    }));
+}
+
+function parseItemBatchPlan(response, { rarityDefinitions = [], seeds = null,
+    allowAdditionalEntries = false, minimumSeedCounts = false } = {}) {
     const xml = Utils.extractFinalXmlRootBlock(response, 'itemsPlan');
     const root = Utils.parseXmlDocumentStrict(xml, 'text/xml').documentElement;
     const children = node => Array.from(node.childNodes || []).filter(child => child.nodeType === 1);
@@ -20,42 +33,57 @@ function parseItemBatchPlan(response, { rarityDefinitions = [] } = {}) {
         rarities.set(key, key);
         rarities.set(String(definition.label || key).trim().toLowerCase(), key);
     }
-    return children(root).map((node, index) => {
+    const rows = children(root);
+    if (seeds !== null && (!Array.isArray(seeds) || (allowAdditionalEntries ? rows.length < seeds.length : rows.length !== seeds.length))) {
+        throw new Error(`itemsPlan.item requires ${allowAdditionalEntries ? 'at least' : 'exactly'} ${Array.isArray(seeds) ? seeds.length : 'the requested'} rows in seed order; use an empty <item/> for known rows${allowAdditionalEntries ? ', then append any additional item rows' : ''}.`);
+    }
+    const missingIssues = new ValidationIssueCollector();
+    const rarityKeys = [...new Set(rarityDefinitions.map(definition =>
+        String(definition.key || definition.label).trim().toLowerCase()))];
+    const plan = rows.map((node, index) => {
         const label = `Item plan entry ${index + 1}`;
         if (node.tagName !== 'item') throw new Error(`${label} must be an <item>.`);
         assertContainer(node, label);
         const values = {};
-        const allowed = new Set(['name', 'description', 'rarity', 'count', 'relativeLevel', 'itemOrScenery']);
+        const allowed = new Set(['name', 'rarity', 'count', 'relativeLevel']);
         for (const child of children(node)) {
             if (!allowed.delete(child.tagName)) throw new Error(`${label} has an unknown or duplicate <${child.tagName}> field.`);
             if (child.attributes?.length || children(child).length) throw new Error(`${label} <${child.tagName}> must contain plain text only.`);
             values[child.tagName] = child.textContent.trim();
         }
-        for (const field of ['name', 'description', 'rarity']) {
-            if (!values[field]) throw new Error(`${label} requires <${field}>.`);
+        const seed = seeds?.[index] || {};
+        for (const field of ['name', 'rarity', 'count', 'relativeLevel']) {
+            if (!populated(values[field]) && populated(seed[field])) values[field] = String(seed[field]).trim();
         }
+        if (!values.name) {
+            missingIssues.add(new Error(`itemsPlan.item[${index + 1}].name is required because this row has no fixed name; supply a canonical item name.`));
+        }
+        if (!values.rarity) {
+            missingIssues.add(new Error(`itemsPlan.item[${index + 1}].rarity${values.name ? ` for "${values.name}"` : ''} is required because this row has no fixed rarity; choose a configured rarity key${rarityKeys.length ? `: ${rarityKeys.join(', ')}` : ''}.`));
+        }
+        if (!values.name || !values.rarity) return null;
         const rarity = rarities.get(values.rarity.toLowerCase());
         if (!rarity) throw new Error(`${label} <rarity> "${values.rarity}" is unknown; use a configured rarity key or label.`);
         const count = values.count ? Number(values.count) : 1;
-        if (!Number.isInteger(count) || count < 0) throw new Error(`${label} <count> must be an integer zero or greater; omit it for one item.`);
+        if (!Number.isSafeInteger(count) || count < 0) throw new Error(`${label} <count> must be a safe integer zero or greater; omit it for one item.`);
         const relativeLevel = values.relativeLevel ? Number(values.relativeLevel) : 0;
         if (!Number.isInteger(relativeLevel) || relativeLevel < -10 || relativeLevel > 10) {
             throw new Error(`${label} <relativeLevel> must be an integer from -10 through 10; omit it for zero.`);
         }
-        if (values.itemOrScenery && values.itemOrScenery.toLowerCase() !== 'item') {
-            throw new Error(`${label} <itemOrScenery> must be item; inventories and containers cannot hold scenery.`);
-        }
-        return { name: values.name, description: values.description, rarity, count, relativeLevel, itemOrScenery: 'item' };
+        return { name: values.name, rarity, count, relativeLevel, itemOrScenery: 'item' };
     });
+    missingIssues.throwIfAny();
+    if (seeds !== null) validateItemBatchPlanAgainstSeeds(plan.slice(0, seeds.length), seeds, { rarityDefinitions, minimumCounts: minimumSeedCounts });
+    return plan;
 }
 
-function validateItemBatchPlanAgainstSeeds(plan, seeds, { rarityDefinitions = [] } = {}) {
+function validateItemBatchPlanAgainstSeeds(plan, seeds, { rarityDefinitions = [], minimumCounts = false } = {}) {
     if (plan.length !== seeds.length) throw new Error(`Item plan has ${plan.length} entries; return exactly ${seeds.length}, in requested order.`);
     for (const [index, seed] of seeds.entries()) {
         const planned = plan[index];
-        if (planned.name !== seed.name) throw new Error(`Item plan entry ${index + 1} <name> must be exactly "${seed.name}"; preserve requested order.`);
-        if (seed.count !== undefined && seed.count !== null && seed.count !== '' && planned.count !== Number(seed.count)) {
-            throw new Error(`Item plan "${seed.name}" <count> must remain ${seed.count}.`);
+        if (populated(seed.name) && planned.name !== String(seed.name).trim()) throw new Error(`Item plan entry ${index + 1} <name> must be exactly "${String(seed.name).trim()}"; omit the known name or preserve it exactly in requested order.`);
+        if (populated(seed.count) && (minimumCounts ? planned.count < Number(seed.count) : planned.count !== Number(seed.count))) {
+            throw new Error(`Item plan entry ${index + 1} <count> must ${minimumCounts ? 'be at least' : 'remain'} ${seed.count}; omit the known ${minimumCounts ? 'minimum' : 'count'} or preserve ${minimumCounts ? 'at least that quantity' : 'it exactly'}.`);
         }
         const seedRarity = String(seed.rarity || '').trim().toLowerCase();
         const seedRarityDefinition = rarityDefinitions.find(definition =>
@@ -65,8 +93,8 @@ function validateItemBatchPlanAgainstSeeds(plan, seeds, { rarityDefinitions = []
         if (seedRarity && expectedRarity !== planned.rarity) {
             throw new Error(`Item plan "${seed.name}" <rarity> must remain "${seed.rarity}".`);
         }
-        if (seed.relativeLevel !== undefined && seed.relativeLevel !== null && seed.relativeLevel !== '' && planned.relativeLevel !== Number(seed.relativeLevel)) {
-            throw new Error(`Item plan "${seed.name}" <relativeLevel> must remain ${seed.relativeLevel}.`);
+        if (populated(seed.relativeLevel) && planned.relativeLevel !== Number(seed.relativeLevel)) {
+            throw new Error(`Item plan entry ${index + 1} <relativeLevel> must remain ${seed.relativeLevel}; omit the known offset or preserve it exactly.`);
         }
     }
     return plan;
@@ -94,9 +122,9 @@ function combineItemBatchEntries(plan, resolvedEntries, expandedItems) {
 
 function formatItemBatchPlanXml(plan, rootName = 'approvedItemsPlan') {
     const escape = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[char]));
-    return `<${rootName}>\n${plan.map(entry => '<item>' + ['name', 'itemOrScenery', 'rarity', 'description', 'count', 'relativeLevel']
+    return `<${rootName}>\n${plan.map(entry => '<item>' + ['name', 'rarity', 'count', 'relativeLevel']
         .filter(field => entry[field] !== undefined && entry[field] !== null)
         .map(field => `<${field}>${escape(entry[field])}</${field}>`).join('') + '</item>').join('\n')}\n</${rootName}>`;
 }
 
-module.exports = { parseItemBatchPlan, validateItemBatchPlanAgainstSeeds, validateItemBatchExpansion, combineItemBatchEntries, formatItemBatchPlanXml };
+module.exports = { parseItemBatchPlan, describeItemBatchSeedRequirements, validateItemBatchPlanAgainstSeeds, validateItemBatchExpansion, combineItemBatchEntries, formatItemBatchPlanXml };

@@ -129,7 +129,7 @@ The tool loop returns `conversationMessages` in addition to its final text and i
 
 The route logs prompt/response artifacts with `LLMClient.logPrompt()` for primary prose, event, quest, slop, generation, and background prompts. The standard non-TinyBrain player-action request opts into response-validation correction feedback: a required-regex/XML/tag failure retries with the rejected assistant response and exact error, preserves its story content and resolved tool outcomes, and disables new tool selection for that correction. Network/provider retries still reuse the original request. The stored assistant prose is scrubbed, summarized, optionally passed through slop/repetition cleanup, and then followed by event checks unless the action type suppresses them.
 
-After player prose is stored, `/api/chat` runs event checks, quest checks, travel finalization, cross-region destination exit travel-time backfill when needed, due vehicle arrivals, due scheduled events, event/status summary row creation, check-result row creation, while-you-were-away prompts on arrival, NPC turns, random events, supplemental story info, offscreen NPC activity scheduling, periodic mystery-box cleanup scheduling, scene-summary threshold scheduling, automatic hidden-NPC checks, NPC sighting recording, and `Player.finalizeTurn()` for all loaded players. The JSON response includes visible messages, world-time payloads, event payloads, refresh hints, check results, NPC turn results, quest results, and stream metadata when relevant.
+After player prose is stored, `/api/chat` completes event checks and need-bar outcomes, then the due or event-signaled quest check, then automatic housekeeping and faction housekeeping, followed by travel finalization, cross-region destination exit travel-time backfill when needed, due vehicle arrivals, due scheduled events, event/status summary row creation, check-result row creation, while-you-were-away prompts on arrival, NPC turns, random events, supplemental story info, offscreen NPC activity scheduling, periodic mystery-box cleanup scheduling, scene-summary threshold scheduling, automatic hidden-NPC checks, NPC sighting recording, and `Player.finalizeTurn()` for all loaded players. The JSON response includes visible messages, world-time payloads, event payloads, refresh hints, check results, NPC turn results, quest results, and stream metadata when relevant. Quest objective/reward application remains in the existing later response stage; the new ordering applies to the quest check prompt.
 
 The optional boolean `/api/chat` request field `haltAfterPlayerAction` is a development/aggregate-prose-benchmark boundary. When true, the route returns after final cleaned player prose and prompt-owned mechanics are committed, without chat summarization or any of the post-player systems listed above. The response confirms the boundary with `haltedAfterPlayerAction: true`; ordinary requests default to the complete turn path.
 
@@ -211,7 +211,10 @@ Cancellation and retry are keyed by stream/prompt id. `/api/prompts/:promptId/ca
 
 Action suggestions render `base-context.xml.njk` with `promptType: "action-suggestions"` and make a tool-free, read-only completion in both standard and TinyBrain configurations. They retain the ordinary cache-compatible base context, while their task instructions explicitly prohibit basing any recommendation on information marked hidden from the player. The strict parser accepts exactly three distinct direct `<action>` sentence children under one `<actionSuggestions>` root. Each structured attempt and transport failure is logged as `action_suggestions`; the endpoint does not mutate history, time, or world state.
 
-**Task locations.** `buildBasePromptContext({ locationOverride })` always fills the game-state `<currentRegion>`/`<currentLocation>`/NPC/item section from the player's actual location (`context.sharedLocationScope`), so that section stays byte-identical whatever location a task targets and the cached prefix survives per-NPC, inventory and location-generation prompts. When the override location or region differs from the player's, `base-context.xml.njk` renders a `<taskLocation>` block after `[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]` that replaces the game-state location for that task. A null task location (for example NPC post-generation, which carries generated region/location XML instead) adds the block only when the region also differs. Callers without a shared scope render the location in the game state as before. When the override differs, the returned context is the player-location build with only `currentRegion`, `currentLocation`, `isExterior`, `npcs` and `itemsInScene` taken from the task location (`techniqueSummaries` covers both character sets). Everything else derived from the characters present, such as relationship lists, technique summaries, mod scene contributions like the nsfw-boost trait vocabulary, and NPC memory selection, follows the player's location, so the prefix up to the base-context end marker is identical for every task location.
+**Task locations.** `buildBasePromptContext({ locationOverride })` always fills the game-state `<currentRegion>`/`<currentLocation>`/NPC/item section from the player's actual location (`context.sharedLocationScope`), so that section stays byte-identical whatever location a task targets and the cached prefix survives per-NPC, inventory and location-generation prompts. After `[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]`, `base-context.xml.njk` compares task region and scene sections independently with their shared rendered counterparts and includes only differing sections in `<taskLocation>`. Exact origin duplicates are omitted; same-name connected-region differences and same-ID changed scene facts remain. Nonnull task locations retain shared facts for omitted equal sections. A null task location (for example NPC post-generation, which carries generated region/location XML instead) adds the block only when the region differs and explicitly says the player's shared scene is not the target. Ordinary shared-reference prompts skip extra comparison renders; projected copies compare only the region/scene, never another full base context. Callers without a shared scope render the location in the game state as before. When the override differs, the returned context is the player-location build with only `currentRegion`, `currentLocation`, `isExterior`, `npcs` and `itemsInScene` taken from the task location (`techniqueSummaries` covers both character sets). Everything else derived from the characters present, such as relationship lists, technique summaries, mod scene contributions like the nsfw-boost trait vocabulary, and NPC memory selection, follows the player's location, so the prefix up to the base-context end marker is identical for every task location.
+
+**Task-only references.** Event XML schemas (including mod schemas) render once after the end marker in both standard and TinyBrain event prompts, ahead of task scene/prose inputs. TinyBrain retains that schema in its fixed task prefix and replaces the exact declared prelude during sequential refresh, without duplicating schemas or discarding accepted transcript messages. Inventory roster rarity/family catalogues likewise render once after the end marker, before task locations and characters. No schema/catalogue bulk is added to ordinary shared context. Standalone includes retain their own guarded references.
+
 
 **World index per turn.** `<allNpcs>` and `<worldOutline>` are frozen for the rest of a player turn (`freezeBaseContextWorldIndex`, keyed by `getBaseContextTurnKey()`), so NPCs and locations generated mid-turn do not change the cached prefix; follow-up prompts describe them in their task sections, and the next turn includes them.
 
@@ -341,3 +344,40 @@ and batch completions disable native tools; batch-specific instructions remain
 after the shared boundary, preserving the canonical system text. Existing
 batch-key compatibility, per-request task isolation, retries, logging and final
 prompt prefixes remain authoritative.
+
+Chat/request identity checks run at ingress and append boundaries. An incoming
+consumed or in-flight canonical request ID produces `CHAT_REQUEST_ID_REUSED`
+(HTTP 409) before gameplay work; the existing active-turn lifecycle retains and
+releases in-flight IDs; `pushChatEntry` independently rejects duplicate row IDs. Existing
+rows and request correlation metadata remain intact. Sequential-ID views mark
+rendered lease bootstrap HTML `Cache-Control: no-store`, and browser script
+reevaluation retains the existing allocator. See [chat API](api/chat.md) and
+[SequentialIdClient](classes/SequentialIdClient.md).
+
+Watch-driven cache fixes preserve existing standard-base size. Level-up requests
+retain canonical history/player blocks and carry target-level details only in
+their existing task. Initial ordinary player actions omit only their own saved
+user-row ID from the prompt history projection, keeping the action in its task
+and in the existing standalone memory chooser's relevance text; raw history,
+scene coverage, lookup tools and subsequent event projections stay intact.
+Image writers reuse synchronous selected-memory population without starting a
+background LLM job. Post-generation NPC naming receives the accepted one-shot
+retry transcript or the TinyBrain runner's actual accepted conversation through
+the existing `conversationMessages` option; a locally assembled TinyBrain result
+is not represented as a model-emitted assistant message.
+
+Main streamed completions retain the provider's already validated
+`prompt_progress.cache` count for shared-prefix verification when final usage is
+absent after an early structured-output cutoff. A populated final usage cached
+count, including zero, remains authoritative. Missing observations stay unknown;
+there is no estimated cache count or added standard-base content. Verified reuse
+can skip a redundant base-only prime, preserving compatible task reference
+prefixes in the live session.
+
+Independent deferred memory selection and queued image-render scheduling use
+`LLMClient.withDetachedPromptScope` before creating their asynchronous callbacks.
+They do not inherit a staged program's queue, progress or TinyBrain state and do
+not release its permits. Image-writer batching captures native scope per request,
+groups only compatible scopes alongside the existing prompt key, and restores
+each group's own scope from a detached global flush. Required awaited child
+prompts retain ownership; background labels alone never decide ownership.

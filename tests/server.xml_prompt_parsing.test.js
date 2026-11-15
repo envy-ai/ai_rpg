@@ -491,7 +491,7 @@ test('NPC generators declare the actual outer root emitted by each prompt family
     const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
 
     const singleStart = source.indexOf("metadataLabel: 'npc_generation_single'");
-    const locationStart = source.indexOf("metadataLabel: 'location_npc_generation'");
+    const locationStart = source.lastIndexOf("metadataLabel: 'location_npc_generation'");
     const regionStart = source.indexOf("metadataLabel: 'region_npc_generation'");
     assert.notEqual(singleStart, -1);
     assert.notEqual(locationStart, -1);

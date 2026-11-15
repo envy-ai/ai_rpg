@@ -1,0 +1,4 @@
+<itemModification>
+  <name optional="true">Distinct new design name, required unless fixed by request</name>
+  <item ref="item-family-variant-v3.schema.xml"/>
+</itemModification>

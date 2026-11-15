@@ -1,13 +1,34 @@
 (function () {
   let pendingLoadInProgress = false;
+  let loadWarningReceipt = null;
+  let displayedLoadWarningsId = null;
+  const loadWarningSeenKey = 'airpg:last-load-warning-id';
 
   async function getPendingLoadIntent() {
     const response = await fetch('/api/pending-load', { cache: 'no-store' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data?.success) {
+      loadWarningReceipt = null;
       return null;
     }
+    loadWarningReceipt = { id: data.loadWarningsId, warnings: data.loadWarnings };
     return data.pendingLoad || null;
+  }
+
+  function showLoadWarnings() {
+    const { id, warnings } = loadWarningReceipt || {};
+    if (warnings === undefined || (Array.isArray(warnings) && warnings.length === 0)) return;
+    if (!Array.isArray(warnings)) throw new Error('loadWarnings: expected the successful load warning list. Reload the page after correcting the load response.');
+    if (typeof id !== 'string' || !id) throw new Error('loadWarningsId: the successful load warning receipt is missing its identity. Restore its receipt ID before displaying warnings.');
+    if (displayedLoadWarningsId === id || window.sessionStorage.getItem(loadWarningSeenKey) === id) return;
+    const messages = warnings.map((warning, index) => {
+      if (typeof warning?.message !== 'string' || !warning.message.trim()) throw new Error(`loadWarnings[${index}].message: a warning message is required.`);
+      return `${index + 1}. ${warning.message}`;
+    });
+    window.AIRPG_PAGE_FEEDBACK.dialog('Save loaded with warnings',
+      `The save loaded successfully. Review these warnings; you can continue playing.\n\n${messages.join('\n\n')}`);
+    displayedLoadWarningsId = id;
+    window.sessionStorage.setItem(loadWarningSeenKey, id);
   }
 
   async function clearPendingLoadIntent() {
@@ -51,6 +72,7 @@
   async function checkPendingLoad() {
     const intent = await getPendingLoadIntent();
     if (!intent) {
+      showLoadWarnings();
       return;
     }
     if (window.location.pathname !== '/') {
@@ -69,6 +91,7 @@
   window.addEventListener('DOMContentLoaded', () => {
     checkPendingLoad().catch(error => {
       console.warn('Failed to check pending load intent:', error);
+      window.AIRPG_PAGE_FEEDBACK.showError(error);
     });
   });
 })();

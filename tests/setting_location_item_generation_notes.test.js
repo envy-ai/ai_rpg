@@ -88,7 +88,7 @@ test('TinyBrain roster and approved expansion each receive nonblank notes, while
             runnerOptions: { promptEnv: env, metadataLabel: 'location_things_generation', retryAttempts: 0, toolDefinitions: [],
                 logPrompt: () => path.join(root, 'tmp', 'location-item-notes-prompt.log'),
                 parseXMLTemplate: rendered => { const doc = new DOMParser().parseFromString(rendered, 'text/xml'); return { systemPrompt: doc.getElementsByTagName('systemPrompt')[0]?.textContent || '', generationPrompt: doc.getElementsByTagName('generationPrompt')[0]?.textContent || '' }; },
-                parsers: { location_things_plan: () => ({ value: [{ name: 'Jar', itemOrScenery: 'item', rarity: 'common', description: 'An old jar.' }] }) },
+                parsers: { location_things_plan: () => ({ value: [{ name: 'Jar', itemOrScenery: 'item', rarity: 'common', count: 1, relativeLevel: 0 }] }) },
                 finalParser: () => ({ value: [] }),
                 complete: async stage => { stages.push(stage.messages.map(message => message.content || '').join('\n')); const aiResponse = stage.isFinal ? '<things/>' : '<thingsPlan/>'; return { aiResponse, conversationMessages: [...stage.messages, { role: 'assistant', content: aiResponse }], toolInvocations: [] }; }
             }

@@ -20,6 +20,16 @@ class QuestConfirmationManager {
             throw new Error(`Quest confirmation player "${normalizedPlayerId}" was not found.`);
         }
         const questCandidate = this.#normalizeQuestCandidate(quest);
+        const nameKey = this.#pendingNameKey(questCandidate.name);
+        const existing = [...this.pending.values()].find(record =>
+            record.playerId === normalizedPlayerId
+            && this.#pendingNameKey(record.quest.name) === nameKey);
+        if (existing) {
+            if (existing.status !== 'pending') {
+                throw new Error(`A changeable quest offer named "${questCandidate.name}" already exists; revise that offer instead of generating a duplicate.`);
+            }
+            return this.#toPublicRecord(existing);
+        }
         const questPayload = this.#normalizeQuestPayload({ ...(preview || questCandidate),
             originLocationLevel: questCandidate.originLocationLevel,
             relativeLevel: questCandidate.relativeLevel,
@@ -35,14 +45,18 @@ class QuestConfirmationManager {
             parentId: this.#optionalString(parentId),
             locationId: this.#optionalString(locationId),
             chatEntryId: null,
-            createdAt: new Date().toISOString()
+            createdAt: new Date().toISOString(),
+            status: 'pending',
+            acceptedQuestId: null,
+            resolvedAt: null,
+            resolvedByClientId: null
         };
         this.pending.set(confirmationId, record);
         return this.#toPublicRecord(record);
     }
 
     attachChatEntry(confirmationId, { chatEntryId, parentId = null, locationId = null } = {}) {
-        const record = this.#getRequiredPending(confirmationId);
+        const record = this.#getRequiredRecord(confirmationId);
         record.chatEntryId = this.#requiredString(chatEntryId, 'Quest confirmation chatEntryId is required.');
         record.parentId = this.#optionalString(parentId) || record.parentId;
         record.locationId = this.#optionalString(locationId) || record.locationId;
@@ -50,51 +64,86 @@ class QuestConfirmationManager {
     }
 
     hasPending() {
-        return this.pending.size > 0;
+        return [...this.pending.values()].some(record => record.status === 'pending');
     }
 
-    getPendingConfirmation(confirmationId) {
+    getConfirmation(confirmationId) {
         const id = this.#optionalString(confirmationId);
         const record = id ? this.pending.get(id) : null;
         return record ? this.#toPublicRecord(record) : null;
     }
 
-    getPendingConfirmations() {
+    getPendingConfirmation(confirmationId) {
+        const record = this.getConfirmation(confirmationId);
+        return record?.status === 'pending' ? record : null;
+    }
+
+    getRevisableConfirmations() {
         return Array.from(this.pending.values())
             .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
             .map(record => this.#toPublicRecord(record));
     }
 
+    getPendingConfirmations() {
+        return this.getRevisableConfirmations().filter(record => record.status === 'pending');
+    }
+
+    sealDecisions({ questId = null } = {}) {
+        const sealed = [];
+        for (const [id, record] of this.pending) {
+            if (record.status === 'pending' || (questId && record.acceptedQuestId !== questId)) continue;
+            sealed.push(this.#toPublicRecord(record));
+            this.pending.delete(id);
+        }
+        return sealed;
+    }
+
     resolveConfirmation({ confirmationId, clientId, accepted } = {}) {
         const normalizedId = this.#requiredString(confirmationId, 'Quest confirmation response is missing confirmationId.');
-        this.#requiredString(clientId, 'Quest confirmation response is missing clientId.');
+        const normalizedClientId = this.#requiredString(clientId, 'Quest confirmation response is missing clientId.');
         if (typeof accepted !== 'boolean') {
             throw new Error('Quest confirmation response must include an accepted boolean.');
         }
-        const record = this.#getRequiredPending(normalizedId);
-        let acceptedQuest = null;
-        if (accepted) {
-            const player = Player.getById(record.playerId);
-            if (!player || typeof player.addQuest !== 'function') {
-                throw new Error(`Quest confirmation player "${record.playerId}" is unavailable.`);
-            }
+        const record = this.#getRequiredRecord(normalizedId);
+        const player = Player.getById(record.playerId);
+        if (!player || typeof player.addQuest !== 'function' || typeof player.removeQuest !== 'function') {
+            throw new Error(`Quest confirmation player "${record.playerId}" is unavailable.`);
+        }
+        let acceptedQuest = record.status === 'accepted'
+            ? player.getQuestById(record.acceptedQuestId)
+            : null;
+        if (record.status === 'accepted'
+            && (!acceptedQuest || JSON.stringify(acceptedQuest.toJSON()) !== JSON.stringify(record.quest))) {
+            this.pending.delete(normalizedId);
+            const error = new Error('This quest has changed or progressed since acceptance; its offer decision can no longer be changed. Quest rewards and progress cannot be undone.');
+            error.code = 'QUEST_CONFIRMATION_CHANGED';
+            throw error;
+        }
+        if ((record.status === 'accepted' && accepted) || (record.status === 'declined' && !accepted)) {
+            return { ...this.#toPublicRecord(record), accepted, acceptedQuest };
+        }
+        if (record.status === 'accepted') {
+            if (!player.removeQuest(acceptedQuest.id)) throw new Error(`Accepted quest "${acceptedQuest.id}" could not be removed from its player.`);
+            Quest.unregister(acceptedQuest);
+            acceptedQuest = null;
+        } else if (accepted) {
             const existingQuest = typeof player.getQuestByName === 'function'
                 ? player.getQuestByName(record.quest.name)
                 : null;
-            if (existingQuest) {
-                throw new Error(`Player already has a quest named "${record.quest.name}".`);
+            if (existingQuest) throw new Error(`Player already has a quest named "${record.quest.name}".`);
+            if (record.acceptedQuestId && Quest.getById(record.acceptedQuestId)) {
+                throw new Error(`Quest id "${record.acceptedQuestId}" is already registered; the offer cannot create a second quest with that id.`);
             }
-            acceptedQuest = Quest.fromJSON({ ...record.quest, id: null });
+            acceptedQuest = Quest.fromJSON({ ...record.quest, id: record.acceptedQuestId });
             player.addQuest(acceptedQuest);
+            record.acceptedQuestId = acceptedQuest.id;
+            record.quest = acceptedQuest.toJSON();
             record.preview.id = acceptedQuest.id;
         }
-        this.pending.delete(normalizedId);
-        return {
-            ...this.#toPublicRecord(record),
-            accepted,
-            questId: acceptedQuest?.id || null,
-            acceptedQuest
-        };
+        record.status = accepted ? 'accepted' : 'declined';
+        record.resolvedAt = new Date().toISOString();
+        record.resolvedByClientId = normalizedClientId;
+        return { ...this.#toPublicRecord(record), accepted, acceptedQuest };
     }
 
     serializePending() {
@@ -107,7 +156,11 @@ class QuestConfirmationManager {
             parentId: record.parentId,
             locationId: record.locationId,
             chatEntryId: record.chatEntryId,
-            createdAt: record.createdAt
+            createdAt: record.createdAt,
+            status: record.status,
+            acceptedQuestId: record.acceptedQuestId,
+            resolvedAt: record.resolvedAt,
+            resolvedByClientId: record.resolvedByClientId
         })));
     }
 
@@ -131,8 +184,23 @@ class QuestConfirmationManager {
                 throw new Error(`Saved quest confirmation "${confirmationId}" references missing player "${playerId}".`);
             }
             const quest = this.#normalizeQuestCandidate({ ...raw.quest, ...Quest.normalizeSavedLevelData(raw.quest) });
-            if (typeof player.getQuestByName === 'function' && player.getQuestByName(quest.name)) {
+            const status = raw.status === undefined ? 'pending' : raw.status;
+            if (!['pending', 'accepted', 'declined'].includes(status)) {
+                throw new Error(`Saved quest confirmation "${confirmationId}" has an invalid status; use pending, accepted, or declined.`);
+            }
+            const acceptedQuestId = this.#optionalString(raw.acceptedQuestId);
+            const ownedQuest = acceptedQuestId ? player.getQuestById(acceptedQuestId) : null;
+            if (acceptedQuestId && quest.id !== acceptedQuestId) {
+                throw new Error(`Saved quest confirmation "${confirmationId}" has a candidate id that does not match its acceptedQuestId.`);
+            }
+            if (status === 'accepted' && (!acceptedQuestId || !ownedQuest || quest.id !== acceptedQuestId)) {
+                throw new Error(`Saved accepted quest confirmation "${confirmationId}" must reference its exact owned quest id.`);
+            }
+            if (status !== 'accepted' && typeof player.getQuestByName === 'function' && player.getQuestByName(quest.name)) {
                 throw new Error(`Saved quest confirmation "${confirmationId}" duplicates accepted quest "${quest.name}".`);
+            }
+            if (status !== 'accepted' && acceptedQuestId && (ownedQuest || Quest.getById(acceptedQuestId))) {
+                throw new Error(`Saved declined quest confirmation "${confirmationId}" references an already registered quest id.`);
             }
             const preview = this.#normalizeQuestPayload({ ...(raw.preview || quest),
                 originLocationLevel: quest.originLocationLevel, relativeLevel: quest.relativeLevel,
@@ -150,7 +218,11 @@ class QuestConfirmationManager {
                 parentId: this.#optionalString(raw.parentId),
                 locationId: this.#optionalString(raw.locationId),
                 chatEntryId: this.#optionalString(raw.chatEntryId),
-                createdAt
+                createdAt,
+                status,
+                acceptedQuestId,
+                resolvedAt: this.#optionalString(raw.resolvedAt),
+                resolvedByClientId: this.#optionalString(raw.resolvedByClientId)
             });
         }
         this.pending = hydrated;
@@ -173,10 +245,10 @@ class QuestConfirmationManager {
         return 0;
     }
 
-    #getRequiredPending(confirmationId) {
+    #getRequiredRecord(confirmationId) {
         const record = this.pending.get(confirmationId);
         if (!record) {
-            const error = new Error('Quest confirmation request not found or already resolved.');
+            const error = new Error('This quest decision is no longer changeable; its next gameplay turn or a quest mutation has already started, or the saved offer has no retained candidate.');
             error.code = 'QUEST_CONFIRMATION_RESOLVED';
             throw error;
         }
@@ -191,6 +263,10 @@ class QuestConfirmationManager {
 
     #optionalString(value) {
         return typeof value === 'string' && value.trim() ? value.trim() : null;
+    }
+
+    #pendingNameKey(name) {
+        return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
     }
 
     #normalizeQuestCandidate(quest) {
@@ -227,7 +303,12 @@ class QuestConfirmationManager {
             parentId: record.parentId,
             locationId: record.locationId,
             chatEntryId: record.chatEntryId,
-            createdAt: record.createdAt
+            createdAt: record.createdAt,
+            status: record.status,
+            questId: record.acceptedQuestId,
+            decisionRevisable: true,
+            resolvedAt: record.resolvedAt,
+            resolvedByClientId: record.resolvedByClientId
         };
     }
 

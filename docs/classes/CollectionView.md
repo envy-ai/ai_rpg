@@ -62,3 +62,10 @@ validation; the app markup adapters use explicit `document.adoptNode`.
 Additional native list/detail/activity consumers are documented in
 [LibraryCollections](LibraryCollections.md); their navigation, transactions and
 async authority remain adapters.
+
+Play's capability-gated canonical item grouping is an app adapter over these
+same native collections. It groups after holder-specific filtering and keeps
+exact member records for native child actions; expanded children receive a
+separate owned CollectionView with the original builder and mode. See
+[ItemFamilyCollections](ItemFamilyCollections.md) and the native keeper-based
+[legacy review](ItemFamilyMigration.md).

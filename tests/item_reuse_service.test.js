@@ -55,16 +55,15 @@ test('rejects missing rarity variants and reversed bounds without archiving the 
     }
 });
 
-test('explicit mismatched seeds and unique classifications do not reuse a standard item', async () => {
+test('explicit incompatible seeds and missing authored families fail without noncanonical bypass', async () => {
     let calls = 0;
     const service = makeService(async ({ name }) => { calls++; return name === 'Royal Sword' ? null : family(); });
     const first = service.createSession();
     await first.resolve({ name: 'Iron Sword', rarity: 'rare' });
     first.commit();
     const session = service.createSession();
-    assert.equal(await session.resolve({ name: 'Iron Sword', rarity: 'rare', seed: { description: 'A royal heirloom.' } }), null);
-    assert.equal(await session.resolve({ name: 'Iron Sword', rarity: 'rare', seed: { notes: 'One of a kind' } }), null);
-    assert.equal(await session.resolve({ name: 'Royal Sword', rarity: 'rare' }), null);
+    await assert.rejects(session.resolve({ name: 'Iron Sword', rarity: 'rare', seed: { description: 'A royal heirloom.' } }), /description.*conflict/i);
+    await assert.rejects(session.resolve({ name: 'Royal Sword', rarity: 'rare' }), /family/i);
     assert.equal(calls, 2);
 });
 
@@ -120,7 +119,7 @@ test('family validation rejects malformed numeric fields', () => {
 test('version 1 catalogue loads without inventing reusable families', () => {
     ItemCatalogue.hydrate({ version: 1, definitions: [] });
     assert.deepEqual(ItemCatalogue.getFamilies(), []);
-    assert.equal(ItemCatalogue.toJSON().version, 2);
+    assert.equal(ItemCatalogue.toJSON().version, 3);
 });
 
 test('ambiguous saved names fail explicitly rather than selecting an arbitrary family', async () => {

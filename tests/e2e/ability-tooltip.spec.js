@@ -1250,6 +1250,8 @@ test('location NPC tooltip waits for a missing technique catalogue name and reje
             return { body: { actorId, actorName: 'Fixture', disciplines: [], techniques: [], targets: [], catalog: [] } };
         }
     });
+    // Finish initial player catalogue requests before installing this test's newer NPC snapshot.
+    await page.waitForLoadState('networkidle');
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('techniques:catalogue', { detail: { catalog: [] } })));
 
     const npc = {
@@ -1384,9 +1386,11 @@ test('closing the ability chooser dismisses its tooltip while the pointer is ove
 });
 
 test('party tooltip shows member details and dismisses when its panel scrolls', async ({ page }) => {
-    const { errors, writes } = await setup(page, { openPlayerChooser: false });
+    const member = { id: 'party-fixture', name: 'Fixture Companion', description: 'A patient guide.', isNPC: true, health: 12, maxHealth: 20, needBars: [] };
+    const { errors, writes } = await setup(page, { openPlayerChooser: false, apiHandler: ({ pathname }) =>
+        pathname === '/api/player/party' ? { body: { success: true, members: [member] } } : null });
     await page.locator('#tab-party-tab').click();
-    await page.evaluate(() => window.updatePartyDisplay([{ id: 'party-fixture', name: 'Fixture Companion', description: 'A patient guide.', isNPC: true, health: 12, maxHealth: 20, needBars: [] }]));
+    await page.evaluate(() => window.refreshParty({ throwOnError: true }));
     const card = page.locator('#partyMembers .party-card');
     await expect(card).toHaveCount(1);
     await card.hover();
@@ -1685,6 +1689,9 @@ test('map edge popup keeps its no-Escape policy and is released on map reload', 
     await page.evaluate(() => window.loadRegionMap('fixture-region'));
     const opened = await page.evaluate(() => {
         const container = document.querySelector('#mapContainer'), edge = cyInstance.edges().first();
+        // Give the hit-test a stable nonzero edge while the graph's animated layout settles.
+        edge.source().position({ x: 0, y: 0 });
+        edge.target().position({ x: 200, y: 0 });
         const a = edge.source().position(), b = edge.target().position(), pan = cyInstance.pan(), zoom = cyInstance.zoom(), rect = container.getBoundingClientRect();
         let count = 0;
         const append = document.body.appendChild;
@@ -1811,6 +1818,7 @@ test('Thing and NPC extension fields preserve typed values and remount owned row
     await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
     await expect.poll(() => saves.length).toBe(1);
     expect(saves[0].payload).toMatchObject({ countMod: 0, flagMod: false, listMod: [], objectMod: {}, blankMod: null });
+    await expect(page.locator('#thingEditModal')).toBeHidden();
     await page.evaluate(() => window.showThingEditModal({ id: 'typed-item', name: 'Typed Item', itemOrScenery: 'item', level: 1 }));
     await expect(page.locator('#thingEditModField_countMod')).toHaveValue('7');
     const metadataBefore = await page.locator('#thingEditMetadataList .thing-edit-metadata-row').count();
@@ -1824,6 +1832,7 @@ test('Thing and NPC extension fields preserve typed values and remount owned row
     await page.locator('#npcEditForm').evaluate(form => form.requestSubmit());
     await expect.poll(() => saves.length).toBe(2);
     expect(saves[1].payload).toMatchObject({ countMod: 0, flagMod: false, listMod: [], objectMod: {}, blankMod: null });
+    await expect(page.locator('#npcEditModal')).toBeHidden();
     await page.evaluate(() => window.showNpcEditModal({ id: 'typed-npc', name: 'Typed NPC', isNPC: true, level: 1 }));
     await expect(page.locator('#npcEditModField_countMod')).toHaveValue('7');
     const before = await page.locator('#npcEditAbilities .npc-ability-row').count();
@@ -2581,6 +2590,8 @@ test('Quest shared NPC lookup failure reports once and retains saved targets for
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0].rewardNpcDispositions[0]).toMatchObject({ npcId: 'npc-a' });
     expect(writes[0].rewardBenefits[0]).toMatchObject({ id: 'benefit-a', targetId: 'npc-b' });
+    await expect(page.locator('#questEditModal')).toBeHidden();
+    await page.waitForLoadState('networkidle');
     const prior = failures;
     await page.evaluate(value => window.renderQuestPanel([value], []), quest);
     if (!(await card.evaluate(element => element.open))) await card.locator('summary').click();

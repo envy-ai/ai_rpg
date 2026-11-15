@@ -50,12 +50,15 @@ Here is some information about the quest:
     </currency>
     <factionReputation>
       <!--Optional. Use only when this quest should change player reputation with one or more factions.-->
-      <!--Only include entries with non-zero point changes. Positive numbers improve reputation; negative numbers reduce it.-->
+      <!--Choose exactly one tier per faction based on the quest's difficulty, effort, and impact on that faction: trivial, small, medium, large, huge. The server resolves configured numeric amounts. Never author points, reputation, standing, or other numeric faction reward amounts.-->
+      <!--Include each faction at most once. An omitted or empty direction means increase. Use decrease only when completing this quest has a grounded reputation penalty for that faction.-->
       <!--Use the exact faction name from the <factions> list in context.-->
       <!--If no faction reputation changes apply, omit all <faction> entries (none are required).-->
+      <!--Tier names are internal authoring choices: never mention them in player-facing quest names, descriptions, objectives, reward notes, labels, or other prose.-->
       <faction>
         <name><!--Exact faction name.--></name>
-        <points><!--Non-zero integer reputation delta (can be negative).--></points>
+        <tier><!--Exactly one of: trivial, small, medium, large, huge.--></tier>
+        <direction><!--Optional: increase or decrease. Defaults to increase.--></direction>
       </faction>
       ... more factions as needed ...
     </factionReputation>

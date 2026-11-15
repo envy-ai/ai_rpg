@@ -73,7 +73,11 @@ test('alter_item splits a partial stack and alters the new stack only', async ()
     Events.initialize({
         Location,
         findThingByName: (name) => Thing.getByName(name),
-        alterThingByPrompt: async ({ thing, newName, changeDescription }) => {
+        alterThingByPrompt: async () => { throw new Error('unexpected scenery alteration'); },
+        preparePortableAlterationByPrompt: async ({ thing: source, newName, changeDescription }) => {
+            assert.equal(source, arrowStack); assert.equal(source.count, 5);
+            return { commitTo(thing, { selectedQuantity }) {
+            assert.equal(selectedQuantity, 2);
             assert.notEqual(thing.id, arrowStack.id);
             assert.equal(thing.count, 2);
             alteredIds.push(thing.id);
@@ -85,6 +89,7 @@ test('alter_item splits a partial stack and alters the new stack only', async ()
                 changeDescription,
                 thing,
             };
+            } };
         },
     });
 
@@ -133,7 +138,11 @@ test('alter_item keeps a partial split inside the source container', async () =>
     const alteredIds = [];
     Events.initialize({
         findThingByName: (name) => Thing.getByName(name),
-        alterThingByPrompt: async ({ thing, newName, changeDescription }) => {
+        alterThingByPrompt: async () => { throw new Error('unexpected scenery alteration'); },
+        preparePortableAlterationByPrompt: async ({ thing: source, newName, changeDescription }) => {
+            assert.equal(source, arrowStack); assert.equal(source.count, 5);
+            return { commitTo(thing, { selectedQuantity }) {
+            assert.equal(selectedQuantity, 2);
             alteredIds.push(thing.id);
             thing.name = newName;
             thing.description = changeDescription;
@@ -143,6 +152,7 @@ test('alter_item keeps a partial split inside the source container', async () =>
                 changeDescription,
                 thing,
             };
+            } };
         },
     });
 
@@ -170,4 +180,26 @@ test('alter_item keeps a partial split inside the source container', async () =>
     assert.equal(chest.hasInventoryItem(arrowStack.id), true);
     assert.equal(chest.hasInventoryItem(alteredStack.id), true);
     assert.equal(alteredStack.metadata.containerId, chest.id);
+});
+
+test('portable alteration rejects before splitting and rolls back a failed selected split', async () => {
+    const ItemCatalogue = require('../ItemCatalogue.js');
+    const chest = new Thing({ id: 'alter_failure_chest', name: 'Chest', description: 'A chest.', thingType: 'scenery', isContainer: true });
+    const stack = new Thing({ id: 'alter_failure_stack', name: 'Iron Arrow', description: 'Arrows.', thingType: 'item', count: 5 });
+    chest.addInventoryItem(stack);
+    const things = new Map([[stack.id, stack], [chest.id, chest]]);
+    const beforeIds = Thing.getAll().map(thing => thing.id).sort();
+    const catalogue = ItemCatalogue.toJSON();
+    for (const phase of ['planning', 'commit']) {
+        Events.initialize({ things, findThingByName: () => stack, alterThingByPrompt: async () => { throw new Error('unexpected'); },
+            preparePortableAlterationByPrompt: async () => {
+                if (phase === 'planning') throw new Error('invalid phase one');
+                return { commitTo() { throw new Error('injected commit failure'); } };
+            } });
+        await Events._handlers.alter_item.call(Events, [{ originalName: 'Iron Arrow', quantity: 2, newName: 'Fire Arrow', changeDescription: 'Change it.' }], {});
+        assert.equal(stack.count, 5); assert.equal(chest.hasInventoryItem(stack.id), true);
+        assert.deepEqual(Thing.getAll().map(thing => thing.id).sort(), beforeIds);
+        assert.deepEqual([...things.keys()].sort(), beforeIds);
+        assert.deepEqual(ItemCatalogue.toJSON(), catalogue);
+    }
 });

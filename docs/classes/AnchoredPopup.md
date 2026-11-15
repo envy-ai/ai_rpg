@@ -47,3 +47,11 @@ whose trigger remains inside. Header Tools is native details and uses
 PopupDismissal. The mobile header is a responsive navigation panel: its desktop
 content remains visible and it retains explicit scrim/media-query state, sharing
 the `trapFocus` boundary utility rather than adopting popup hidden state.
+
+`exclusiveGroup` optionally selects a document-local exclusivity namespace;
+its default `default` preserves existing one-popup behavior. Popups in separate
+groups can coexist, and Escape belongs to the most recently opened group.
+Play's grouped item expansion uses `item-family-expansion`, allowing its native
+child item menu to open without disposing that menu's own trigger. The adapter
+registers the child menu as its outside boundary and retires the expansion after
+the menu action. Group/domain policy remains in ItemFamilyCollections.

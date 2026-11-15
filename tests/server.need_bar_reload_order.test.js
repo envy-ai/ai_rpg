@@ -15,7 +15,7 @@ assert.ok(start >= 0 && end > start);
 test('config reload settles elapsed health using the old rate before installing the new one', () => {
     withTempPlayerEnvironment({ prefix: 'need-reload-order-', manageWorldTime: true,
         needBarsYaml: 'need_bars: {}\n', attributes: [{ id: 'constitution', label: 'Constitution', default: 10 }],
-        configOverrides: { baseHealthPerLevel: 90, healthRegenPercentPerMinute: 1 } }, () => {
+        configOverrides: { baseHealthPerLevel: 90, healthRegenPercentPerMinute: 1, faction_quest_reputation_rewards: { trivial: 1, small: 2, medium: 3, large: 4, huge: 5 } } }, () => {
         const priorOverride = Globals.getGameConfigOverrideYaml();
         Globals.worldTime = { dayIndex: 0, timeMinutes: 0 };
         const actor = new Player({ id: 'reload-rate-actor', name: 'Reload Actor' });
@@ -25,6 +25,7 @@ test('config reload settles elapsed health using the old rate before installing 
         const merged = { ...Globals.config, healthRegenPercentPerMinute: 2 };
         const context = { __dirname: path.resolve(__dirname, '..'), path, Globals, Player, config: Globals.config,
             cliConfigOverridePath: null, sessionConfigOverridePath: null,
+            resolveQuestFactionReputationRewards: require('../QuestFactionReputationRewards.js').resolveQuestFactionReputationRewards,
             loadMergedConfig: () => merged, validateImageGenerationHandoffs: () => {}, validateManagedStrataRuntimeConfiguration: () => {},
             LLMClient: {}, PromptAuditLog: { resolveHighLatencySeconds() {} }, TechniqueBalancePolicy: { resolvePolicy() {} },
             validateDifficultyDcFormulas() {}, validateOutcomeMarginFormulas() {}, validateCriticalThresholdFormulas() {}, validateBarterCurrencyFormula() {}, FormulaEvaluator: {},
@@ -48,7 +49,7 @@ test('invalid capacity during config reload restores all actor values, clocks an
     const definitions = amount => `need_bars:\n  stamina:\n    name: Stamina\n    player: true\n    party: true\n    non_party: true\n    min: 0\n    max: 100\n    initial: 50\n    effect_thresholds:\n      0:\n        name: Recovering\n        sentence: "%CHARACTER% recovers."\n        status_effects:\n          capacity:\n            name: Capacity\n            description: A capacity modifier.\n            need_bar_maximums:\n              stamina:\n                percent_modifier: ${amount}\n`;
     withTempPlayerEnvironment({ prefix: 'need-reload-rollback-', manageWorldTime: true, needBarsYaml: definitions(0),
         attributes: [{ id: 'constitution', label: 'Constitution', default: 10 }],
-        configOverrides: { baseHealthPerLevel: 90, healthRegenPercentPerMinute: 1 } }, () => {
+        configOverrides: { baseHealthPerLevel: 90, healthRegenPercentPerMinute: 1, faction_quest_reputation_rewards: { trivial: 1, small: 2, medium: 3, large: 4, huge: 5 } } }, () => {
         const priorOverride = Globals.getGameConfigOverrideYaml();
         Globals.worldTime = { dayIndex: 0, timeMinutes: 0 };
         const actors = [new Player({ id: 'reload-first', name: 'First' }), new Player({ id: 'reload-second', name: 'Second', isNPC: true })];
@@ -59,6 +60,7 @@ test('invalid capacity during config reload restores all actor values, clocks an
         fs.writeFileSync(path.join(Globals.baseDir, 'defs/need_bars.yaml'), definitions(-100));
         const context = { __dirname: path.resolve(__dirname, '..'), path, Globals, Player, config: Globals.config,
             cliConfigOverridePath: null, sessionConfigOverridePath: null,
+            resolveQuestFactionReputationRewards: require('../QuestFactionReputationRewards.js').resolveQuestFactionReputationRewards,
             loadMergedConfig: () => ({ ...Globals.config, healthRegenPercentPerMinute: 2 }), validateImageGenerationHandoffs() {}, validateManagedStrataRuntimeConfiguration() {},
             LLMClient: {}, PromptAuditLog: { resolveHighLatencySeconds() {} }, TechniqueBalancePolicy: { resolvePolicy() {} },
             validateDifficultyDcFormulas() {}, validateOutcomeMarginFormulas() {}, validateCriticalThresholdFormulas() {}, validateBarterCurrencyFormula() {}, FormulaEvaluator: {},

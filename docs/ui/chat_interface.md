@@ -294,6 +294,8 @@ On actual generated output, the same bar resumes the existing response
 `progressFraction` curve and yellow/orange fill, including the ordinary completion
 pulse. Keepalive, role-only and usage frames do not imply response output.
 
+A streamed shared-prefix checkpoint prime reports its measured prefill through the same logical prompt row before the actual task request. Its warmup token is hidden from the response and character count. The task request then resets only context counters, preserving cumulative group output and the native phase/colour rules. Non-streamed or explicitly disabled progress primes have no measured context fraction.
+
 Aggregates use each entry's current phase fraction with the existing equal-weight
 mean and unknown-as-zero denominator. They are green only when every entry is
 actively importing context; mixed phases retain normal styling, and all TinyBrain
@@ -502,12 +504,12 @@ writer; their existing width policy, storage and keyboard reset remain local.
 
 ## Message actions and native reader ownership
 
-Message redo/edit/delete and pending quest Accept/Decline controls compose portable
+Message redo/edit/delete and quest Accept/Decline controls compose portable
 `ActionGroup`; quest offers also share native `createDisclosure` and `StatusSurface`.
 The existing keyed transcript renderer retains unchanged message nodes and native
 open state, retiring action/status and insight listeners at actual replacement or
 removal. Exact entry/confirmation IDs, Markdown, mandatory decisions and requests
-remain Chat policies. Pending quest/redo state survives row replacement; retired
+remain Chat policies. New accepted/declined offers retain both choices until the next gameplay action, with the selected choice disabled; sealed and older finalized offers have no decision buttons. Native button Tab/Enter/Space interaction remains available without new shortcuts. Pending quest/redo state survives row replacement; retired
 controls cannot issue new requests. Editor generations protect a newer draft from
 an older save response.
 

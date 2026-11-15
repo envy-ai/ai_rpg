@@ -160,30 +160,53 @@ Response:
 Notes:
 - When `name`, `description`, `thingType`, `rarity`, `itemTypeDetail`, or `metadata` changes and the request does not supply `imageId`, the route clears the stored `imageId` and returns `imageNeedsUpdate: true`.
 - `causeStatusEffect` is treated as a compatibility payload and mapped internally when provided.
-- Registered Thing fields are written through `thing.setExtensionField(...)` when available.
+- All edits, including metadata, charge, status and registered fields, are applied to a detached native Thing first. The mutation service and canonical family gate validate the complete candidate before one registered-object commit; a late rejection leaves every original field unchanged.
+- Same-name intrinsic edits must match the canonical level/rarity design; use a distinct family name for a different permanent design. Instance state retains its native compatibility rules. Family errors include the offending field and corrective guidance.
+- Registered Thing fields are written through the detached candidate's `setExtensionField(...)` when available.
 - Registered Thing fields with `clearThingSlotWhenPresent` clear `slot` when they are provided with a meaningful value.
 
 ## POST /api/things/:id/separate
-Run the `thing-separate` prompt against an item or scenery thing and replace it with the parsed output things.
 
-Request:
-- No body required.
+Separate an eligible item or scenery into whole outputs through the versioned
+`thing-separate-v3` roster and canonical-family program. No body is required.
 
-Response:
-- 200: `{ success: true, noChanges: false, sourceThingId, things: Thing[], location?: LocationResponse, owner?: NpcProfile, container?: Thing, contents?: Thing[], message }`
-- 200: `{ success: true, noChanges: true, things: [], message }` when the prompt returns an empty `<items>` list.
-- 400/404/500 with `{ success: false, error }`
+- `200`: `{success:true,noChanges:false,sourceThingId,things:Thing[],location?,owner?,container?,contents?,message}`.
+- `200`: `{success:true,noChanges:true,things:[],message}` for an accepted empty `<thingsPlan/>`.
+- Invalid source/state, stale generation or candidate/placement failures return
+  `{success:false,error,stack,field?,fix?}` without partial source/output changes.
 
-Notes:
-- Only item or scenery things can be separated.
-- Inventory-bound source things reject prompt output that contains scenery entries.
-- When separated output contains one or more containers, the first returned container receives the rest of the returned item-type things. Returned scenery remains at the source destination because container inventories only hold items.
-- Prompt output must use a positive integer `count` for every returned thing; invalid prompt output fails the request instead of silently no-oping.
-- Prompt output may be either a normal `<items>` list or a top-level `<stack>` node. `<stack>` updates only `name`, `description`, `shortDescription`, and `count`; all other stats are preserved directly from the source thing without attribute-bonus rescaling.
-- When the source thing already has `count > 1`, the route skips the prompt entirely and splits it into that many identical `count: 1` things, reusing the original `imageId`, copying the source thing's current `statusEffects` onto every split thing without re-enrichment, and leaving the source `value` unchanged on each copied stack entry.
-- Source things inside containers preserve their source container. Non-empty container things cannot be separated.
-- Things with installed module ids or an installed-on-base backlink cannot be separated until the module relationship is removed.
-- Separated outputs opt out of automatic same-destination stack merging because the purpose of the route is to produce distinct separated things.
+A real `count > 1` stack uses a local physical split with no model call. The
+original Thing ID remains as its first `count:1` unit; native copies preserve the
+exact canonical family, absolute level, rarity, raw and observed mechanics,
+current effects, art and holder. All fragments remain separate (`mergeStacks:false`).
+No raw bonuses are reconstructed from rounded scaled values and no fake renamed
+family is created. Existing equipment remains on the retained original ID.
+
+Generated separation first accepts only canonical name, rarity, positive count
+and relative-level roster fields for portable outputs. Their item kind is
+host-bound. A source on location may also produce scenery roster rows; only those
+unknown scenery definitions receive a subsequent full native expansion. All
+absolute levels are frozen before family authoring, and disallowed names are
+corrected before any registration. The same tool-free XML and strict native
+parser run for standard and TinyBrain models under one retained queue owner.
+Every portable output resolves through `createItemReuseSession` and detached
+`CanonicalItemOutputBatch`; the source is not consumed until the complete batch
+and family transaction are prepared. Post-creation portable renaming and the old
+`<stack>` rename-with-preserved-mechanics shortcut are not used by this route.
+
+The first returned container receives other returned portable outputs; scenery
+remains at the original location. Player/NPC inventory, distinct barter stock,
+container and location holders remain authoritative. Charged items, installed
+module relationships and nonempty or unresolved container contents require
+explicit resolution. Generated separation also requires explicit unequipping;
+physical splitting retains the original equipped ID. New outputs do not
+automatically merge into existing destination stacks.
+
+`ItemSeparationTransaction` performs one synchronous native commit with source
+registration/state, holder, outputs and catalogue rollback on failure. An
+asynchronous game/source change stops unchanged. See
+[ItemSeparationTransaction](../classes/ItemSeparationTransaction.md) and
+[ItemSeparationPlan](../classes/ItemSeparationPlan.md).
 
 ## POST /api/things/:id/split-stack
 Split an item stack into a second stack with an exact requested quantity.

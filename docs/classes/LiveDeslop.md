@@ -60,6 +60,10 @@ The controller does not send token bans or mutate provider logits. A partial-tok
 
 `beginGeneration()` clears branch-local state before a new parser attempt while retaining accumulated correction diagnostics. `getDiagnostics()` returns the unique word/regex/n-gram lists and per-correction token/log-probability details.
 
+Live detection uses a fixed slop-history/rule snapshot for each controller. `SlopAnalysisSnapshot` prepares XML/hidden-free historical counts and normalizes configured rules once, while the current draft appends counts at completed word boundaries. Rewinds and candidate alternatives rebuild the smaller draft against that same baseline; rejected candidates cannot mutate historical counts. A coalesced `SlopHistoryRefresh` worker prepares later history snapshots without an awaited per-token request. If no matching worker result is ready at the first prose check, the local preparation runs once. Positive-ppm regexes still count matches over the exact history-plus-prose text, including regexes with cross-boundary behavior. See [SlopAnalysisSnapshot](SlopAnalysisSnapshot.md) and [SlopHistoryRefresh](SlopHistoryRefresh.md).
+
+An offline native-controller replay from the 2026-11-14 17:00 player-action log used 374 eligible prior segments (500,859 sanitized characters), 64 NPCs, and 902 completed-word checks across three recorded prose drafts. The original detector took 69.273 seconds; prepared detection took 0.346 seconds plus 0.102 seconds of history preparation and 0.019 seconds of shared setup, with identical clean results at every check. This measures captured-history CPU work, not model generation, stream transport, rewind branches, or a complete turn. The fixture had default slop rules and no custom setting words.
+
 ## Failure behavior
 
 Missing/misaligned token probability metadata, an unlocatable detector match, a match outside sampled prose tokens, and exhaustion of every recorded branch all throw explicit errors. The surrounding chat route surfaces these through its normal error response rather than accepting an unchecked response.

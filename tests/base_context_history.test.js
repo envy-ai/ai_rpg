@@ -356,3 +356,13 @@ test('no-log generic prompts suppress user, response, and diagnostic history row
     );
     assert.match(source, /shouldPersistGenericResponse\s*=\s*!suppressGenericPromptHistory/);
 });
+
+test('only initial ordinary player action suppresses the exact stored user ID from base projection', () => {
+    const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
+    const start = source.indexOf('let promptType = null;');
+    const end = source.indexOf('const templateName = isNoContextPromptAction', start);
+    assert.ok(start >= 0 && end > start);
+    const section = source.slice(start, end);
+    assert.match(section, /excludeHistoryEntryId:\s*!isQuestionAction\s*&&\s*!isGenericPromptAction\s*&&\s*!isCreativeModeAction\s*\?\s*\(storedUserEntry\?\.id\s*\|\|\s*null\)/);
+    assert.doesNotMatch(source.slice(end, source.indexOf('let additionalLore', end)), /excludeHistoryEntryId/);
+});

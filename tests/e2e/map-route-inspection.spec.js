@@ -49,6 +49,7 @@ test('shared route inspector renders desktop, mobile, and unavailable routes wit
     });
 
     await page.goto('/');
+    await page.waitForFunction(() => typeof window.updateLocationDisplay === 'function' && typeof window.openMapRouteInspector === 'function');
     await page.evaluate(async () => {
         window.guardPendingPlayerAbilitySelection = () => false;
         window.currentPlayerData = { id: 'route-player', name: 'Rook' };

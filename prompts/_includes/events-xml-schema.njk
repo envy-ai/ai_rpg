@@ -169,6 +169,7 @@ For a specific already committed reload/charge event, include `<chargeReceipt><o
 ### `item_appear`
 
 Use this when new tangible, carryable items appear in the scene for the first time, either newly created or newly described as present. Do not use this for scenery, harvestable resources, items merely moved from inventory, or crafted output already represented as an obtained item. Do not use this for exits.
+For a newly authored item, choose a canonical family name without configured banned or slop words. The description can retain the scene's visual wording. If you correct an item name, use the same corrected name in every linked event in this response. Existing saved item names remain exact when referring to those items.
 
 ```xml
 <itemAppear>

@@ -617,6 +617,14 @@ factions:
     min: -80
     max: 20
 
+# Faction rep progression balace
+faction_quest_reputation_rewards:
+  trivial: 2
+  small: 4
+  medium: 8
+  large: 16
+  huge: 25
+
 # Optional persistent main quest line. See docs/config.md#main-quest.
 main_quest:
   # Master switch. When false: no start popup, no start action, no prompt block, no checks.

@@ -24,7 +24,7 @@ test('a different task location keeps the shared game state on the player locati
     assert.match(gameState(output), /<name>Docks<\/name>/);
     assert.doesNotMatch(gameState(output), /Pixel Museum/);
     assert.match(task(output), /<taskLocation>[\s\S]*<name>Pixel Museum<\/name>[\s\S]*<\/taskLocation>/);
-    assert.match(task(output), /replace the currentRegion and currentLocation/);
+    assert.match(task(output), /each region or location section below replaces only its matching section/);
 });
 
 test('the game state is byte-identical whatever task location is requested', () => {
@@ -51,6 +51,7 @@ test('a null task location (generated region/location XML) adds no task block un
     assert.doesNotMatch(sameRegion, /<taskLocation>/);
     const otherRegion = render({ sharedLocationScope: shared, currentRegion: region('Retro Ward'), regionContext: region('Retro Ward'), currentLocation: null, npcs: [], itemsInScene: [] });
     assert.match(task(otherRegion), /<taskLocation>[\s\S]*Retro Ward[\s\S]*<\/taskLocation>/);
+    assert.match(task(otherRegion), /No current location is supplied[\s\S]*Do not treat the player's shared location/);
 });
 
 test('current character needs list the player scene, not the task location', () => {
@@ -61,4 +62,23 @@ test('current character needs list the player scene, not the task location', () 
     const needs = gameState(output).match(/<currentCharacterNeeds>[\s\S]*<\/currentCharacterNeeds>/)[0];
     assert.match(needs, /Ada is rested/);
     assert.doesNotMatch(needs, /Bo is rested/);
+});
+
+test('same origin omits duplicate scene but retains changed connected-region facts', () => {
+    const docks = location('loc_docks', 'Docks');
+    const sharedRegion = region('Harbor');
+    const changedRegion = { ...region('Harbor'), connectedRegions: [{ name: 'New Reach', description: 'A connected area.' }] };
+    const text = render({ sharedLocationScope: { regionContext: sharedRegion, currentLocation: docks, npcs: [], itemsInScene: [] }, regionContext: changedRegion, currentRegion: changedRegion, currentLocation: docks, npcs: [], itemsInScene: [] });
+    const tail = task(text);
+    assert.match(tail, /<taskLocation>[\s\S]*New Reach/);
+    assert.doesNotMatch(tail, /<currentLocation>/);
+});
+
+test('changed target scene remains authoritative even if its ID matches the shared origin', () => {
+    const docks = location('loc_docks', 'Docks');
+    const changed = { ...docks, description: 'Updated target details.' };
+    const harbor = region('Harbor');
+    const text = render({ sharedLocationScope: { regionContext: harbor, currentLocation: docks, npcs: [], itemsInScene: [] }, regionContext: harbor, currentRegion: harbor, currentLocation: changed, npcs: [], itemsInScene: [] });
+    assert.match(task(text), /<taskLocation>[\s\S]*Updated target details/);
+    assert.doesNotMatch(task(text), /<currentRegion>/);
 });

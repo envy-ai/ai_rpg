@@ -1,0 +1,40 @@
+<itemFamilyDefinitions>
+<attributes>{% for name, definition in attributeDefinitions %}<attribute><name>{{ name | xmlText }}</name><description>{{ definition.description | xmlText }}</description></attribute>{% endfor %}</attributes>
+<equipmentSlots>{% for slot in equipmentSlots %}<slot>{{ slot | xmlText }}</slot>{% endfor %}</equipmentSlots>
+<rarities>{% for rarity in rarityDefinitions %}<rarity><key>{{ rarity.key | xmlText }}</key><description>{{ rarity.description | xmlText }}</description></rarity>{% endfor %}</rarities>
+</itemFamilyDefinitions>
+{% include "_includes/item-family-context.njk" %}
+<requestedFamily>
+  <name>{{ itemFamilyRequest.name | xmlText }}</name>
+  {% if itemFamilyRequest.description %}<descriptionHint>{{ itemFamilyRequest.description | xmlText }}</descriptionHint>{% endif %}
+  {% if itemFamilyRequest.requestedRarity %}<requestedRarity>{{ itemFamilyRequest.requestedRarity | xmlText }}</requestedRarity>{% endif %}
+  {{ itemFamilySeedXml | safe }}
+</requestedFamily>
+{% if itemFamilyRequest.existingFamily %}
+<existingFamily>{{ itemFamilyExistingXml | safe }}</existingFamily>
+<missingRarities>{% for rarity in itemFamilyRequest.missingRarities %}<rarity>{{ rarity | xmlText }}</rarity>{% endfor %}</missingRarities>
+<task>Extend this existing canonical portable-item family. Keep every existing variant exactly as supplied. Author only one complete generic intrinsic design for each missing rarity, in the listed order. The server binds the existing family ID, exact name, requested rarity, count and absolute level; do not answer them again. Missing intermediate tiers are required. Effects may vary by rarity. Do not insert owner, source-monster or temporary story details into the shared description.</task>
+{% elif itemFamilyRequest.renamedDesign %}
+<task>Author a canonical portable-item family for this newly renamed permanent design at the single requested rarity. The server binds the exact name, rarity, count and absolute level; do not answer them again. Author only unknown intrinsic design fields. Effects may differ from the old family because this is a distinct permanent design. Use a generic durable description, not owner- or scene-specific prose.</task>
+{% else %}
+<task>Author a canonical portable-item family for the requested item, including named and one-off portable items. Choose a sensible configured minimum and maximum rarity containing the requested rarity and supply every tier in that inclusive range. This is not a standard/nonstandard/reusable classification. The server binds exact name, count and absolute level; do not answer them again. Author complete intrinsic mechanics for each tier, in rarity order. Effects may differ by rarity. Use generic durable descriptions without owner, source-monster or story-specific details.</task>
+{% endif %}
+
+Every returned variant must have a nonblank description and all mechanically applicable native item fields, including complete nested target/equipper effects, valid permanent intrinsic statuses and raw unscaled attribute bonuses. Do not include instance charge amount as the family default: charged designs declare explicit initialAmount, while the engine initializes the fresh copy. Omit current holder, temporary status, hidden discovery, contained items, installed module links, source IDs and image IDs. A container may describe its empty container structure; its actual contents remain per-instance. No model output may classify whether a family is reusable.
+{% include "_includes/generation-prompt-instructions.njk" %}
+Return exactly one XML root:
+<itemFamily>
+{% if not itemFamilyRequest.existingFamily and not itemFamilyRequest.renamedDesign %}  <minimumRarity><!-- configured key --></minimumRarity>
+  <maximumRarity><!-- configured key --></maximumRarity>
+{% endif %}  <variants>
+    <item>
+      <description><!-- durable generic description for one variant --></description>
+      <type><!-- item type --></type>
+      <slot><!-- native equipment slot when applicable --></slot>
+      <attributeBonuses><attributeBonus><attribute><!-- canonical attribute --></attribute><bonus><!-- raw finite number --></bonus></attributeBonus></attributeBonuses>
+      <!-- Include other applicable nested fields from the native item schema. Omit known name, count, rarity and level: the server assigns them by approved roster and variant order. -->
+    </item>
+    <!-- Repeat one item per required rarity, in configured order. -->
+  </variants>
+</itemFamily>
+Return XML only; use nested XML for objects/lists, no JSON, no Markdown fences, and no native tools.

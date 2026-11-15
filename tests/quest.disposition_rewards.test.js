@@ -8,6 +8,7 @@ const Events = require('../Events.js');
 const Globals = require('../Globals.js');
 const Player = require('../Player.js');
 const LLMClient = require('../LLMClient.js');
+const Faction = require('../Faction.js');
 
 const rootDir = path.join(__dirname, '..');
 
@@ -152,6 +153,8 @@ test('quest XML parser accepts surrounding commentary around one quest root', ()
 });
 
 test('received quest generation validates the XML response before offering one candidate', { concurrency: false }, async () => {
+    const originalConfig = Globals.config;
+    const originalFactionByName = Faction.getByName;
     const originalDeps = Events._deps;
     const originalHandlers = Events._handlers;
     const originalParsers = Events._parsers;
@@ -171,7 +174,7 @@ test('received quest generation validates the XML response before offering one c
   <name>Quiet Passage</name>
   <description>Find the hidden path.</description>
   <objectives><objective><description>Locate the path.</description></objective></objectives>
-  <rewards><xp>0</xp><item/><item><name>Moonlit Compass</name><description>A compass that points toward the old road.</description></item></rewards>
+  <rewards><xp>0</xp><item/><item><name>Moonlit Compass</name><description>A compass that points toward the old road.</description></item><factionReputation><faction><name>Guild</name><tier>medium</tier></faction></factionReputation></rewards>
 </quest>`;
     const malformedResponse = `<quest><relativeLevel>0</relativeLevel>
   <name>Quiet Passage</name>
@@ -179,6 +182,8 @@ test('received quest generation validates the XML response before offering one c
   <rewards><xp>0</xp><item><description>Missing name.</description></item></rewards>
 </quest>`;
 
+    Globals.config = { ...(originalConfig || {}), faction_quest_reputation_rewards: { trivial: 2, small: 4, medium: 8, large: 16, huge: 25 } };
+    Faction.getByName = name => name === 'Guild' ? { id: 'faction_test', name } : null;
     Events.initialize({
         promptEnv: {
             render: () => '<template><systemPrompt>quest system</systemPrompt><generationPrompt>quest task</generationPrompt></template>'
@@ -202,7 +207,9 @@ test('received quest generation validates the XML response before offering one c
         assert.equal(options.metadataLabel, 'quest_generate');
         assert.equal(options.expectedXmlRootTag, 'quest');
         await assert.rejects(async () => options.responseValidator(malformedResponse), /non-empty <name> and <description>/i);
+        await assert.rejects(async () => options.responseValidator(validResponse.replace('<tier>medium</tier>', '<points>8</points>')), /tier|points/i);
         assert.equal(offers.length, 0, 'rejected response must not create an offer');
+        Globals.config.faction_quest_reputation_rewards.medium = 99;
         location.baseLevel = 20; // Simulate movement or world change while the response is in flight.
         await options.responseValidator(validResponse);
         assert.equal(offers.length, 0, 'candidate is not offered inside the validator');
@@ -219,17 +226,60 @@ test('received quest generation validates the XML response before offering one c
         assert.equal(offers[0].quest.name, 'Quiet Passage');
         assert.equal(offers[0].quest.originLocationLevel, 7);
         assert.equal(offers[0].quest.level, 5);
+        assert.deepEqual(offers[0].quest.rewardFactionReputation, { faction_test: 8 });
+        const savedOffer = JSON.parse(JSON.stringify(offers[0].quest));
+        assert.deepEqual(savedOffer.rewardFactionReputation, { faction_test: 8 });
+        assert.equal(savedOffer.factionReputationTier, undefined);
         assert.deepEqual(offers[0].quest.rewardItems, [{
             name: 'Moonlit Compass',
             description: 'A compass that points toward the old road.'
         }]);
     } finally {
+        Globals.config = originalConfig;
+        Faction.getByName = originalFactionByName;
         LLMClient.chatCompletion = originalChatCompletion;
         Events._deps = originalDeps;
         Events._handlers = originalHandlers;
         Events._parsers = originalParsers;
         Events._aggregators = originalAggregators;
         Events._baseTimeout = originalBaseTimeout;
+    }
+});
+
+test('repeated generated quest events reuse one pending offer reference without changing the first reward', { concurrency: false }, async () => {
+    const Player = require('../Player.js');
+    const QuestConfirmationManager = require('../QuestConfirmationManager.js');
+    const original = { config: Globals.config, playerLookup: Player.getById, chat: LLMClient.chatCompletion,
+        deps: Events._deps, handlers: Events._handlers, parsers: Events._parsers, aggregators: Events._aggregators, timeout: Events._baseTimeout };
+    const player = { id: 'quest-dedup-player', currentLocation: 'loc-test', getQuestByName: () => null, addQuest() {} };
+    Player.getById = id => id === player.id ? player : null;
+    const manager = new QuestConfirmationManager();
+    let completions = 0;
+    try {
+        Globals.config = { faction_quest_reputation_rewards: { trivial: 2, small: 4, medium: 8, large: 16, huge: 25 } };
+        Events.initialize({ promptEnv: { render: () => 'fixture' }, parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'task' }),
+            prepareBasePromptContext: async () => ({}), confirmQuestWithPlayer: async details => manager.requestConfirmation(details),
+            Location: { getAll: () => [] }, fs: null, path: null, baseDir: null });
+        LLMClient.chatCompletion = async options => {
+            const second = ++completions > 1;
+            const xml = `<quest><relativeLevel>0</relativeLevel><name>${second ? '  QUIET   PASSAGE ' : 'Quiet Passage'}</name><description>${second ? 'Replacement' : 'Original'}</description><objectives><objective><description>${second ? 'Wrong objective' : 'Find the path'}</description></objective></objectives><rewards><xp>0</xp><currency>${second ? 99 : 7}</currency></rewards></quest>`;
+            await options.responseValidator(xml);
+            return xml;
+        };
+        const context = { player, location: { id: 'loc-test', baseLevel: 1 }, stream: { requestId: 'turn-1' } };
+        await Events._handlers.received_quest.call(Events, [{ summary: 'First event' }, { summary: 'Follow-up event' }], context);
+        assert.equal(completions, 2);
+        assert.equal(context.pendingQuestOffers.length, 1);
+        assert.equal(manager.getPendingConfirmations().length, 1);
+        const saved = manager.serializePending()[0];
+        assert.equal(saved.quest.name, 'Quiet Passage');
+        assert.equal(saved.quest.description, 'Original');
+        assert.equal(saved.quest.objectives[0].description, 'Find the path');
+        assert.equal(saved.quest.rewardCurrency, 7);
+    } finally {
+        Globals.config = original.config; Player.getById = original.playerLookup; LLMClient.chatCompletion = original.chat;
+        Events._deps = original.deps; Events._handlers = original.handlers; Events._parsers = original.parsers;
+        Events._aggregators = original.aggregators; Events._baseTimeout = original.timeout;
     }
 });
 

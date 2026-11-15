@@ -148,6 +148,7 @@ The Favorites tab fetches `GET /api/locations?scope=favorites`, renders favorite
 
 - `public/css/map.css` styles the map containers and map error state.
 - `public/css/main.scss` contains the tab-panel sizing, World Map reload button, Favorites tab, responsive route inspector, floating context menu, stub/location edit, and vehicle editor styles used by map workflows.
+- At widths up to 900px, the active Region Map or World Map restores a viewport-height flex chain from the body through the tab panel. Its graph canvas drops the generic 320px mobile minimum and fills the space below the header, tab bar, and any active phone dock. This sizing is scoped to active map tabs so the Adventure tab keeps its scrolling layout; dynamic viewport units follow mobile browser chrome and orientation changes.
 - Cytoscape node/edge styles live in `public/js/map.js` and `public/js/world-map.js`.
 
 ## Shared graph-host ownership

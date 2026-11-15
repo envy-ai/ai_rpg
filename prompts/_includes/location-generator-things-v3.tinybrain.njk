@@ -1,0 +1,17 @@
+{% set locationThingsPlanningOnly = true %}
+{% include "_includes/location-generator-things-v3.njk" %}
+
+{% llmparse('location_things_plan') as locationThingsPlan %}
+
+{% if locationThingsPlan is defined and locationThingsPlan.length == 0 %}
+{% llmresult('location_things_catalogue_result') %}
+{% else %}
+The roster is accepted and all portable families have been resolved. Author only unknown full scenery fields for these remaining rows in their listed order. The server binds each known name, kind, rarity, count and relative level; omit those fields from the answer. Do not regenerate portable items or add entries. Keep description hints consistent while supplying the complete native scenery description and applicable mechanics.
+<approvedThingsPlan>
+{% for entry in locationThingsPlan %}<item><name>{{ entry.name | xmlText }}</name><itemOrScenery>{{ entry.itemOrScenery | xmlText }}</itemOrScenery><rarity>{{ entry.rarity | xmlText }}</rarity><count>{{ entry.count }}</count><relativeLevel>{{ entry.relativeLevel }}</relativeLevel>{% if entry.description %}<descriptionHint>{{ entry.description | xmlText }}</descriptionHint>{% endif %}</item>
+{% endfor %}</approvedThingsPlan>
+
+{% set locationThingsPlanningOnly = false %}
+{% set locationThingsExpansion = true %}
+{% include "_includes/location-generator-things-v3.njk" %}
+{% endif %}

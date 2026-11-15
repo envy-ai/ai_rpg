@@ -42,7 +42,7 @@ for (const failure of [false, true]) test(`native standard location wrapper reta
         return { status: 200, data: { model: payload.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: stage } }] } };
     };
     const complete = stage => LLMClient.chatCompletion({ messages: [{ role: 'user', content: stage }], metadataLabel: 'location_things_generation', validateXML: false, throwOnError: true, retryAttempts: 0, output: 'silent' });
-    const wrapper = new Function('LLMClient', 'generateOwnedLocationThingsForLocation', `${extract('async function generateLocationThingsForLocation(', '\nasync function runLocationPopulationTasks(')}; return generateLocationThingsForLocation;`)(LLMClient, async () => {
+    const wrapper = new Function('LLMClient', 'runtimeGenerationId', 'generateOwnedLocationThingsForLocation', `${extract('async function generateLocationThingsForLocation(', '\nasync function runLocationPopulationTasks(')}; return generateLocationThingsForLocation;`)(LLMClient, 1, async () => {
         await complete('roster');
         await complete('roster-retry');
         await complete('family');

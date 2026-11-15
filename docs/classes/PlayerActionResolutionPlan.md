@@ -1,6 +1,6 @@
 # PlayerActionResolutionPlan
 
-The TinyBrain API hook declares authoritative completed-resolution notes through section-local keyed `retainedMessages` (`player-action-resolutions`). A partial-success retry error supplies the same key via `tinyBrainRetainedMessages`; the final complete ledger note replaces that partial note after acceptance. Successful execution ledgers remain authoritative while failed plans and correction text are removed from later section context. See [TinyBrainRetryContext](TinyBrainRetryContext.md).
+The TinyBrain API hook declares each authoritative completed-resolution receipt through action-scoped keyed `retainedMessages`. Accepted current-target damage-assessment questions and answers use separate stable keys for that action. A partial-success retry error supplies those same declarations through `tinyBrainRetainedMessages` with the actual extended transcript. Successful execution ledgers and accepted judgments remain authoritative while failed plans and correction text are removed from later section context. See [TinyBrainRetryContext](TinyBrainRetryContext.md).
 
 `PlayerActionResolutionPlan.js` parses and executes mechanical plans for regular
 TinyBrain `player_action` runs. The model proposes checks, attacks and techniques in one

@@ -1919,6 +1919,21 @@ class Location {
     this.#lastUpdated = new Date();
   }
 
+  captureThingIdOrderRollback() {
+    const ordered = [...this.#thingIds];
+    const Thing = require('./Thing.js');
+    const identities = new Map(ordered.map(id => [id, Thing.getById(id)]));
+    const lastUpdated = this.#lastUpdated;
+    return () => {
+      if (ordered.length !== this.#thingIds.length || new Set(ordered).size !== ordered.length
+          || ordered.some(id => !this.#thingIds.includes(id) || Thing.getById(id) !== identities.get(id))) {
+        throw new Error('Location Thing membership or object identity changed before rollback ordering.');
+      }
+      this.#thingIds = [...ordered];
+      this.#lastUpdated = lastUpdated;
+    };
+  }
+
   clearThingIds() {
     if (this.#thingIds.length > 0) {
       this.#thingIds = [];

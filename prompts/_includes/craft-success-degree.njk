@@ -1,4 +1,7 @@
 <task>You are an AI Game Master responding to a character's crafting action.</task>
+{% if canonicalItemFamiliesV3 and craftTargetType != 'scenery' %}
+Portable outputs remain compact rosters containing only name, rarity, count and relativeLevel. Change those outcome choices only when this degree requires it; do not author descriptions, bonuses, effects or other portable mechanics. The server resolves the chosen canonical family after the accepted outcome and before consuming inputs. Preserve the outer result/time/consumption contract below.
+{% endif %}
 
 mode: {{ mode }}
 
@@ -29,13 +32,28 @@ The following is an XML representation of the crafting action's outcome if it we
 
 {{ crafting_outcome_xml }}
 {% if selectedInputQuantities %}
+{% if mode == 'process' and (success_or_failure == 'barely_succeeded' or success_or_failure == 'success' or success_or_failure == 'major_success' or success_or_failure == 'critical_success') %}
+For successful processing, <itemsConsumed> must contain every selected source exactly once as <item><thingId>exact selected source ID</thingId><quantity>full selected quantity</quantity></item>. Process all selected units, without consuming unselected stock or combining same-name source IDs. Higher success gives more output instead of leaving selected inputs unprocessed; output quality may improve too.
+{% else %}
 For craft/process, <itemsConsumed> contains nested <item><thingId>exact selected source ID</thingId><quantity>positive whole number</quantity></item> records. Each source ID may appear once, and its consumed quantity must not exceed its selected quantity. Omit unused sources, leaving an explicit empty wrapper if none are consumed. Do not use itemName records, consume unselected stock, or combine same-name source IDs. All references to consuming all materials mean all selected units only.
+{% endif %}
+{% endif %}
+{% if mode == 'salvage' %}
+Salvage selects one target unit, even when its source is a larger stack. Consume that entire selected unit; unselected stack units remain. Higher success gives more recovered output instead of preserving any of the selected unit; output quality may improve too. Keep <itemsConsumed> as an <itemName> naming the exact selected target.
 {% endif %}
 
 {% if success_or_failure == 'critical_success' %}
+{% if mode == 'process' or mode == 'salvage' %}
+A critical success results in significantly more output than a standard success, and may also improve its rarity or quality or reveal bonus discoveries. Consume the full selected inputs; do not reward success by saving selected components. Preserve the player's intent, including the intended form and usability of the output. Add an &lt;other&gt; field inside &lt;result&gt; for additional effects beyond the output items.
+{% else %}
 A critical success results in an output with significantly higher rarity or quality than a standard success, additional items, some crafting components not being used, etc. Adjust the description and other fields to reflect this. Add an &lt;other&gt; field inside &lt;result&gt; if there are any additional effects beyond the outputted item(s). Be sure to consider the *intent* of the crafting attempt. A critical success should never thwart the player's intent (for instance, if making a pile of bricks, a critical success shouldn't result in a single giant brick, or bricks being fused together).
+{% endif %}
 {% elif success_or_failure == 'major_success' %}
+{% if mode == 'process' or mode == 'salvage' %}
+A major success results in more output than a standard success, and may also improve its rarity or quality or reveal bonus discoveries. Consume the full selected inputs; do not reward success by saving selected components. Preserve the player's intent, including the intended form and usability of the output.
+{% else %}
 A major success results in an output with higher rarity or quality than a standard success, additional items, some crafting components not being used, etc. Adjust the description and other fields to reflect this. Be sure to consider the *intent* of the crafting attempt. A major success should never thwart the player's intent (for instance, if making a pile of bricks, a critical success shouldn't result in a single giant brick, or bricks being fused together).
+{% endif %}
 {% elif success_or_failure == 'barely_succeeded' %}
 A barely succeeded results in an output with slightly lower rarity or quality than a standard success, possible minor defects, etc. Adjust the description and other fields to reflect this. Be sure to consider the *intent* of the crafting attempt. A barely succeeded result generally shouldn't thwart the player's intent, and the crafted item should still be mostly usable (if not great) for its intended purpose.
 {% elif success_or_failure == 'barely_failed' %}

@@ -204,3 +204,35 @@ test('failed service cleanup retains ownership and never replaces adapter until 
     assert.equal(count, 2);
     await runtime.stop();
 });
+
+test('owned header readiness verifies the real runtime without waiting for queued lifecycle work', async () => {
+    const h = harness(); await h.runtime.start();
+    let release; h.runtime.operation = new Promise(resolve => { release = resolve; });
+    const previous = h.calls.length;
+    try {
+        await h.runtime.inspectOwnedReadiness({});
+        const calls = h.calls.slice(previous).map(call => call.op);
+        assert.ok(calls.includes('status')); assert.ok(calls.includes('http'));
+        h.setStatus(ready({ owner_id: 'another-owner', instance_id: 'replacement' }));
+        await assert.rejects(h.runtime.inspectOwnedReadiness({}), /owner|identity|changed|mismatch/i);
+    } finally { release(); }
+});
+
+test('owned header readiness rejects a stopped or replaced runtime during an in-flight inspection', async () => {
+    const h = harness(); await h.runtime.start();
+    let release, reached; const gate = new Promise(resolve => { release = resolve; }); const started = new Promise(resolve => { reached = resolve; });
+    const oldGet = h.runtime.httpClient.get;
+    h.runtime.httpClient.get = async (...args) => { reached(); await gate; return oldGet(...args); };
+    const pending = h.runtime.inspectOwnedReadiness({}); await started;
+    h.runtime.ownership = null; release();
+    await assert.rejects(pending, /ownership|changed|stopped|replaced/i);
+});
+
+test('owned header readiness rejects actual model, service identity and readiness failures', async () => {
+    const http = { service: 'strata', model: 'model-1', loaded: true, started: 12345 };
+    const h = harness({ http }); await h.runtime.start();
+    http.model = 'wrong-model'; await assert.rejects(h.runtime.inspectOwnedReadiness({}), /model|mismatch/i);
+    http.model = 'model-1'; http.service = 'unrelated'; await assert.rejects(h.runtime.inspectOwnedReadiness({}), /service|identity/i);
+    http.service = 'strata'; http.loaded = false; await assert.rejects(h.runtime.inspectOwnedReadiness({}), /loaded|ready|standby/i);
+    http.loaded = true; h.setStatus({ state: 'stopped' }); await assert.rejects(h.runtime.inspectOwnedReadiness({}), /stopped|ready|ownership/i);
+});

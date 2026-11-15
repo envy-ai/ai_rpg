@@ -2,7 +2,7 @@
 
 {% if character.isNPC %}
 Generate three things for this NPC:
-1. Abilities: for each gained level, generate 2 to 4 abilities (total {{ (character.level - character.previousLevel) * 2 }} to {{ (character.level - character.previousLevel) * 4 }} abilities across this entire level-up). Abilities should be unique, level-appropriate, and tied to class/race/history/personality.
+1. Abilities: for each gained level, generate 2 to 4 NEW abilities at that gained level (total {{ (character.level - character.previousLevel) * 2 }} to {{ (character.level - character.previousLevel) * 4 }} across this entire level-up). Every ability must be new to this character; an already owned ability grants no new ability and must be replaced. Abilities should be unique, level-appropriate, and tied to class/race/history/personality.
 2. Skill point allocation: distribute exactly {{ npcLevelUpProgressionBudget.skillPoints if npcLevelUpProgressionBudget else 0 }} skill point{% if not npcLevelUpProgressionBudget or npcLevelUpProgressionBudget.skillPoints != 1 %}s{% endif %} among fitting skills. Base your decisions on the character's class and personality, and more importantly, what they've been doing in the story since their last level-up.
 3. Attribute point allocation: distribute exactly {{ npcLevelUpProgressionBudget.attributePoints if npcLevelUpProgressionBudget else 0 }} attribute point{% if not npcLevelUpProgressionBudget or npcLevelUpProgressionBudget.attributePoints != 1 %}s{% endif %} among fitting attributes. As above, base your decisions on the character's class and personality, and more importantly, what they've been doing in the story since their last level-up.
 
@@ -14,7 +14,7 @@ Do not generate abilities that duplicate any of these names (case-insensitive):
 <excludedAbilityNames>
 {% for abilityName in npcAbilityGeneration.excludedAbilityNames %}  <name>{{ abilityName }}</name>
 {% endfor %}</excludedAbilityNames>
-If a generated ability would duplicate one of these names, choose a different name.
+These are abilities the NPC ALREADY OWNS. None counts toward the 2–4 new abilities required for each gained level. If a proposed ability duplicates one of them, replace that row with a different new ability at the intended gained level.
 {% endif %}
 
 <availableSkills>

@@ -121,6 +121,22 @@ test('activation applies the effect, rival penalties and cooldown, and builds tu
     assert.equal(result.metadata.effectType, 'grant-currency');
 });
 
+test('beforeApply runs only after validation and preparation, before favor mutation', async () => {
+    const ctx = setup({ favorOverrides: { effect: { type: 'grant-currency', params: { amount: 50 } } } });
+    const calls = [];
+    const activate = request => FactionFavorService.activate({ request, player: ctx.player, location: ctx.location,
+        worldMinute: 500, config: {}, deps: ctx.deps,
+        beforeApply: () => { calls.push('seal'); assert.equal(ctx.player.currency, 0); assert.equal(ctx.player.getFavorUsage(ctx.favor.id), null); } });
+    await assert.rejects(activate({ favorId: 'missing' }), /does not exist/);
+    assert.deepEqual(calls, []);
+    await activate({ favorId: ctx.favor.id, target: '', fastTravelLocationId: null });
+    assert.deepEqual(calls, ['seal']);
+    assert.equal(ctx.player.currency, 50);
+    assert.equal(ctx.player.getFavorUsage(ctx.favor.id).lastUsedWorldMinute, 500);
+    await assert.rejects(activate({ favorId: ctx.favor.id, target: '', fastTravelLocationId: null }), error => error.code === 'FAVOR_UNAVAILABLE');
+    assert.deepEqual(calls, ['seal']);
+});
+
 test('no witnesses or zero penalty means no rival change', async () => {
     const ctx = setup({ standings: { faction_guild: 25, faction_rival: 10 } });
     const result = await FactionFavorService.activate({
@@ -176,12 +192,16 @@ test('fast-travel favors require a valid visited faction destination', async () 
     const ctx = setup({ favorOverrides: { effect: { type: 'fast-travel', params: {} } } });
     const destination = { id: 'loc_hall', name: 'Guild Hall', regionId: 'region_other', controllingFactionId: 'faction_guild', visited: true };
     ctx.deps.getAllLocations = () => [ctx.location, destination, { id: 'loc_unvisited', name: 'Vault', controllingFactionId: 'faction_guild', visited: false }];
+    let seals = 0;
     const run = fastTravelLocationId => FactionFavorService.activate({
         request: { favorId: ctx.favor.id, target: '', fastTravelLocationId },
-        player: ctx.player, location: ctx.location, worldMinute: 0, config: {}, deps: ctx.deps
+        player: ctx.player, location: ctx.location, worldMinute: 0, config: {}, deps: ctx.deps,
+        beforeApply: () => { seals += 1; }
     });
     await assert.rejects(run('loc_unvisited'), /Valid destinations: Guild Hall/);
+    assert.equal(seals, 0);
     const result = await run('loc_hall');
+    assert.equal(seals, 1);
     assert.deepEqual(result.fastTravel, { destinationLocationId: 'loc_hall', destinationName: 'Guild Hall' });
 });
 

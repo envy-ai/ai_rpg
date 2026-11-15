@@ -167,10 +167,12 @@ Request:
   - `modMismatchChoice: 'keep-current'` bypasses a detected mod-enable mismatch for this load.
 
 Response:
-- 200: `{ success: true, saveName, source, metadata, loadedData, runtimeCancellation, message }`
+- 200: `{ success: true, saveName, source, metadata, loadedData, runtimeCancellation, loadWarnings, loadWarningsId, message }`
   - `loadedData`: `{ currentPlayer, totalPlayers, totalThings, totalLocations, totalLocationExits, chatHistoryLength, totalGeneratedImages, currentSetting, worldTime }`
   - `currentPlayer` uses the serialized client NPC/player profile shape.
   - `runtimeCancellation` reports the runtime generation advance, repeated text-prompt cancellation/drain passes, cancelled player/quest waits, and queued/active image cancellation counts.
+  - `loadWarnings` is a structured warning list, also returned inside `loadedData` with `loadWarningsId`. Finite saved Health below zero or above its reference maximum warns while retaining the actor and projecting its saved percentage to the restored maximum without added clamping. Invalid nonfinite Health or an unusable maximum reference remains a load error.
+  - The existing pending-load check delivers successful-load warning receipts after page navigation or startup loading. The browser shows one grouped native warning dialog per receipt without preventing the loaded game from continuing.
 - 409: `{ success: false, code: 'MOD_ENABLEMENT_MISMATCH', error, modMismatch }`
   - `modMismatch`: `{ hasMismatch, activeEnabledMods, savedEnabledMods, missingFromActive, extraActive }`
 - 400/404/500 with `{ success: false, error }`
@@ -278,7 +280,8 @@ Behavior:
 Return the pending post-restart load intent, if one exists.
 
 Response:
-- 200: `{ success: true, pendingLoad: null|{ saveName, saveType, reason, createdAt } }`
+- 200: `{ success: true, pendingLoad: null|{ saveName, saveType, reason, createdAt }, loadWarningsId, loadWarnings }`
+  - The warning receipt belongs only to the latest successful load in the current runtime generation. A warning-free load clears the warning list; failed replacement or new-game generations do not replay warnings from the previous world.
 - 500 with `{ success: false, error }`
 
 ## DELETE /api/pending-load

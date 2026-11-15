@@ -806,3 +806,154 @@ test('display-only progress label preserves level-up routing, statistics and pro
         LLMClient.resetPromptOutputCharacterStatsForTests();
     }
 });
+
+test('streamed shared-prefix prime exposes context without consuming generated output or group progress', { concurrency: false, timeout: 10000 }, async () => {
+    const old = { post: axios.post, base: Globals.baseDir, config: Globals.config, hub: Globals.realtimeHub };
+    installPromptProgressConfig(makeTempBaseDir('prime-context-progress'));
+    Globals.config.ai.custom_args = { return_progress: true };
+    Globals.config.ai.shared_prefix_cache = { provider: 'strata', endpoint: Globals.config.ai.endpoint };
+    LLMClient.resetSharedPrefixPrimeStateForTests();
+    LLMClient.resetPromptOutputCharacterStatsForTests();
+    const entries = [], posts = [], callbacks = [];
+    const atMain = [];
+    Globals.realtimeHub = { emit(_room, type, payload) { if (type === 'prompt_progress') entries.push(...(payload.entries || [])); } };
+    const frame = object => `data: ${JSON.stringify(object)}\n\n`;
+    axios.post = async (_url, payload) => {
+        posts.push(payload);
+        const prime = payload.max_tokens === 1;
+        if (!prime) atMain.push(entries.at(-1));
+        const stream = new Readable({ read() {} });
+        const parts = prime ? [
+            { prompt_progress: { total: 1000, cache: 100, processed: 500 }, choices: [] },
+            { prompt_progress: { total: 1000, cache: 100, processed: 750 }, choices: [] },
+            { choices: [{ delta: { content: 'DUMMY' } }] },
+            { choices: [], usage: { prompt_tokens: 1000, completion_tokens: 1, total_tokens: 1001 } }
+        ] : [
+            { prompt_progress: { total: 1200, cache: 1000, processed: 1100 }, choices: [] },
+            { choices: [{ delta: { content: 'REAL' } }] },
+            { choices: [], usage: { prompt_tokens: 1200, completion_tokens: 1, total_tokens: 1201, prompt_tokens_details: { cached_tokens: 1000 } } }
+        ];
+        let index = 0;
+        const emit = () => { if (index < parts.length) { stream.push(frame(parts[index++])); setTimeout(emit, prime && index <= 2 ? 350 : (!prime && index === 1 ? 650 : 25)); } else { stream.push('data: [DONE]\n\n'); stream.push(null); } };
+        setImmediate(emit);
+        return { status: 200, data: stream };
+    };
+    try {
+        const messages = [{ role: 'system', content: 'system' }, { role: 'user', content: `stable${LLMClient.getStableContextMessageBoundaryMarker()}scene${LLMClient.getBaseContextEndMarker()}task` }];
+        const results = await LLMClient.withPromptProgressGroup({ progressGroupId: 'prime-progress-group', progressGroupTargetLabel: 'prime_group_fixture' }, async () => {
+            const send = currentMessages => LLMClient.chatCompletion({ messages: currentMessages, metadataLabel: 'prime_progress_fixture', validateXML: false, retryAttempts: 0, output: 'stdout', onStreamToken: state => callbacks.push(state) });
+            const first = await send(messages);
+            const second = await send([{ role: 'system', content: 'system' }, { role: 'user', content: `stable${LLMClient.getStableContextMessageBoundaryMarker()}scene${LLMClient.getBaseContextEndMarker()}another task` }]);
+            return [first, second];
+        });
+        assert.deepEqual(results, ['REAL', 'REAL']);
+        assert.equal(posts.length, 3, 'streamed prime usage verifies checkpoint for next sibling');
+        assert.equal(posts[0].stream, true);
+        assert.equal(posts[0].stream_options.include_usage, true);
+        const primeEntry = entries.find(entry => entry.contextProgress?.processed === 500);
+        assert.ok(primeEntry, 'prime prefill should be visible');
+        assert.equal(primeEntry.receivedCount, 0);
+        assert.equal(primeEntry.previewText || '', '');
+        assert.equal(primeEntry.progressGroupId, 'prime-progress-group');
+        assert.equal(atMain[0]?.receivedCount, 0);
+        assert.equal(atMain[1]?.receivedCount, 4, 'group retains prior generated output');
+        const mainEntry = entries.find(entry => entry.contextProgress?.processed === 1100);
+        assert.ok(mainEntry, 'main request starts a fresh context stage');
+        assert.equal(mainEntry.id, primeEntry.id);
+        const firstOutput = entries.find(entry => entry.progressPhase === 'response' && entry.previewText === 'REAL');
+        assert.ok(firstOutput?.latencyMs >= 1200, `displayed latency must include the prime and main prefill: ${firstOutput?.latencyMs}`);
+        assert.ok(entries.every(entry => !String(entry.previewText || '').includes('DUMMY')));
+        assert.ok(callbacks.every(state => !String(state.responseText || '').includes('DUMMY')));
+        const timingFile = fs.readdirSync(path.join(Globals.baseDir, 'logs')).find(name => name.startsWith('completion-timing-'));
+        const timing = fs.readFileSync(path.join(Globals.baseDir, 'logs', timingFile), 'utf8').trim().split('\n').map(line => JSON.parse(line)).find(row => row.metadataLabel === 'prime_progress_fixture');
+        assert.ok(timing.ttftMs >= 600, `TTFT must begin at main output, not the dummy prime token: ${timing.ttftMs}`);
+        LLMClient.clearPromptProgressGroup('prime-progress-group', { recordOutputCharacters: true });
+        assert.equal(LLMClient.getPromptOutputCharacterStats('prime_group_fixture').lastOutputCharacters, 8);
+    } finally {
+        LLMClient.clearPromptProgressGroup('prime-progress-group');
+        axios.post = old.post; Globals.baseDir = old.base; Globals.config = old.config; Globals.realtimeHub = old.hub;
+        LLMClient.resetSharedPrefixPrimeStateForTests(); LLMClient.resetPromptOutputCharacterStatsForTests();
+    }
+});
+
+test('streaming requests without progress telemetry prime with JSON and reuse verified checkpoint', { concurrency: false, timeout: 10000 }, async () => {
+    const old = { post: axios.post, base: Globals.baseDir, config: Globals.config, hub: Globals.realtimeHub };
+    installPromptProgressConfig(makeTempBaseDir('prime-nonstream-fallback'));
+    Globals.config.ai.custom_args = { return_progress: false };
+    Globals.config.ai.stream_start_timeout = 0.05;
+    Globals.config.ai.shared_prefix_cache = { provider: 'strata', endpoint: Globals.config.ai.endpoint };
+    LLMClient.resetSharedPrefixPrimeStateForTests();
+    const posts = [];
+    axios.post = async (_url, payload, options) => {
+        posts.push({ payload, options });
+        if (payload.max_tokens === 1) {
+            assert.equal(payload.stream, false);
+            assert.notEqual(options.responseType, 'stream');
+            await new Promise(resolve => setTimeout(resolve, 150));
+            assert.equal(options.signal.aborted, false, 'JSON prime must use its request timeout, not the main stream idle timeout');
+            return { status: 200, data: { choices: [{ message: { content: 'x' } }], usage: { prompt_tokens: 1000, completion_tokens: 1, total_tokens: 1001 } } };
+        }
+        const stream = Readable.from([`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' } }] })}\n\n`, `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 1200, completion_tokens: 1, total_tokens: 1201, prompt_tokens_details: { cached_tokens: 1000 } } })}\n\n`, 'data: [DONE]\n\n']);
+        return { status: 200, data: stream };
+    };
+    try {
+        const send = task => LLMClient.chatCompletion({ messages: [{ role: 'system', content: 'system' }, { role: 'user', content: `stable${LLMClient.getStableContextMessageBoundaryMarker()}scene${LLMClient.getBaseContextEndMarker()}${task}` }], metadataLabel: 'prime_json_fixture', validateXML: false, retryAttempts: 0, output: 'silent' });
+        assert.equal(await send('task A'), 'ok');
+        assert.equal(await send('task B'), 'ok');
+        assert.equal(posts.length, 3, 'verified checkpoint skips second prime');
+        assert.ok(LLMClient.getSharedPrefixPrimeStateForTests().tokens > 0);
+    } finally { axios.post = old.post; Globals.baseDir = old.base; Globals.config = old.config; Globals.realtimeHub = old.hub; LLMClient.resetSharedPrefixPrimeStateForTests(); }
+});
+
+for (const mode of ['invalid telemetry', 'provider error', 'cancelled']) test(`shared-prefix prime ${mode} prevents main dispatch`, { concurrency: false, timeout: 10000 }, async () => {
+    const old = { post: axios.post, base: Globals.baseDir, config: Globals.config, hub: Globals.realtimeHub };
+    installPromptProgressConfig(makeTempBaseDir('prime-abort'));
+    Globals.config.ai.custom_args = { return_progress: true };
+    Globals.config.ai.shared_prefix_cache = { provider: 'strata', endpoint: Globals.config.ai.endpoint };
+    LLMClient.resetSharedPrefixPrimeStateForTests();
+    const abort = new AbortController(), posts = [];
+    axios.post = async (_url, payload) => {
+        posts.push(payload);
+        const stream = new Readable({ read() {} });
+        setImmediate(() => {
+            if (mode === 'invalid telemetry') {
+                stream.push('data: {"prompt_progress":{"total":10,"processed":11},"choices":[]}\n\n'); stream.push(null);
+            } else if (mode === 'provider error') {
+                stream.push('data: {"error":{"message":"prime provider failure"}}\n\n'); stream.push(null);
+            } else {
+                abort.abort(new Error('cancel prime'));
+                stream.destroy(new Error('cancel prime'));
+            }
+        });
+        return { status: 200, data: stream };
+    };
+    try {
+        await assert.rejects(LLMClient.chatCompletion({ messages: [{ role: 'system', content: 'system' }, { role: 'user', content: `stable${LLMClient.getStableContextMessageBoundaryMarker()}scene${LLMClient.getBaseContextEndMarker()}task` }], metadataLabel: 'prime_failed_fixture', validateXML: false, retryAttempts: 0, output: 'silent', throwOnError: true, signal: abort.signal }), /prompt_progress|cancel prime|prime provider failure/i);
+        assert.equal(posts.length, 1);
+        assert.equal(posts[0].max_tokens, 1);
+    } finally { axios.post = old.post; Globals.baseDir = old.base; Globals.config = old.config; Globals.realtimeHub = old.hub; LLMClient.resetSharedPrefixPrimeStateForTests(); }
+});
+
+test('JSON prime leaves a fresh stream start timeout for the main request', { concurrency: false, timeout: 5000 }, async () => {
+    const old = { post: axios.post, base: Globals.baseDir, config: Globals.config, hub: Globals.realtimeHub };
+    installPromptProgressConfig(makeTempBaseDir('prime-main-timeout'));
+    Globals.config.ai.custom_args = { return_progress: false };
+    Globals.config.ai.stream_start_timeout = 0.05;
+    Globals.config.ai.shared_prefix_cache = { provider: 'strata', endpoint: Globals.config.ai.endpoint };
+    LLMClient.resetSharedPrefixPrimeStateForTests();
+    let posts = 0;
+    axios.post = async (_url, payload, options) => {
+        posts++;
+        if (payload.max_tokens === 1) {
+            await new Promise(resolve => setTimeout(resolve, 150));
+            return { status: 200, data: { usage: { prompt_tokens: 1000, completion_tokens: 1, total_tokens: 1001 }, choices: [{ message: { content: 'x' } }] } };
+        }
+        const stream = new Readable({ read() {} });
+        options.signal.addEventListener('abort', () => stream.destroy(options.signal.reason), { once: true });
+        return { status: 200, data: stream };
+    };
+    try {
+        await assert.rejects(LLMClient.chatCompletion({ messages: [{ role: 'system', content: 'system' }, { role: 'user', content: `stable${LLMClient.getStableContextMessageBoundaryMarker()}scene${LLMClient.getBaseContextEndMarker()}task` }], metadataLabel: 'prime_main_timeout', validateXML: false, retryAttempts: 0, output: 'silent', throwOnError: true }), /stream (?:start )?timeout/i);
+        assert.equal(posts, 2);
+    } finally { axios.post = old.post; Globals.baseDir = old.base; Globals.config = old.config; Globals.realtimeHub = old.hub; LLMClient.resetSharedPrefixPrimeStateForTests(); }
+});

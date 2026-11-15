@@ -124,6 +124,8 @@ test('/api/craft retries initial structured outcomes before resolving or mutatin
     assert.match(route, /const plausibilityAttempt = await runPromptWithParseRetries\(/);
     assert.match(route, /validateCraftingPlausibilityOutcome\(parsedPlausibility/);
     assert.match(route, /const parsedBaseSuccessResult = parsedCraftingResults\.get\('success'\)/);
+    assert.match(route, /resolveSelectedConsumption\(parsedBaseSuccessResult,\s*'success'\)/);
+    assert.match(route, /validateResults:\s*\(\{\s*selectedResult:\s*candidateResult\s*\}\)\s*=>\s*\{\s*resolveSelectedConsumption\(candidateResult,\s*mappedLevel\)/);
     assert.match(route, /resolveCraftConsumedThings\(\{[\s\S]*?inputThings: availableThings/);
     assert.ok(
         route.indexOf('const plausibilityAttempt = await runPromptWithParseRetries(')

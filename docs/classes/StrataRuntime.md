@@ -112,6 +112,13 @@ once before its short deadline aborts. This changes no `ensureReady` ownership
 checks or existing CLI/HTTP timeouts; genuine readiness failures still surface.
 See [ManagedLocalLlmController](ManagedLocalLlmController.md).
 
+`inspectOwnedReadiness({ signal, allowRamStandby })` is a read-only header path.
+It performs the same CLI owner/instance, contained-service, endpoint and HTTP
+model/start checks as prompt readiness without waiting behind `operation`.
+It captures the ownership object and service adapter before the first await,
+does not publish an API start identity, and rejects a stop or replacement before
+returning. `ensureReady` remains serialized for prompt and lifecycle work.
+
 `--no-llm-autostart` initializes the manager/readiness handlers but makes no runtime
 start/status/stop call at boot. The shared controller begins confirmed off; its
 header button can later start the ordinary contained, identity-verified runtime.

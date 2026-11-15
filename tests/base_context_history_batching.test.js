@@ -182,3 +182,21 @@ test('recent notices use nonblank summaries when content is missing or blank', (
     const lines = context.recentGameHistory.split('\n').filter(Boolean);
     assert.equal(lines.length, 3, 'blank notices must not produce speaker-only lines');
 });
+
+test('exact current user ID is excluded only from this projection and remains available to memory selection', () => {
+    const chatHistory = [
+        { id: 'earlier', role: 'user', content: 'Open the gate.' },
+        { id: 'story', role: 'assistant', type: 'player-action', content: 'The gate is closed.' },
+        { id: 'current', role: 'user', content: 'Open the gate.' }
+    ];
+    const config = { prompt_uses_caching: true, recent_history_turns: 2, recent_history_batch_interval: 1, summaries: { max_unsummarized_log_entries: 100, max_summarized_log_entries: 0 } };
+    const build = loadBuildBasePromptContext({ chatHistory, config });
+    const before = JSON.stringify(chatHistory);
+    const initial = build({ excludeHistoryEntryId: 'current' });
+    const downstream = build();
+    assert.equal((initial.fullGameHistory.match(/Open the gate\./g) || []).length, 1);
+    assert.equal((downstream.fullGameHistory.match(/Open the gate\./g) || []).length, 2);
+    assert.match(initial.memorySelectionCurrentInput, /Open the gate\./);
+    assert.equal(JSON.stringify(chatHistory), before);
+    assert.throws(() => build({ excludeHistoryEntryId: ' ' }), /excludeHistoryEntryId/);
+});

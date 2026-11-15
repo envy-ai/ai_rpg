@@ -15,6 +15,9 @@ const MysteryBox = require('../MysteryBox.js');
 const MysteryThread = require('../MysteryThread.js');
 
 test('XML event parser aggregates repeated tags through legacy parser shapes', () => {
+    const old = Events._deps;
+    Events._deps = { ...old, getSlopWordList: () => ['iridescent'], getSlopWordsFromName: (name, words) => name.toLowerCase().split(/[^a-z0-9']+/).filter(word => words.has(word)) };
+    try {
     const parsed = Events._parseXmlEventCheckResponse(`
 \`\`\`xml
 <events>
@@ -56,6 +59,7 @@ test('XML event parser aggregates repeated tags through legacy parser shapes', (
         }
     ]);
     assert.equal(parsed.structured.rawEntries.currency, '5 | -2');
+    } finally { Events._deps = old; }
 });
 
 test('TinyBrain event XML stages accept commentary and fences but keep the selected XML strict', () => {
@@ -2574,4 +2578,34 @@ test('XML runEventChecks suppressTimeAdvance suppresses movement and timePassed 
         Globals.currentPlayer = previousCurrentPlayer;
         Globals.processedMove = previousProcessedMove;
     }
+});
+
+test('new banned item appearance is rejected for correction while exact saved names and ignored events remain usable', () => {
+    const old = Events._deps;
+    Events._deps = { ...old, getSlopWordList: () => ['iridescent'],
+        getSlopWordsFromName: (name, words) => name.toLowerCase().split(/[^a-z0-9']+/).filter(word => words.has(word)),
+        findThingByName: () => null };
+    const bad = '<events><itemAppear><fullItemName>Iridescent Violet Gel-like Residue</fullItemName><quantity>1</quantity><description>A violet film.</description></itemAppear></events>';
+    const good = bad.replace('Iridescent Violet Gel-like Residue', 'Violet Gel-like Residue');
+    try {
+        assert.throws(() => Events._parseXmlEventCheckResponse(bad), error => /itemAppear\/fullItemName/.test(error.message)
+            && /Iridescent Violet Gel-like Residue/.test(error.message) && /iridescent/i.test(error.message) && /linked.*reference/i.test(error.message));
+        assert.equal(Events._parseXmlEventCheckResponse(good).structured.parsed.item_appear[0].name, 'Violet Gel-like Residue');
+        const location = { id: 'fixture-location', things: [{ id:'saved_item', name:'Iridescent Violet Gel-like Residue' }] };
+        assert.equal(Events._parseXmlEventCheckResponse(bad, {location}).structured.parsed.item_appear[0].name, 'Iridescent Violet Gel-like Residue');
+        Events._deps.isExistingCanonicalItemName = name => name === 'Iridescent Violet Gel-like Residue';
+        assert.equal(Events._parseXmlEventCheckResponse(bad).structured.parsed.item_appear[0].name, 'Iridescent Violet Gel-like Residue');
+        Events._deps.isExistingCanonicalItemName = () => false;
+        assert.equal(Events._parseXmlEventCheckResponse(bad, {ignoredEventKeys:['item_appear']}).structured.parsed.item_appear, undefined);
+    } finally { Events._deps = old; }
+});
+
+test('name-validator configuration failure stays fatal and retains its cause', () => {
+    const prior = Events._deps, cause = new Error('slop list unavailable');
+    Events._deps = { ...prior, findThingByName: () => null, isExistingCanonicalItemName: () => false,
+        getSlopWordList: () => { throw cause; }, getSlopWordsFromName: () => [] };
+    try {
+        assert.throws(() => Events._parseXmlEventCheckResponse('<events><itemAppear><fullItemName>New Device</fullItemName></itemAppear></events>'),
+            error => error.fatalTinyBrainExecution === true && error.cause === cause);
+    } finally { Events._deps = prior; }
 });

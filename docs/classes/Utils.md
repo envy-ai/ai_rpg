@@ -16,7 +16,7 @@ Static utility helpers used across the server for set math, title casing, durati
 - `formatMinutesAsNaturalDuration(value, { includeAgo })`: formats integer minutes for prose/notification text using natural joins: `A`, `A and B`, or `A, B, and C`. Returns `null` for non-finite or non-integer inputs.
 - `formatAbsoluteWorldMinutesAgo(value, { currentTotalMinutes })`: converts an absolute “minutes since game start” timestamp into natural `ago` text. Nullish timestamps return `null`; finite non-negative timestamps are required, and `currentTotalMinutes` cannot be earlier than the timestamp.
 - K-gram utilities:
-  - `normalizeKgramTokens(text, { excludeNpcNames = true })`: lowercases and tokenizes text, removes common words, and by default removes tokenized NPC names and aliases from the current `Player` registry.
+  - `normalizeKgramTokens(text, { excludeNpcNames = true, npcNameStopwords? })`: lowercases and tokenizes text, removes common words, and by default removes tokenized NPC names and aliases from the current `Player` registry. A supplied `Set` fixes that exclusion for one live prompt and is also accepted by `normalizeKgramTokenSpans(...)`; `getNpcNameStopwords()` captures the current registry's name tokens once for that purpose.
   - `normalizeKgramTokenSpans(text, { excludeNpcNames = true })`: applies the same normalization while returning `{ token, start, end }` source spans. Live deslop uses these spans to rewind to the raw model token that began a normalized n-gram.
   - `pruneContainedKgrams(ngrams)`.
   - `hasKgramOverlap(a, b, { k, minMatches })`.
@@ -43,6 +43,13 @@ Static utility helpers used across the server for set math, title casing, durati
   - Serializes locations, location exits, regions, things, players, factions, skills, chat history, generated images, pending region stubs, setting data, world time, calendar definition, per-game config override YAML, chat summaries, scene summaries, mystery boxes, mystery threads, and scheduled events.
   - Writes metadata counts, current player identity, `IdGenerator` counters, active plot analysis from `Globals.getPlotAnalysis()`, and `enabledMods` normalized as a sorted unique array for load-time mod manifest comparison.
   - Requires the mystery box/thread, scheduled event, and scene summary serializers to be available; missing serializers throw explicit errors.
+
+The serializer normally captures current Thing blueprints into `ItemCatalogue`
+before returning a save snapshot. A read-only migration reference preflight
+passes `captureItemCatalogue:false` to avoid creating definitions or consuming
+definition IDs while inspecting the complete current world. This boolean is
+validated; ordinary save calls retain the capture behavior by default.
+
 - `writeFileAtomic(filePath, contents)` (async).
   - Writes `contents` to a temporary file in the target directory and renames it over `filePath`, so readers never observe a partially written file. Used by the runtime save-metadata, scene-summary, and mystery box/thread persistence paths in `api.js` that overwrite files inside an existing save directory.
   - Removes the temporary file and rethrows on failure.
@@ -61,6 +68,11 @@ Static utility helpers used across the server for set math, title casing, durati
     state propagates instead of skipping its actor. The native load operation
     captures a runtime replacement snapshot and restores the previous world and
     config if hydration/finalization fails; rollback failures retain both errors.
+    The returned per-call `loadWarnings` collector starts empty and receives
+    structured finite out-of-reference Health warnings only after all actor
+    finalization succeeds. It is returned in load responses, not saved on the
+    player or kept in a global queue. Nonfinite Health and unusable maximum
+    references still fail the load.
   - Reserves supplied ability, ability-status, and pending attachment draft IDs across all serialized actors through `Player.registerAbilityIdentities(...)` before hydrating any players. Missing legacy ability IDs use the shared name-derived allocator without colliding with explicit IDs belonging to later actors; saved IDs and references remain unchanged.
   - Calls `Player.clearRuntimeRegistries()` and clears static indexes for `Quest`, `Thing`, `Location`, `Region`, `Faction`, `MysteryBox`, `MysteryThread`, `ScheduledEvent`, and `Tracker` before rebuilding records so stale in-memory instances do not survive a load.
   - Normalizes non-string saved location descriptions to an empty string, restores saved `visited` and `favorite` flags, defaults missing `favorite` to false, and infers `visited` as true for non-stub legacy locations and false for stub legacy locations.

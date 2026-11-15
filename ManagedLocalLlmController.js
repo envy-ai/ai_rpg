@@ -15,7 +15,9 @@ async function inspectWithPromptAwareDeadline(inspect, { hasActivePrompts, timeo
         controller.abort(new Error(`Managed local LLM status inspection timed out after ${timeoutMs}ms while no prompt was processing.`));
     }, timeoutMs);
     try {
-        return await inspect(controller.signal);
+        const result = await inspect(controller.signal);
+        if (controller.signal.aborted) throw controller.signal.reason;
+        return result;
     } catch (cause) {
         if (!controller.signal.aborted) throw cause;
         const error = new Error(controller.signal.reason.message, { cause });
@@ -93,6 +95,11 @@ class ManagedLocalLlmController {
         } catch (error) {
             if (observedRevision !== this.revision) return this.getStatus();
             if (this.phase || this.activityActive) return this.snapshot(this.phase || 'waiting');
+            if (error?.code === 'LOCAL_LLM_STATUS_TIMEOUT') {
+                return this.inspectionError
+                    ? this.snapshot('error')
+                    : this.snapshot('waiting');
+            }
             this.inspectionError = error;
             return this.snapshot('error');
         }

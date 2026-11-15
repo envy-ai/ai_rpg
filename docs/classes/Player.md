@@ -132,6 +132,12 @@ Represents a player or NPC with attributes, skills, inventory, gear, status effe
   - Inventory: `addInventoryItem(...)`, `removeInventoryItem(...)`, `hasInventoryItem(...)`, `getInventoryItems()`, `clearInventory()`, `setInventory(items)`.
   - `addInventoryItem(...)` automatically merges incoming non-container, unequipped item stacks into existing same-name/same-checksum stacks in the actor inventory unless called with `mergeStacks: false`.
   - Barter inventory: `addBarterInventoryItem(...)`, `removeBarterInventoryItem(...)`, `hasBarterInventoryItem(...)`, `getBarterInventoryItems()`, `clearBarterInventory()`, `setBarterInventory(items)`, `barterInventorySize`.
+
+`captureInventoryOrderRollback()` and `captureBarterInventoryOrderRollback()`
+return closures for a failed reviewed item-family migration after retired
+Things have been revived. Each closure requires the original live object
+membership, then restores only native Set order and its raw prior timestamp.
+It does not run equip, mod, transfer or stack-merge hooks.
   - Gear: `getGear()`, `getGearSlotsByType()`, `getEquippedSlotForThing(...)`, `hasEquippedThing(...)`, `getEquippedItemIdForType(slotType)`.
   - Equip flows: `equipItem(...)`, `equipItemInSlot(...)`, `unequipItemId(...)`, `unequipSlot(...)`.
   - `dropAllInventoryItems()`.
@@ -194,7 +200,8 @@ The include iterates configured attributes and need bars and emits mod fields an
 - The class supports NPCs and players; many behaviors are shared with `isNPC` gating certain flows.
 - Player ability drafts persist thumbs-downed options as `declinedAbilities` records on the player. Future player ability-option prompts receive those names through the existing declined-abilities prompt context so the same options are not offered repeatedly.
 - Player ability submission is atomic across automatic generation of the next missing level: current abilities, health, declined cards, pending options, and detached attachment drafts are snapshotted before mutation and restored if next-level generation fails. The selected option's saved draft is applied without reauthoring. Card-shortage regeneration uses the shared configured prompt-attempt budget rather than a separate hard-coded three-attempt limit.
-- Player ability-option retries keep valid partial cards locally, check response XML, the exact case-insensitive player name, target levels and uniqueness before adding more, and send the exact failure with the next remaining-card request. Exhaustion reports the last validation error and retains it as the cause. The player-option prompt returns XML only, with one character and the requested number of options; comparison guidance stays internal. Its dedicated `player-ability-options.schema.xml` requires that single-character structure and each ability field, avoiding prose brainstorming containing XML examples that the live guard could mistake for the response document. The validator enforces actor identity, exclusions and level, collecting valid cards up to the remaining requested count; surplus cards retain their existing ignored behavior. NPC level-up retries similarly validate new abilities and progression target names before accepting a response. A genuinely unclosed `<npcs>` response also asks for closed XML followed by `DONE` through the shared retry helper; semantic failures do not. Their existing required/optional attempt limits remain unchanged; valid optional empty results remain accepted. Actual randomized progression and ability mutation occur once after acceptance, never while a rejected response is being corrected.
+- Player ability-option retries keep valid partial cards locally, check response XML, the exact case-insensitive player name, target levels and uniqueness before adding more, and send the exact failure with the next remaining-card request. Exhaustion reports the last validation error and retains it as the cause. The player-option prompt returns XML only, with one character and the requested number of options; comparison guidance stays internal. Its dedicated `player-ability-options.schema.xml` requires that single-character structure and each ability field, avoiding prose brainstorming containing XML examples that the live guard could mistake for the response document. The validator enforces actor identity, exclusions and level, collecting valid cards up to the remaining requested count; surplus cards retain their existing ignored behavior. A positive NPC level gain requires 2–4 genuinely new abilities at each gained level, as the NPC prompt states. Its parser checks the exact actor and each row's shape and level before staging valid new cards locally. Already owned names require replacements; echoed accepted names are ignored without revalidating mutable echoed fields. The correction names owned abilities, accepted local cards and the remaining count per level. Valid skill/attribute plans are also retained when only ability rows need correction. The NPC prompt's base context is rendered once for all configured correction attempts. An unclosed `<npcs>` response still asks for closed XML followed by `DONE`; semantic failures do not. Non-level optional calls retain their single attempt and valid empty result. Actual randomized progression and ability mutation occur once after acceptance, never while a rejected response is being corrected.
+- Positive NPC level-up requests use `npc-levelup-abilities.schema.xml`, which permits the prompted `<skills>`, `<attributes>`, and `<abilities>` sections together. The semantic parser requires exact nonnegative safe integer point fields and known progression targets before mutation. The generic NPC ability schema remains for initial generation and non-level optional calls.
 - Level-up ability generation displays the full target name in progress, for example `levelup_abilities_Fizz[counter]`, via the `LLMClient.chatCompletion` option `progressDisplayLabel`. The shared request helper adds this suffix only for `levelup_abilities`; player ability-option calls keep their existing display. Model overrides, logs, retry ownership and output statistics still use the original family metadata label.
 - Generated NPC batches preflight every draft's faction, registered Player fields and supplied starting needs before returning from the generation correction loop. Single-NPC seed defaults remain available during this check. Missing/null/empty needs retain normal defaults; explicitly malformed entries, unknown bar IDs, nonfinite percentages and nonfinite converted values receive actor-specific correction errors. No draft in a rejected batch constructs or registers a Player.
 - Gear and inventory are tightly coupled; equip/unequip flows update health and modifiers.
@@ -324,6 +331,14 @@ before rescaling, including values above the authored base maximum. Setters on
 pending actors do not settle or reconcile incomplete-world state.
 `Player.finalizeNeedBarStateAfterWorldRestore()` finalizes all pending actors
 atomically after locations, status sources and party membership are restored.
+Finite saved Health outside `0..maxHealth` is loaded with its original
+saved-reference percentage projected to the current effective maximum, without
+clamping. Finalization returns a structured `HEALTH_OUTSIDE_SAVED_REFERENCE`
+warning containing the actor, saved/reference/effective maximums and loaded
+Health. It publishes warnings only after every pending actor finalizes; a later
+actor failure restores all actors and publishes none. Direct `Player.fromJSON`
+can receive a `loadWarnings` array, or logs the warning when no collector is
+provided. This load-only allowance does not relax ordinary Health setters.
 Identifiable pre-feature saves without a Health reference reconstruct their old
 maximum through the native formula with new need-derived contributions excluded.
 New-format need entries require their saved effective min/max; an absent or invalid
@@ -331,3 +346,10 @@ new-format Health reference is rejected. Unusable saved bounds/references fail
 with `NEED_BAR_STATE_INVALID` rather than inventing a prior percentage or silently
 losing an actor. Failed direct hydration unregisters its rejected actor. Direct `fromJSON`
 without the defer option finalizes after its own hydration.
+
+Level-up ability requests preserve the canonical base-context history split and
+complete current-player projection. They no longer copy all history into the
+older-history block or replace player mechanics with a small identity stub.
+The target character, previous/new levels, progression budgets, available
+mechanics and existing actor summaries remain in the existing level-up task.
+No reference material is added to ordinary base prompts.

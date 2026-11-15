@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test');
 
 test('hidden things and exits eye toggles reveal disabled 90 percent preview rows', async ({ page }) => {
     await page.goto('/');
+    await page.waitForFunction(() => typeof window.updateLocationDisplay === 'function');
     await page.evaluate(async () => {
         if (typeof window.updateLocationDisplay !== 'function') {
             throw new Error('updateLocationDisplay is unavailable.');

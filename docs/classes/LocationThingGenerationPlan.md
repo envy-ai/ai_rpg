@@ -8,10 +8,20 @@ Location creation starts its Things and NPC work through lazy `runLocationPopula
 
 `LocationThingGenerationPlan.js` validates location item/scenery planning and final expansion without registering Things or changing world state.
 
-- `parseLocationThingsPlan(response, requirements)` requires one strict `<thingsPlan>` root with direct `<item>` entries. Each entry has exactly one plain-text `<name>`, `<itemOrScenery>`, `<rarity>`, and `<description>` child; attributes, nested fields, unknown/duplicate/missing fields, blank text and case-insensitive duplicate names across kinds are rejected. Descriptions are prompted as one sentence; validation requires nonblank plain text without a sentence-count heuristic. Configured rarity labels and keys normalize to their canonical key. The existing `validateGeneratedLocationThingBatch` enforces minimum item/scenery counts and per-kind rarity counts; extra entries remain allowed at this compact planning stage.
+- `parseLocationThingsPlan(response, requirements)` requires one strict `<thingsPlan>` root with direct `<item>` entries. Required plain-text fields are name, item/scenery kind and configured rarity. Optional count defaults to one and requires a positive safe integer; relativeLevel defaults to zero and must be an integer from -10 through 10. An optional description hint can guide scenery. Portable descriptions/mechanics are authored through their families. Attributes, nested scalar fields, unknown/duplicate fields and missing required values fail. Repeated portable family names are allowed across variants; scenery names cannot collide with other planned scenery or portable entries. Configured rarity labels and keys normalize to their canonical key. Minimum item/scenery top-level counts and per-kind rarity counts still apply; extra distinct necessary entries remain allowed in the roster.
 - `parseLocationThingsDocument(response)` selects and strictly parses a complete `<things>` envelope, requiring direct `<item>` children. Missing closing roots, wrong roots and malformed XML fail before item parsing.
 - `normalizeLocationThingRarities(entries, rarityDefinitions)` returns detached entries with canonical rarity keys, including when a configured label differs from its key.
-- `validateLocationThingsAgainstPlan(parsedItems, plan)` requires every approved exact name once, with its approved kind and canonical rarity. Missing, extra, duplicated or changed entries fail; descriptions and other Thing details may expand.
+- `validateLocationThingsAgainstPlan(parsedItems, plan)` matches the full approved multiset of name, kind, rarity, count and relative level. This preserves multiple variants of the same portable family. Missing, extra and changed rows fail.
+- `bindLocationThingsToPlan(response, plan, {rarityDefinitions,schema})` binds known scenery fields by approved row order before the native full parser. The model omits known name/kind/rarity/count/relativeLevel; blank known scalars are treated consistently as omission, and conflicting populated echoes reject with corrective field guidance. The named nested schema catches unknown/duplicate fields after binding.
+- `formatLocationThingsPlanXml` emits XML-safe complete roster context, including kind, count, level offset and any scenery description hint.
+
+The native location base-level calculation is captured for the accepted roster;
+absolute levels are frozen before any awaited family authoring. Later candidate
+preparation uses those exact levels, retaining native scaling once. The new server
+selects versioned standard/TinyBrain includes and `things-plan-v3.schema.xml` /
+`location-things-v3.schema.xml`; older live processes continue reading their old
+include/schema paths. The shared item specimen has a narrow
+`omitRosterOwnedItemFields` option used only for the unresolved scenery stage.
 
 The `location_things_generation` TinyBrain family renders through the existing base-context wrapper. One roster checkpoint is followed by final full `<things>` generation using the ordinary item/mod/hidden-discovery schema. Roster errors retry that checkpoint; final XML, count, roster-match, and whole-Thing validation errors retry only the final stage with the exact error. Each stage has `ai.retryAttempts + 1` domain attempts under the shared runner's log, progress group and queue reservation. No native tools are exposed. Compact planning guidance aims for requested counts and permits only distinct necessary extras; final expansion cannot add entries.
 
@@ -27,8 +37,8 @@ Only a fully validated batch reaches the existing Thing preparation and atomic b
 
 The reuse session rejects a changed game immediately before committing live Things. Newly authored families are persisted only after native placement and canonicalization succeed. Standard copies receive verified catalogue provenance before duplicate-name handling so ordinary copies retain their reusable family name.
 
-The file-schema pilot explicitly selects things-plan.schema.xml for the TinyBrain
-roster and things.schema.xml for final standard/TinyBrain expansion. Shared item
+The versioned flow selects things-plan-v3.schema.xml for the TinyBrain
+roster and location-things-v3.schema.xml for final standard/TinyBrain expansion. Shared item
 fields/mod fragments and empty-batch/cardinality rules are documented in
 [ThingGenerationSchema](ThingGenerationSchema.md). Final business validation is
 unchanged.

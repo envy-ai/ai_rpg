@@ -202,7 +202,8 @@ function createTinyBrainContinuationState() {
     return {
         conversationMessages: [],
         toolInvocations: [],
-        logFilePath: null
+        logFilePath: null,
+        fixedTaskPrelude: null
     };
 }
 
@@ -215,6 +216,9 @@ function validateTinyBrainContinuationState(continuationState) {
     }
     if (!Array.isArray(continuationState.toolInvocations)) {
         throw new Error('Tiny-brain continuation state toolInvocations must be an array.');
+    }
+    if (continuationState.fixedTaskPrelude !== null && typeof continuationState.fixedTaskPrelude !== 'string') {
+        throw new Error('Tiny-brain continuation state fixedTaskPrelude must be null or the exact rendered task-prefix string from a completed run.');
     }
     if (
         continuationState.logFilePath !== null
@@ -561,6 +565,7 @@ class TinyBrainPromptRunner {
                         continuationState.conversationMessages = result.conversationMessages.map(cloneMessage);
                         continuationState.toolInvocations = result.toolInvocations.map(cloneToolInvocation);
                         continuationState.logFilePath = result.logFilePath;
+                        continuationState.fixedTaskPrelude = result.fixedTaskPrelude;
                     }
                     recordOutputCharacters = result.recordProgressOutput !== false;
                     return result;
@@ -618,6 +623,8 @@ class TinyBrainPromptRunner {
         }
 
         let fixedGenerationPrefix = initialGenerationPrompt.slice(0, programStartIndex);
+        const fixedPrefixParts = fixedGenerationPrefix.split(LLMClient.getBaseContextEndMarker());
+        const fixedTaskPrelude = fixedPrefixParts.length === 2 ? fixedPrefixParts[1] : null;
         let renderedProgram = initialGenerationPrompt.slice(
             programStartIndex + renderState.programStartMarker.length
         );
@@ -643,7 +650,8 @@ class TinyBrainPromptRunner {
         if (refreshContinuationBaseContext && continuationState?.conversationMessages?.length) {
             const refreshed = this.#refreshContinuationBaseContext({
                 messages,
-                fixedGenerationPrefix
+                fixedGenerationPrefix,
+                priorFixedTaskPrelude: continuationState.fixedTaskPrelude
             });
             messages = refreshed.messages;
             fixedGenerationPrefix = refreshed.fixedGenerationPrefix;
@@ -684,6 +692,7 @@ class TinyBrainPromptRunner {
                         conversationMessages: messages,
                         toolInvocations: allToolInvocations,
                         logFilePath,
+                        fixedTaskPrelude,
                         terminatedAtCheckpoint: completedCount,
                         recordProgressOutput: stepResult.parsed.recordProgressOutput !== false
                     };
@@ -708,7 +717,7 @@ class TinyBrainPromptRunner {
 
             const finalPromptSegment = split.segments[split.segments.length - 1];
             if (resultMarkers.length) {
-                return await this.#buildTerminalResult({
+                return { ...await this.#buildTerminalResult({
                     finalPromptSegment,
                     resultMarkers,
                     checkpoints,
@@ -718,7 +727,7 @@ class TinyBrainPromptRunner {
                     allToolInvocations,
                     logFilePath,
                     systemPrompt
-                });
+                }), fixedTaskPrelude };
             }
             const finalResult = await this.#runCompletionStep({
                 messages,
@@ -746,13 +755,14 @@ class TinyBrainPromptRunner {
                 conversationMessages: finalResult.messages,
                 toolInvocations: allToolInvocations,
                 logFilePath: finalResult.logFilePath,
+                fixedTaskPrelude,
                 terminatedAtCheckpoint: null,
                 recordProgressOutput: true
             };
         }
     }
 
-    #refreshContinuationBaseContext({ messages, fixedGenerationPrefix }) {
+    #refreshContinuationBaseContext({ messages, fixedGenerationPrefix, priorFixedTaskPrelude }) {
         const marker = LLMClient.getBaseContextEndMarker();
         const freshParts = fixedGenerationPrefix.split(marker);
         if (freshParts.length !== 2 || !freshParts[0].trim()) {
@@ -787,15 +797,24 @@ class TinyBrainPromptRunner {
                 'A refreshed tiny-brain continuation marker requires non-empty base context and prompt content.'
             );
         }
+        if (typeof priorFixedTaskPrelude !== 'string' || !priorParts[1].startsWith(priorFixedTaskPrelude)) {
+            throw new Error(
+                'A refreshed tiny-brain continuation must retain its exact completed fixedTaskPrelude at the start of the task message; continue the native completed-run state rather than reconstructing its prefix.'
+            );
+        }
+        const priorProgramPrompt = priorParts[1].slice(priorFixedTaskPrelude.length);
+        if (!priorProgramPrompt.trim()) {
+            throw new Error('A refreshed tiny-brain continuation must preserve its original non-empty program question after fixedTaskPrelude.');
+        }
 
         const refreshedMessages = messages.map(cloneMessage);
         refreshedMessages[markerMessageIndex] = {
             ...refreshedMessages[markerMessageIndex],
-            content: `${freshParts[0]}${marker}${priorParts[1]}`
+            content: `${freshParts[0]}${marker}${freshParts[1]}${priorProgramPrompt}`
         };
         return {
             messages: refreshedMessages,
-            fixedGenerationPrefix: freshParts[1]
+            fixedGenerationPrefix: ''
         };
     }
 

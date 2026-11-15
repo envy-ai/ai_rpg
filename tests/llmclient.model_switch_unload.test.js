@@ -96,12 +96,22 @@ async function runPrompt(metadataLabel, text = metadataLabel) {
 }
 
 async function runVisiblePrompt(metadataLabel, text = metadataLabel) {
-    return LLMClient.chatCompletion({
-        messages: [{ role: 'user', content: text }],
-        metadataLabel,
-        validateXML: false,
-        output: 'stdout'
-    });
+    // Keep the visible streaming path, but do not mix terminal control bytes
+    // with the Node test runner's own structured stdout transport.
+    const originalWrite = process.stdout.write;
+    process.stdout.write = (_chunk, encoding, callback) => {
+        const done = typeof encoding === 'function' ? encoding : callback;
+        if (done) done();
+        return true;
+    };
+    try {
+        return await LLMClient.chatCompletion({
+            messages: [{ role: 'user', content: text }],
+            metadataLabel,
+            validateXML: false,
+            output: 'stdout'
+        });
+    } finally { process.stdout.write = originalWrite; }
 }
 
 function streamResponseFor(payload, content = 'ok') {

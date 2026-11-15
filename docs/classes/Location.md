@@ -77,7 +77,12 @@ new Location or partially promote the existing stub before correction.
 - Random events: `addRandomEvent(event)`, `removeRandomEvent(event)`.
 - NPC helpers: `getNPCIds()`, `getNPCs()`, `getNPCNames()`, `addNpcId(id)`, `removeNpcId(id)`, `setNpcIds(ids)`, `clearNpcIds()`.
 - Thing helpers: `addThingId(id, { mergeStacks = true } = {})`, `removeThingId(id)`, `setThingIds(ids)`, `clearThingIds()`.
-- `addThingId(...)` removes the incoming Thing from other world locations, updates its metadata for location ownership, and merges incoming non-container, unequipped item stacks into existing loose same-name/same-checksum stacks in the location unless called with `mergeStacks: false`.
+
+`captureThingIdOrderRollback()` returns a closure that validates exact current
+ground-item membership and original live identities, then restores previous
+order and raw timestamp after a failed reviewed item-family merge. It never
+deduplicates or guesses a missing Thing during rollback.
+- `addThingId(...)` removes the incoming Thing from other world locations, updates its metadata for location ownership, and merges incoming non-container, unequipped item stacks into existing loose same-name/same-checksum stacks in the location unless called with `mergeStacks: false`. Image IDs and prompts are presentation data outside the stack checksum, so the existing location stack and its art survive a merge; automatic image work targets only the placed survivor.
 - Status effects: `getStatusEffects()`, `setStatusEffects(effects)`, `addStatusEffect(effect, defaultDuration)`, `removeStatusEffect(description)`, `tickStatusEffects(elapsedMinutes)`, `clearExpiredStatusEffects()`.
 - `toString()`.
 

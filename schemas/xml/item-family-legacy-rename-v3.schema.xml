@@ -1,0 +1,6 @@
+<itemRenames>
+  <item multiple="true">
+    <thingId>Exact unresolved requested Thing ID</thingId>
+    <name>Nonblank distinct replacement name for that unchanged existing design</name>
+  </item>
+</itemRenames>

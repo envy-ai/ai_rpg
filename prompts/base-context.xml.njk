@@ -255,7 +255,8 @@ This is a list of all characters in the story and a short description of each.
   {% endfor %}
 {#- Region/location/scene section. Parameters shadow the context variables of the same names so the body
     renders either the player's location (shared, cacheable game state) or a task's target location. -#}
-{%- macro renderLocationScope(regionContext, currentLocation, npcs, itemsInScene, withMarkers) -%}
+{%- macro renderLocationScope(regionContext, currentLocation, npcs, itemsInScene, withMarkers, withRegion=true) -%}
+{%- if withRegion -%}
   <currentRegion>
     <name>{{ regionContext.name }}</name>
     <description>{{ regionContext.description }}</description>
@@ -270,7 +271,7 @@ This is a list of all characters in the story and a short description of each.
       {% for reg in regionContext.connectedRegions %}<regionName>{{ reg.name }}</regionName>
       {% endfor %}
     </connectedRegions>
-  </currentRegion>
+  </currentRegion>{% endif %}
   {% if currentLocation %}
 {% if withMarkers and ignorePromptLevelOmissions %}[[[AI_RPG_INTERNAL_MESSAGE_BOUNDARY_BASE_CONTEXT_SECTION_V1]]]{% endif %}
   <currentLocation>
@@ -302,7 +303,7 @@ This is a list of all characters in the story and a short description of each.
       </exit>
       {% endfor %}
     </exits>
-    <items>{% if useShortDescriptions -%}
+    <items>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = currentLocation.items or [] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
 {%- for item in currentLocation.items -%}
 {% if item.hiddenFromPlayer %}<hiddenThing><id>{{ item.id | default('', true) }}</id><name>{{ item.name }}</name>
 {{ itemChargeXml(item) }}<type>{{ item.thingType }}</type><description>{{ item.description }}</description><discoveryDifficulty>{{ item.discoveryDifficulty }}</discoveryDifficulty><hidden>true</hidden></hiddenThing>{% else %}
@@ -387,7 +388,7 @@ This is a list of all characters in the story and a short description of each.
           {% endfor %}
         </importantMemories>
         {% if not effectiveOmitInventoryItems %}
-        <inventory>{% if useShortDescriptions -%}
+        <inventory>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = npc.inventory or [] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
 {%- for item in npc.inventory -%}
 {%- set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower -%}
 {%- if installedModuleBaseId in ['', 'n/a', 'none', 'null'] -%}
@@ -463,7 +464,7 @@ This is a list of all characters in the story and a short description of each.
       {% endif %}
       {% endfor %}
     </npcs>
-    <itemsInScene>{% if useShortDescriptions -%}
+    <itemsInScene>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = (itemsInScene or []) | rejectattr('isScenery') %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
 {%- for item in itemsInScene %}{% if not item.isScenery -%}
 {% if item.hiddenFromPlayer %}<hiddenThing><id>{{ item.id }}</id><name>{{ item.name }}</name>
 {{ itemChargeXml(item) }}<type>{{ item.thingType }}</type><description>{{ item.description }}</description><discoveryDifficulty>{{ item.discoveryDifficulty }}</discoveryDifficulty><hidden>true</hidden></hiddenThing>{% else %}
@@ -590,7 +591,7 @@ This is a list of all characters in the story and a short description of each.
     {% endif %}</abilities>
     {% endif %}
     {% if not effectiveOmitInventoryItems %}
-    <inventory>{% if useShortDescriptions -%}
+    <inventory>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = currentPlayer.inventory or [] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
 {%- for item in currentPlayer.inventory -%}
 {%- set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower -%}
 {%- if installedModuleBaseId in ['', 'n/a', 'none', 'null'] -%}
@@ -738,7 +739,7 @@ This is a list of all characters in the story and a short description of each.
         {% endfor %}
       </importantMemories>
       {% if not effectiveOmitInventoryItems %}
-      <inventory>{% if useShortDescriptions -%}
+      <inventory>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = member.inventory or [] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
 {%- for item in member.inventory -%}
 {%- set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower -%}
 {%- if installedModuleBaseId in ['', 'n/a', 'none', 'null'] -%}
@@ -1016,20 +1017,41 @@ Develop new material from the player’s actions, established character interest
 
 {% include "_includes/randomwords.njk" %}
 
-{% if tinyBrainProgramTemplate == "_includes/events-xml.tinybrain.njk" %}
-{%- set tinyBrainEventSchema = true -%}
+[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]
+{#- References specific to this task stay outside the ordinary shared context,
+    before changing scene/character inputs so sibling tasks can reuse them. -#}
+{% set eventSchemaRendered = false %}
+{% if promptType == "events-xml" or tinyBrainProgramTemplate == "_includes/events-xml.tinybrain.njk" %}
+{%- set tinyBrainEventSchema = tinyBrainProgramTemplate == "_includes/events-xml.tinybrain.njk" -%}
+{%- set eventSchemaRendered = true -%}
 {%- include "_includes/events-xml-schema.njk" %}
 {% endif %}
-
-[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]
+{% if promptType == "inventory-generator" and itemBatchPlanningOnly %}
+{%- set itemBatchReferenceRendered = true -%}
+{% if canonicalItemFamiliesV3 %}{% include "_includes/item-batch-plan-reference-v3.njk" %}{% else %}{% include "_includes/item-batch-plan-reference.njk" %}{% endif %}
+{% endif %}
 {%- if sharedScope -%}
-{%- set taskLocationId = currentLocation.id if currentLocation else '' -%}
-{%- set sharedLocationId = sharedScope.currentLocation.id if sharedScope.currentLocation else '' -%}
-{%- set sharedRegionName = sharedScope.regionContext.name if sharedScope.regionContext else '' -%}
-{%- if (taskLocationId and taskLocationId != sharedLocationId) or (regionContext and regionContext.name != sharedRegionName) %}
+{#- Ordinary prompts share these object references and need no extra scene renders.
+    Compare rendered blocks only for a task projection that actually differs. -#}
+{%- set taskRegionBlock = '' -%}
+{%- set sharedRegionBlock = '' -%}
+{%- if regionContext and regionContext != sharedScope.regionContext -%}
+{%- set taskRegionBlock = renderLocationScope(regionContext, none, [], [], false) -%}
+{%- set sharedRegionBlock = renderLocationScope(sharedScope.regionContext, none, [], [], false) if sharedScope.regionContext else '' -%}
+{%- endif -%}
+{%- set taskSceneBlock = '' -%}
+{%- set sharedSceneBlock = '' -%}
+{%- if currentLocation and (currentLocation != sharedScope.currentLocation or npcs != sharedScope.npcs or itemsInScene != sharedScope.itemsInScene) -%}
+{%- set taskSceneBlock = renderLocationScope(none, currentLocation, npcs, itemsInScene, false, false) -%}
+{%- set sharedSceneBlock = renderLocationScope(none, sharedScope.currentLocation, sharedScope.npcs or [], sharedScope.itemsInScene or [], false, false) if sharedScope.currentLocation else '' -%}
+{%- endif -%}
+{%- set taskRegionDiffers = taskRegionBlock and taskRegionBlock.toString() != sharedRegionBlock.toString() -%}
+{%- set taskSceneDiffers = taskSceneBlock and taskSceneBlock.toString() != sharedSceneBlock.toString() -%}
+{%- if taskRegionDiffers or taskSceneDiffers %}
 <taskLocation>
-  <instructions>For this task, the region and location below replace the currentRegion and currentLocation in the game state above, which describe where the player is. Wherever these instructions mention the current region, current location, characters present, or items in the scene, use the ones below.</instructions>
-{{ renderLocationScope(regionContext, currentLocation, npcs, itemsInScene, false) }}
+  <instructions>For this task, each region or location section below replaces only its matching section in the shared game state above. {% if currentLocation %}Keep any section not repeated here, including its characters and items, from the shared game state.{% else %}No current location is supplied for this task. Do not treat the player's shared location, characters, or items as the target scene; use the explicit target facts in the task request.{% endif %} Use these task-specific facts when interpreting the task's current region, current location, characters present, and items in the scene.</instructions>
+{% if taskRegionDiffers %}{{ taskRegionBlock }}{% endif %}
+{% if taskSceneDiffers %}{{ taskSceneBlock }}{% endif %}
 </taskLocation>
 {% endif -%}
 {%- endif -%}

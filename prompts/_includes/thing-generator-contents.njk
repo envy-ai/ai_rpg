@@ -19,7 +19,7 @@
 
 {% if itemBatchPlanningOnly %}
 <requestedContents>{% for content in container.containerContents %}<item><name>{{ content.name | escape }}</name><count>{{ content.count }}</count></item>{% endfor %}</requestedContents>
-{% include "_includes/item-batch-plan.njk" %}
+{% if canonicalItemFamiliesV3 %}{% include "_includes/item-batch-plan-v3.njk" %}{% else %}{% include "_includes/item-batch-plan.njk" %}{% endif %}
 {% else %}
 <items>
 {% for content in container.containerContents %}

@@ -5,10 +5,10 @@ const nunjucks = require('nunjucks');
 const root = path.resolve(__dirname, '../..');
 const origin = 'http://127.0.0.1:4173';
 
-async function install(page, { configured = true } = {}) {
+async function install(page, { configured = true, initialState = 'running' } = {}) {
     const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(root, 'views')), { autoescape: true });
     const html = env.renderString('<!DOCTYPE html><html><head>{% include "_includes/head-common.njk" %}</head><body>{% include "_includes/app-header.njk" %}<main>Fixture</main><script src="/js/widgets/modal-stack.js"></script></body></html>', { currentPage: 'chat', gameLoaded: true, managedLocalLlmConfigured: configured, modNavigationItems: [] });
-    const state = { status: { success: true, configured, kind: configured ? 'strata' : null, state: 'running', desiredOn: true, nextEnabled: false, error: null }, posts: [], gets: 0, resolvePost: null, releasePost: null, errors: [] };
+    const state = { status: { success: true, configured, kind: configured ? 'strata' : null, state: initialState, desiredOn: true, nextEnabled: false, error: null }, posts: [], gets: 0, resolvePost: null, releasePost: null, errors: [] };
     page.on('pageerror', error => state.errors.push(error.message));
     await page.route('**/*', async route => {
         const req = route.request(), url = new URL(req.url());
@@ -116,4 +116,19 @@ test('local model pending operation survives cached hide and is silent after fin
     fixture.status = { ...fixture.status, state: 'off', desiredOn: false, nextEnabled: true }; fixture.resolvePost();
     await page.waitForTimeout(2200);
     expect(await button.getAttribute('data-state')).toBe(before); expect(fixture.gets).toBe(gets); expect(fixture.errors).toEqual([]);
+});
+
+
+test('slow page-load inspection stays waiting until the existing poll verifies readiness', async ({ page }) => {
+    const fixture = await install(page, { initialState: 'waiting' });
+    const button = page.locator('#appHeaderLocalLlmToggle');
+    await expect(button).toHaveAttribute('data-state', 'waiting');
+    await expect(button).toHaveAttribute('aria-busy', 'true');
+    await expect(page.locator('dialog.page-feedback-dialog[open]')).toHaveCount(0);
+    fixture.status = { ...fixture.status, state: 'running' };
+    await expect(button).toHaveAttribute('data-state', 'running', { timeout: 5000 });
+    await expect(page.locator('dialog.page-feedback-dialog[open]')).toHaveCount(0);
+    fixture.status = { ...fixture.status, state: 'error', error: { message: 'Owned service identity mismatch', stack: 'Error: Owned service identity mismatch' } };
+    await expect(page.locator('dialog.page-feedback-dialog[open]')).toContainText('Owned service identity mismatch', { timeout: 5000 });
+    expect(fixture.posts).toHaveLength(0); expect(fixture.errors).toEqual([]);
 });

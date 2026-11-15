@@ -1,0 +1,198 @@
+'use strict';
+
+const key = value => String(value ?? '').trim().normalize('NFC').toLowerCase();
+const listEntryNames = { statusEffects: 'effect', attributeBonuses: 'bonus',
+    causeStatusEffects: 'effect', causeStatusEffectsOnTarget: 'effect',
+    causeStatusEffectsOnEquipper: 'effect', techniqueGrants: 'grant', installedModuleIds: 'itemId' };
+const fields = ['equippedSlot', 'chargePool', 'ammoType', 'statusEffects', 'attributeBonuses',
+    'causeStatusEffects', 'causeStatusEffectsOnTarget', 'causeStatusEffectsOnEquipper',
+    'techniqueGrants', 'weight', 'properties', 'isScenery', 'isVehicle', 'isContainer',
+    'requiresCheckToOpen', 'hiddenFromPlayer', 'discoveryDifficulty', 'installedModuleIds',
+    'itemFamilyId', 'familyId'];
+
+/** XML prompt projection only. It never rewrites Things or combines holders. */
+class ItemContextProjection {
+    static render(items, { useShortDescriptions = true, rarityDefinitions = [], currencyName = 'coin', currencyNamePlural = '' } = {}) {
+        const { escapeXmlText } = require('./nunjucks_filters.js');
+        const escape = value => escapeXmlText(String(value));
+        const compactText = value => escape(String(value).replace(/\s+/g, ' ').trim());
+        const rawCurrency = String(currencyName || 'coin').replace(/\s+/g, ' ').trim();
+        const currency = compactText(rawCurrency).toLowerCase();
+        const pluralCurrency = compactText(currencyNamePlural || `${rawCurrency}s`).toLowerCase();
+        const valueSummary = value => {
+            if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return '';
+            const amount = value;
+            return `${compactText(amount)} ${Number(amount) === 1 ? currency : pluralCurrency}`;
+        };
+        const stack = new Set();
+        const xml = (tag, value) => {
+            if (value === undefined || value === null) return '';
+            if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(tag)) throw new Error(`Item context has an invalid XML field name: ${tag}.`);
+            if (typeof value !== 'object') {
+                const body = escape(value);
+                return body ? `<${tag}>${body}</${tag}>` : `<${tag}/>`;
+            }
+            if (stack.has(value)) throw new Error(`Item context ${tag} contains a circular value.`);
+            stack.add(value);
+            const body = Array.isArray(value)
+                ? value.map(entry => xml(listEntryNames[tag] || 'entry', entry)).join('')
+                : Object.entries(value).map(([name, entry]) => xml(name, entry)).join('');
+            stack.delete(value);
+            return body ? `<${tag}>${body}</${tag}>` : `<${tag}/>`;
+        };
+        const ranks = new Map(rarityDefinitions.map((definition, index) => [key(definition.key), index]));
+        const description = item => useShortDescriptions && typeof item.shortDescription === 'string' && item.shortDescription.trim()
+            ? item.shortDescription : item.description;
+        const common = (records, project) => {
+            const value = project(records[0]);
+            return records.every(record => JSON.stringify(project(record)) === JSON.stringify(value))
+                ? { shared: true, value } : { shared: false };
+        };
+        const renderRecords = (records, depth = 0) => {
+            if (!Array.isArray(records)) throw new Error('Item context items must be an array from one holder.');
+            if (stack.has(records)) throw new Error('Item context container contents contain a cycle.');
+            stack.add(records);
+            const groups = new Map();
+            const ordered = [];
+            for (const item of records) {
+                if (!item || typeof item !== 'object') throw new Error('Item context requires item records.');
+                if (!['', 'n/a', 'none', 'null'].includes(key(item.moduleInstalledOnItemId))) continue;
+                if (item.hiddenFromPlayer || item.isScenery || key(item.thingType) === 'scenery') {
+                    ordered.push({ standalone: item });
+                    continue;
+                }
+                if (typeof item.name !== 'string' || !item.name.trim()) throw new Error('Item context item.name is required.');
+                if (!Number.isSafeInteger(item.count) || item.count < 0) throw new Error(`Item context ${item.id || item.name}.count must be a nonnegative safe integer.`);
+                const levelMissing = item.level === undefined || item.level === null || item.level === '';
+                const rarityMissing = item.rarity === undefined || item.rarity === null || item.rarity === '';
+                if (!levelMissing && !Number.isSafeInteger(item.level)) throw new Error(`Item context ${item.id || item.name}.level requires its recorded absolute integer level.`);
+                if (!rarityMissing && typeof item.rarity !== 'string') throw new Error(`Item context ${item.id || item.name}.rarity must be its recorded rarity text.`);
+                if (levelMissing || rarityMissing) {
+                    // Saved records remain usable before explicit family review.
+                    // Preserve known facts without fabricating a canonical variant.
+                    ordered.push({ standalone: item, unrecordedCanonicalFields: true });
+                    continue;
+                }
+                let group = groups.get(key(item.name));
+                if (!group) { group = { name: item.name, items: [] }; groups.set(key(item.name), group); ordered.push(group); }
+                group.items.push(item);
+            }
+            const recordXml = (item, { sharedDescription = false, sharedValue = false, includeKnownIdentity = false } = {}) => {
+                if (typeof item.id !== 'string' || !item.id.trim()) throw new Error(`Item context ${item.name || 'item'}.id is required; provide the actual Thing ID.`);
+                let body = (includeKnownIdentity ? xml('name', item.name) + xml('rarity', item.rarity) + xml('level', item.level) : '') + xml('id', item.id) + xml('count', item.count);
+                if (!sharedDescription) body += xml('description', description(item));
+                if (!sharedValue) body += xml('value', item.value);
+                for (const field of fields) body += xml(field, item[field]);
+                if (item.causeStatusEffectsOnTarget === undefined) body += xml('causeStatusEffectOnTarget', item.causeStatusEffectOnTarget);
+                if (item.causeStatusEffectsOnEquipper === undefined) body += xml('causeStatusEffectOnEquipper', item.causeStatusEffectOnEquipper);
+                if (item.containerContents !== undefined) {
+                    const contents = renderRecords(item.containerContents);
+                    body += contents ? `<containerContents>${contents}</containerContents>` : '<containerContents/>';
+                }
+                // Mod-owned prompt fragments are already generated XML, just as in the native full context.
+                if (item.modPromptXml) {
+                    if (typeof item.modPromptXml !== 'string') throw new Error(`Item context ${item.id}.modPromptXml must be XML text.`);
+                    body += item.modPromptXml;
+                }
+                return `<item>${body}</item>`;
+            };
+            const rarityLevel = item => `${item.rarity === undefined || item.rarity === null || item.rarity === ''
+                ? 'rarity unrecorded' : compactText(item.rarity)} ${item.level === undefined || item.level === null || item.level === ''
+                ? 'level unrecorded' : `L.${item.level}`}`;
+            const recordState = item => {
+                const notes = [];
+                if (item.equippedSlot) notes.push(`equipped ${compactText(item.equippedSlot)}`);
+                if (item.chargePool) {
+                    const pool = item.chargePool;
+                    let charge = `charge ${compactText(pool.amount)}/${compactText(pool.capacity)} ${compactText(pool.unit)} (${compactText(pool.mode)}`;
+                    if (pool.ammoType) charge += `; ammoType ${compactText(pool.ammoType)}`;
+                    if (pool.costPerUse !== undefined) charge += `; ordinary use cost ${compactText(pool.costPerUse)}`;
+                    notes.push(`${charge})`);
+                }
+                if (item.ammoType) notes.push(`loose ammoType ${compactText(item.ammoType)}`);
+                if (Array.isArray(item.installedModuleIds) && item.installedModuleIds.length) {
+                    notes.push(`installed modules ${item.installedModuleIds.map(compactText).join(', ')}`);
+                }
+                if (item.isContainer) notes.push(item.containerContents?.length ? 'container' : 'container empty');
+                if (item.requiresCheckToOpen) notes.push('requires check to open');
+                return notes.length ? ` (${notes.join('; ')})` : '';
+            };
+            const compactContents = (item, indent) => item.containerContents?.length
+                ? `\n${indent}  - contents of ${compactText(item.id)}:\n${renderRecords(item.containerContents, depth + 2)}` : '';
+            const recordId = item => {
+                if (typeof item.id !== 'string' || !item.id.trim()) throw new Error(`Item context ${item.name || 'item'}.id is required; provide the actual Thing ID.`);
+                return compactText(item.id);
+            };
+            const output = ordered.map(group => {
+                if (group.standalone) {
+                    const item = group.standalone;
+                    if (useShortDescriptions) {
+                        const indent = '  '.repeat(depth);
+                        if (item.hiddenFromPlayer) {
+                            recordId(item);
+                            const contents = item.containerContents?.length ? renderRecords(item.containerContents, depth + 1) : '';
+                            return `${indent}<hiddenThing>${xml('id', item.id)}${xml('name', item.name)}${xml('count', item.count)}${xml('type', item.thingType)}${xml('rarity', item.rarity)}${xml('level', item.level)}${xml('ammoType', item.ammoType)}${xml('chargePool', item.chargePool)}${xml('description', item.description)}${xml('discoveryDifficulty', item.discoveryDifficulty)}${xml('isContainer', item.isContainer)}${xml('requiresCheckToOpen', item.requiresCheckToOpen)}${contents ? `<containerContents>\n${contents}\n${indent}</containerContents>` : '<containerContents/>'}<hidden>true</hidden></hiddenThing>`;
+                        }
+                        const kind = item.isScenery || key(item.thingType) === 'scenery' ? 'scenery; ' : '';
+                        const detail = description(item) ? ` — ${compactText(description(item))}` : '';
+                        const valueDetail = valueSummary(item.value) ? `; ${valueSummary(item.value)}` : '';
+                        return `${indent}* ${compactText(item.name)} (${kind}${rarityLevel(item)} x${item.count}) — ${recordId(item)} x${item.count}${valueDetail}${detail}${recordState(item)}${compactContents(item, indent)}`;
+                    }
+                    if (group.unrecordedCanonicalFields) return recordXml(item, { includeKnownIdentity: true });
+                    return `<${item.hiddenFromPlayer ? 'hiddenThing' : 'sceneThing'}>${xml('name', item.name)}${xml('rarity', item.rarity)}${xml('level', item.level)}${recordXml(item)}</${item.hiddenFromPlayer ? 'hiddenThing' : 'sceneThing'}>`;
+                }
+                const variants = new Map();
+                group.items.forEach(item => {
+                    const variantKey = `${key(item.rarity)}:${item.level}`;
+                    if (!variants.has(variantKey)) variants.set(variantKey, { rarity: item.rarity, level: item.level, items: [], count: 0 });
+                    const variant = variants.get(variantKey);
+                    variant.items.push(item); variant.count += item.count;
+                    if (!Number.isSafeInteger(variant.count)) throw new Error(`Item context ${group.name}.count exceeds safe integer precision.`);
+                });
+                const sorted = [...variants.values()].sort((a, b) =>
+                    (ranks.get(key(a.rarity)) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(key(b.rarity)) ?? Number.MAX_SAFE_INTEGER) || a.level - b.level);
+                const sharedDescription = common(group.items, description);
+                const sharedValue = common(group.items, item => item.value);
+                const summary = `* ${group.name} (${sorted.map(variant => `${variant.rarity} L.${variant.level} x${variant.count}`).join(', ')})`;
+                if (useShortDescriptions) {
+                    const indent = '  '.repeat(depth);
+                    const groupDetail = sharedDescription.shared && sharedDescription.value
+                        ? ` — ${compactText(sharedDescription.value)}` : '';
+                    const groupValue = sharedValue.shared && valueSummary(sharedValue.value) ? `; ${valueSummary(sharedValue.value)}` : '';
+                    const variantLines = sorted.map(variant => {
+                        const variantDescription = sharedDescription.shared ? sharedDescription : common(variant.items, description);
+                        const variantValue = sharedValue.shared ? sharedValue : common(variant.items, item => item.value);
+                        const variantDetail = !sharedDescription.shared && variantDescription.shared && variantDescription.value
+                            ? ` — ${compactText(variantDescription.value)}` : '';
+                        const valueDetail = !sharedValue.shared && variantValue.shared && valueSummary(variantValue.value)
+                            ? `; ${valueSummary(variantValue.value)}` : '';
+                        const members = variant.items.map(item => {
+                            const ownDescription = !variantDescription.shared && description(item) ? `; ${compactText(description(item))}` : '';
+                            const ownValue = !variantValue.shared && valueSummary(item.value) ? `; ${valueSummary(item.value)}` : '';
+                            return `${recordId(item)} x${item.count}${recordState(item)}${ownDescription}${ownValue}`;
+                        }).join(', ');
+                        const contents = variant.items.map(item => compactContents(item, indent + '  ')).join('');
+                        return `${indent}  - ${compactText(variant.rarity)} L.${variant.level} x${variant.count}: ${members}${variantDetail}${valueDetail}${contents}`;
+                    });
+                    return `${indent}${compactText(summary)}${groupDetail}${groupValue}\n${variantLines.join('\n')}`;
+                }
+                return `<itemGroup>${xml('name', group.name)}${xml('summary', summary)}` +
+                    (sharedDescription.shared ? xml('description', sharedDescription.value) : '') +
+                    (sharedValue.shared ? xml('value', sharedValue.value) : '') + '<variants>' + sorted.map(variant => {
+                        const variantDescription = sharedDescription.shared ? sharedDescription : common(variant.items, description);
+                        const variantValue = sharedValue.shared ? sharedValue : common(variant.items, item => item.value);
+                        return `<variant>${xml('rarity', variant.rarity)}${xml('level', variant.level)}${xml('quantity', variant.count)}` +
+                            (!sharedDescription.shared && variantDescription.shared ? xml('description', variantDescription.value) : '') +
+                            (!sharedValue.shared && variantValue.shared ? xml('value', variantValue.value) : '') + '<items>' +
+                            variant.items.map(item => recordXml(item, { sharedDescription: variantDescription.shared, sharedValue: variantValue.shared })).join('') +
+                            '</items></variant>';
+                    }).join('') + '</variants></itemGroup>';
+            }).join('\n');
+            stack.delete(records);
+            return output;
+        };
+        return renderRecords(items);
+    }
+}
+
+module.exports = ItemContextProjection;

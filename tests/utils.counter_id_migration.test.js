@@ -394,6 +394,27 @@ test('save metadata preserves deleted named IDs across hydration', () => {
   });
 });
 
+test('read-only migration serialization leaves catalogue and item definition counters unchanged', () => {
+  withTempEnvironment(() => {
+    const catalogue = require('../ItemCatalogue.js');
+    const original = catalogue.toJSON();
+    try {
+      catalogue.clear();
+      const item = new Thing({ id: 'migration_snapshot_item', name: 'Uncatalogued Lantern', description: 'A lantern.', thingType: 'item' });
+      catalogue.clear();
+      const beforeCatalogue = structuredClone(catalogue.toJSON());
+      const beforeCounters = IdGenerator.snapshotCounters();
+      const beforeNamed = IdGenerator.snapshotNamedCounters();
+      Utils.serializeGameState({ things: new Map([[item.id, item]]), captureItemCatalogue: false });
+      assert.deepEqual(catalogue.toJSON(), beforeCatalogue);
+      assert.deepEqual(IdGenerator.snapshotCounters(), beforeCounters);
+      assert.deepEqual(IdGenerator.snapshotNamedCounters(), beforeNamed);
+      Utils.serializeGameState({ things: new Map([[item.id, item]]) });
+      assert.notDeepEqual(catalogue.toJSON(), beforeCatalogue);
+    } finally { catalogue.hydrate(original); }
+  });
+});
+
 test('native snapshot migration and hydration preserve the captured world and pending records', () => {
   withTempEnvironment(() => {
     const { assertSnapshotPreserved } = require('../DomainIdMigrationRuntime.js');

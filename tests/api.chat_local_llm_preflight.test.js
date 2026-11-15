@@ -8,7 +8,7 @@ const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
 const routeMarker = "app.post('/api/chat', withTurnPromptAudit('/api/chat', async (req, res) => {";
 const start = source.indexOf(routeMarker);
 const bodyStart = start + routeMarker.length;
-const bodyEnd = source.indexOf('            const releaseActiveChatTurn = trackActiveChatTurn();', bodyStart);
+const bodyEnd = source.indexOf('            const releaseActiveChatTurn = trackActiveChatTurn(submittedRequestId);', bodyStart);
 assert.ok(start >= 0 && bodyEnd > bodyStart, 'chat preflight must precede active turn registration');
 const preamble = source.slice(bodyStart, bodyEnd);
 

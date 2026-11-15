@@ -5,6 +5,7 @@ const vm = require('vm');
 const Utils = require('../Utils.js');
 
 function loadSlopRuntime(slopConfig, utils = null) {
+    const snapshot = require('../SlopAnalysisSnapshot.js');
     const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
     const start = source.indexOf('async function loadSlopwordConfig');
     const end = source.indexOf('\nfunction shouldGenerateNpcImage', start);
@@ -24,6 +25,9 @@ function loadSlopRuntime(slopConfig, utils = null) {
         TypeError,
         Error,
         console,
+        tokenizePreparedSlopText: snapshot.tokenizeSlopText,
+        countPreparedNgramOccurrences: snapshot.countNormalizedNgramOccurrences,
+        countBoundaryNgramOccurrences: snapshot.countBoundaryNgramOccurrences,
         Globals: {
             baseDir: '/tmp/ai-rpg-test'
         },

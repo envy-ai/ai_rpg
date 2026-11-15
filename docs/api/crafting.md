@@ -61,6 +61,21 @@ Response:
 
 ## Prompt And Result Flow
 
+- Portable outputs now begin as compact name/rarity/count/relative-level rosters.
+  The server computes and freezes native absolute levels, resolves canonical
+  families under one retained queue owner and validates every detached output
+  before consuming any selected material. Scenery retains native complete-Thing
+  generation. Gated versioned output includes keep older running processes on
+  their existing prompt contract.
+- Success-degree portable responses use the versioned `*-success-degree-v3`
+  schemas; unknown/duplicate portable mechanics fields are rejected at the roster
+  parser. Known output kind binds locally and explicit conflicts are rejected.
+- The item transaction rechecks actor/runtime, level references, source identity,
+  actual holders, counts and mechanics after family prompts. Native batch creation,
+  exact consumption, placement and family persistence succeed together or restore
+  original objects/IDs/state/holders and catalogue. No post-creation portable
+  rename can drift from its canonical family.
+
 - The route attempts an autosave before prompt processing and another autosave after a successful action applies inventory/scenery changes, time advancement, harvest history, vehicle arrivals, scheduled events, hidden-NPC checks, and NPC sighting updates. Autosave errors are logged as warnings.
 - Crafting prompt context is built with craft-history omission enabled, so prior craft/harvest/process entries are excluded from base-context history for these prompts.
 - Plausibility prompts use `plausibility-check-craft`, `plausibility-check-salvage`, or `plausibility-check-harvest` and are logged through `LLMClient.logPrompt()` on every structured-response attempt.
@@ -82,9 +97,10 @@ Response:
 
 ## Consumption And Output
 
-- Craft/process consumption follows the model output literally: only selected input things explicitly listed under `<itemsConsumed>` are consumed. If no inputs were selected, `<itemsConsumed>` must remain empty.
+- Craft/process consumption follows the validated model output: only selected input things explicitly listed under `<itemsConsumed>` are consumed. If no inputs were selected, `<itemsConsumed>` must remain empty.
+- Successful processing (`barely_succeeded`, `success`, `major_success`, and `critical_success`) must consume the full selected quantity of every selected source. Partial or omitted consumption is rejected within the initial/result parser-retry budget before mutation. Higher success increases output rather than sparing selected inputs; output quality may improve too. Failure-tier processing and crafting retain their existing partial-consumption behavior.
 - Craft/process consumed IDs must match selected sources; quantities cannot exceed selection even when unselected stock remains. Salvage/harvest names must match their single selected target, case-insensitively after trimming.
-- Salvage consumes the sole selected target when the result omits `<itemsConsumed>`.
+- Salvage consumes the sole selected target unit, including when the result omits or empties `<itemsConsumed>`. Higher success increases recovered output rather than sparing the selected unit; output quality may improve too. Salvage still selects exactly one unit, so other units in the source stack remain unselected and are not consumed.
 - Harvest preserves the exact selected source on results strictly better than `major_failure`: `barely_failed`, `failure`, `barely_succeeded`, `success`, `major_success`, and `critical_success`. A valid `<itemsConsumed>` entry for that source is ignored on those tiers. `major_failure` and `critical_failure` retain ordinary source consumption. Selected-target/name validation still applies.
 - Consumed input Things with `causeStatusEffectOnTarget` apply native target effects once per consumed unit to the current player on successful prose-mode actions, and effects appear in the result summary.
 - Craft/process output is instantiated from `<itemsCrafted>` when present, otherwise from parsed recovered/direct item nodes accepted for compatibility. Portable items go to player inventory; scenery is attached to the current location.

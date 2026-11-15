@@ -33,7 +33,7 @@ function extractAsyncFunction(name) {
     throw new Error(`Could not find end of ${name}`);
 }
 
-function createGeneratorHarness({ generatedItems, pendingSeeds, attachmentError = null, reusable = {} }) {
+function createGeneratorHarness({ generatedItems, pendingSeeds, attachmentError = null, reusable = {}, planXml = null }) {
     const committed = [];
     const initialInventory = [{ id: 'preexisting', name: 'Old Coin' }];
     const container = {
@@ -75,15 +75,19 @@ function createGeneratorHarness({ generatedItems, pendingSeeds, attachmentError 
     const functionSource = extractAsyncFunction('generateContainerContentsForThing');
     const context = {
         console: { warn() {}, log() {} },
-        Utils,
-        Thing: { getAllRarityDefinitions: () => [{ key: 'common', label: 'Common' }] },
+        Utils, runtimeGenerationId: 1, ItemCatalogue: require('../ItemCatalogue.js'),
+        describeItemBatchSeedRequirements: require('../ItemBatchGenerationPlan.js').describeItemBatchSeedRequirements,
+        assertCanonicalItemNamesAllowed() {}, bindCommittedItemFamilyReferences() {},
+        Thing: { getById: id => things.get(id), getAllRarityDefinitions: () => [{ key: 'common', label: 'Common' }] },
         normalizeLocationThingRarities: entries => entries.map(item => ({ ...item, rarity: 'common' })),
         markItemReuseProvenance: () => {},
-        createItemReuseSession: () => ({ getPromptFamilies: () => [], assertCurrent() {}, commit() {} }),
-        runItemBatchPlanningPrompt: async ({ validatePlan }) => validatePlan(generatedItems.map(item => ({ ...item, rarity: item.rarity || 'common', relativeLevel: item.relativeLevel ?? 0, itemOrScenery: 'item' }))),
+        createItemReuseSession: () => ({ getPromptFamilies: () => [], assertCurrent() {}, commit() { if (attachmentError) throw attachmentError; return []; } }),
+        runItemBatchPlanningPrompt: async ({ validatePlan, seeds, allowAdditionalEntries, minimumSeedCounts }) => validatePlan(planXml
+            ? require('../ItemBatchGenerationPlan.js').parseItemBatchPlan(planXml, { rarityDefinitions: [{ key: 'common', label: 'Common' }], seeds, allowAdditionalEntries, minimumSeedCounts })
+            : generatedItems.map(item => ({ ...item, rarity: item.rarity || 'common', relativeLevel: item.relativeLevel ?? 0, itemOrScenery: 'item' }))),
         resolveItemBatchRoster: async (_session, plan) => ({
-            resolvedEntries: plan.map(item => reusable[item.name] || null),
-            unresolvedPlan: plan.filter(item => !reusable[item.name])
+            resolvedEntries: plan.map(item => ({ ...item, ...(reusable[item.name] || generatedItems.find(value => value.name === item.name)), rarity: item.rarity, relativeLevel: item.relativeLevel, itemOrScenery: 'item' })),
+            unresolvedPlan: []
         }),
         validateItemBatchExpansion, combineItemBatchEntries, formatItemBatchPlanXml,
         Globals: { location: null, region: null },
@@ -245,6 +249,18 @@ test('container generation attaches requested minimums plus valid generated extr
     assert.equal(harness.things.size, 4);
 });
 
+test('native container orchestration accepts a higher seeded count and extra row, and rejects below minimum before commit', async () => {
+    const generatedItems = [{ name: 'Copper Key', count: 3, description: 'A key.' }, { name: 'Map', count: 1, description: 'A map.' }];
+    const seed = [{ name: 'Copper Key', count: 2 }];
+    const valid = createGeneratorHarness({ pendingSeeds: seed, generatedItems, planXml: '<itemsPlan><item><rarity>Common</rarity><count>3</count></item><item><name>Map</name><rarity>Common</rarity></item></itemsPlan>' });
+    const result = await valid.context.generateContainerContentsForThing({ container: valid.container });
+    assert.deepEqual(Array.from(result, item => [item.name, item.count]), [['Copper Key', 3], ['Map', 1]]);
+    const invalid = createGeneratorHarness({ pendingSeeds: seed, generatedItems, planXml: '<itemsPlan><item><rarity>Common</rarity><count>1</count></item></itemsPlan>' });
+    await assert.rejects(invalid.context.generateContainerContentsForThing({ container: invalid.container }), /count/i);
+    assert.equal(invalid.commitCalls, 0);
+    assert.deepEqual(invalid.container.containerContents, seed);
+});
+
 test('invalid generated container extras do not commit and preserve pending seeds and prior inventory', async () => {
     const harness = createGeneratorHarness({
         pendingSeeds: [{ name: 'Copper Key', count: 1 }],
@@ -265,7 +281,7 @@ test('invalid generated container extras do not commit and preserve pending seed
     assert.equal(harness.things.size, 1);
 });
 
-test('container naming failure rolls back every created Thing and preserves pending seeds and prior inventory', async () => {
+test('container family commit failure rolls back every created Thing and preserves pending seeds and prior inventory', async () => {
     const failure = new Error('canonical naming rejected generated item');
     const harness = createGeneratorHarness({
         pendingSeeds: [{ name: 'Copper Key', count: 1 }],
@@ -288,7 +304,7 @@ test('container naming failure rolls back every created Thing and preserves pend
     assert.equal(harness.committed.length, 2);
 });
 
-test('mixed container roster expands only the unknown entry and commits both together', async () => {
+test('mixed container roster resolves both canonical entries and commits together', async () => {
     const known = { name: 'Copper Key', description: 'A remembered key.', count: 2, rarity: 'common', relativeLevel: 0, itemOrScenery: 'item' };
     const harness = createGeneratorHarness({
         pendingSeeds: [{ name: 'Copper Key', count: 2 }, { name: 'Pocket Map', count: 1 }],
@@ -298,10 +314,7 @@ test('mixed container roster expands only the unknown entry and commits both tog
     const created = await harness.context.generateContainerContentsForThing({ container: harness.container });
     assert.deepEqual(Array.from(created, item => item.name), ['Copper Key', 'Pocket Map']);
     assert.equal(harness.commitCalls, 1);
-    assert.equal(harness.requestOptions.length, 1);
-    const expansion = harness.requestOptions[0].messages.at(-1).content;
-    assert.ok(expansion.includes('Pocket Map'));
-    assert.ok(!expansion.includes('Copper Key'));
+    assert.equal(harness.requestOptions.length, 0, 'resolved canonical variants require no full-item completion');
 });
 
 test('target-sourced favor delivers a container hydrated by the native contents generator', async () => {
@@ -328,6 +341,7 @@ test('target-sourced favor delivers a container hydrated by the native contents 
             generateContainerContentsForThing: options => harness.context.generateContainerContentsForThing(options)
         }
     };
+    harness.context.Location = { get: () => context.location };
     const result = await handler.apply(effect, handler.prepare(effect, context), context);
     assert.deepEqual(harness.container.containerContents, []);
     assert.deepEqual(harness.container.inventory.map(item => item.name), ['Copper Key']);
@@ -347,4 +361,30 @@ test('native contents generator rolls back committed batch if ownership callback
     assert.equal(harness.things.size, 1);
     assert.deepEqual(harness.container.inventory, harness.initialInventory);
     assert.deepEqual(harness.container.containerContents, [{ name: 'Copper Key', count: 1 }]);
+});
+
+test('container pending seed changes during family resolution reject before any item commit', async () => {
+    const harness = createGeneratorHarness({ pendingSeeds: [{ name: 'Copper Key', count: 1 }], generatedItems: [{ name: 'Copper Key', count: 1, description: 'A key.' }] });
+    const originalResolve = harness.context.resolveItemBatchRoster;
+    harness.context.resolveItemBatchRoster = async (...args) => {
+        const result = await originalResolve(...args);
+        harness.container.containerContents = [{ name: 'Different Key', count: 1 }];
+        return result;
+    };
+    await assert.rejects(harness.context.generateContainerContentsForThing({ container: harness.container }), /changed|restart/i);
+    assert.equal(harness.commitCalls, 0);
+    assert.deepEqual(harness.container.inventory, harness.initialInventory);
+});
+
+test('container location level changes during family resolution reject before any item commit', async () => {
+    const harness = createGeneratorHarness({ pendingSeeds: [{ name: 'Copper Key', count: 1 }], generatedItems: [{ name: 'Copper Key', count: 1, description: 'A key.' }] });
+    const location = { id: 'contents_location', baseLevel: 2 };
+    harness.context.Location = { get: () => location };
+    const originalResolve = harness.context.resolveItemBatchRoster;
+    harness.context.resolveItemBatchRoster = async (...args) => {
+        const result = await originalResolve(...args); location.baseLevel = 3; return result;
+    };
+    await assert.rejects(harness.context.generateContainerContentsForThing({ container: harness.container, location }), /level.*changed|restart/i);
+    assert.equal(harness.commitCalls, 0);
+    assert.deepEqual(harness.container.inventory, harness.initialInventory);
 });

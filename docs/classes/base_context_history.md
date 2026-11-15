@@ -101,3 +101,54 @@ Character records in base context also include non-empty relationship sections. 
 - Generic prompts pass `includeAllHistoryEntryTypes: true` into the tool loop, so `getHistory` can search all non-diagnostic stored entry types.
 - Search text prefers `content`. In all-entry mode, entries without content can also expose `summary` or structured fields.
 - Diagnostic and player-only exclusions remain in force for tool searches, so `getHistory` does not return `tool-call-debug`, `check-results`, `game-improvement-suggestions`, `player-prompt-guidance`, `tonal-scale-evaluation`, `tracker-updates`, `relationship-updates`, system entries, or legacy diagnostic text blocks.
+
+Scene-coverage partitioning requires unique canonical raw-history row IDs; it
+continues to reject genuine duplicates, including when the rows themselves are
+not visible in a particular prompt. Repeated `metadata.requestId` correlation
+values are allowed. `/api/chat` now rejects consumed incoming canonical request
+IDs before gameplay work, and `pushChatEntry` rejects duplicate appends. Neither
+path rewrites stored history or weakens the scene coverage invariant.
+
+### Duplicate request incident, 2026-11-14
+
+A read-only snapshot of the active history contained 2,225 rows and one duplicate
+canonical ID, `request_159745`: an earlier museum-quest question and a later
+fast-travel comment. The corresponding turn audit logs also recorded that same
+request ID for both turns. Arrival preparation exposed the collision when scene
+coverage partitioning checked the raw history. Related diagnostic rows reused
+`metadata.requestId` legitimately; none used this ID as a `parentId`.
+
+The precise browser-side cause was not established. Replaying a page's embedded
+lease or reinitializing its allocator can reissue IDs, so the browser/bootstrap
+safeguards address those paths while server admission and append checks enforce
+uniqueness independently.
+
+The 2026-11-14 14:56 UTC Main Exhibition Hall save was checked separately: all
+2,221 history row IDs were unique and this request ID occurred once. Refreshing
+the browser and explicitly loading that pre-travel save is an available recovery
+if rolling back the later travel is acceptable. Investigation and prevention
+changes did not edit live history, alter saves, or load a save; the existing
+collision is not repaired by restarting with the new code alone.
+
+After explicit user authorization, the game service and its owned Strata runtime
+were restarted and that pre-travel save was loaded through `/api/load`. Live
+verification confirmed 2,221 history rows, no duplicate IDs, one occurrence of
+`request_159745`, and Exis back at Main Exhibition Hall. Strata reported running;
+the new game page returned `Cache-Control: no-store`.
+
+## Initial player-action projection
+
+`buildBasePromptContext({ excludeHistoryEntryId })` optionally omits one exact
+entry ID from that prompt's history projection. The initial ordinary
+`player_action` request supplies only its just-stored user entry ID, since the
+same action already appears in task-local `<playerAction>` text. Historical
+entries with identical text remain eligible. Questions, creative/generic prompts,
+later event passes, saved history and `getHistory` retain their existing inputs.
+
+The complete raw history list and IDs still feed scene-coverage validation;
+exclusion occurs in the filtered projection before its existing window and
+prose-turn split. It does not delete entries, alter stored scene mappings, omit
+an entire turn or change notice/rollover rules. The excluded current action's
+formatted text is retained in nonrendered `memorySelectionCurrentInput`, used
+only by the existing standalone memory chooser so its relevance input is not
+lost. That field never adds text to the ordinary shared base context.

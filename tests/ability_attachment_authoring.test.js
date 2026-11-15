@@ -538,6 +538,43 @@ test('empty XML statusEffects is accepted as an explicit no-op draft', async () 
     });
 });
 
+for (const tinybrain of [false, true]) {
+    test(`empty lookup still requests attachment authoring and corrects a repeated lookup root, tinybrain=${tinybrain}`, async () => {
+        const { addDefinition, mechanics } = require('./helpers/techniqueIntegrationFixtures.js');
+        await withTechniqueWorld(async ({ player }) => {
+            player.setAbilities([ability]);
+            addDefinition('lookup-existing', mechanics({ effects: [{ id: 'heal', kind: 'healing', amount: 1 }] }), { shortDescription: 'Restores a little health.' });
+            const mock = mockLlm(['<techniqueSelections/>', '<techniqueSelections/>', '<abilityAttachments><statusEffects/></abilityAttachments>'], { rawSelection: true });
+            try {
+                const result = await generateAbilityAttachmentDraft({ actor: player, abilityId: ability.id, config: { ai: { tinybrain, retryAttempts: 1 } } });
+                assert.deepEqual(mock.calls.map(call => call.metadata.phase), ['catalogue_selection', 'authoring', 'authoring']);
+                const authoringPrompt = mock.calls[1].messages.map(message => message.content || '').join('\n');
+                assert.match(authoringPrompt, /catalogue selection phase[^\n]*complete/i);
+                assert.match(authoringPrompt, /<abilityAttachments>[\s\S]*<statusEffects\s*\/>[\s\S]*<\/abilityAttachments>/i);
+                assert.match(authoringPrompt, /only if[\s\S]{0,100}no mechanics/i);
+                assert.match(authoringPrompt, /empty <techniqueSelections\/>[\s\S]{0,180}does not mean/i);
+                assert.match(mock.calls[2].messages.at(-1).content, /abilityAttachments/i);
+                assert.deepEqual(result.draft.statusEffects, []);
+            } finally { mock.restore(); }
+        });
+    });
+
+    test(`empty catalogue skips lookup but still authors supported mechanics, tinybrain=${tinybrain}`, async () => {
+        await withTechniqueWorld(async ({ player }) => {
+            player.setAbilities([ability]);
+            const mock = mockLlm([response(statusXml)], { rawSelection: true });
+            try {
+                const result = await generateAbilityAttachmentDraft({ actor: player, abilityId: ability.id, config: { ai: { tinybrain, retryAttempts: 0 } } });
+                assert.deepEqual(mock.calls.map(call => call.metadata.phase), ['authoring']);
+                const authoringPrompt = mock.calls[0].messages.map(message => message.content || '').join('\n');
+                assert.match(authoringPrompt, /catalogue selection phase was skipped because no existing techniques/i);
+                assert.match(authoringPrompt, /<abilityAttachments>[\s\S]*<statusEffects\s*\/>[\s\S]*<\/abilityAttachments>/i);
+                assert.equal(result.draft.statusEffects[0].maxHealthPercent, 20);
+            } finally { mock.restore(); }
+        });
+    });
+}
+
 test('batch authoring leaves every ability and the technique catalogue unchanged until all XML drafts are accepted', async () => {
     await withTechniqueWorld(async ({ player }) => {
         player.setAbilities([ability, { ...ability, id: 'second', name: 'Second' }]);

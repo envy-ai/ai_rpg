@@ -1,0 +1,12 @@
+<itemAlterationDecision>
+  <request>{{ itemAlterationRequest | xmlText }}</request>
+  {{ itemAlterationContextXml | safe }}
+  <task>Decide the resulting absolute item level and configured rarity, and whether this request includes additional permanent design changes beyond level and rarity. Do not compare against an unprovided or nonexistent rarity variant. The server will resolve or extend that canonical target variant next. Ordinary differences between the source rarity and the target rarity's canonical effects are not additional requested changes.</task>
+  <rules>Return only unknown decisions. Omit fields already fixed in the supplied request context; the server binds them. Preserve current values unless the request actually changes them. Temporary buffs, current charge, quantities, holders, equipment and contents are instance state; do not invent permanent changes merely because those differ. Do not provide a new name, descriptions or full mechanics at this step.</rules>
+</itemAlterationDecision>
+<itemAlterationPlan>
+  <level><!-- resulting absolute integer level; omit when known --></level>
+  <rarity><!-- configured rarity key; omit when known --></rarity>
+  <additionalChanges><!-- true or false; omit when known --></additionalChanges>
+</itemAlterationPlan>
+Return one complete XML root only, no Markdown fences, JSON or tools. Explicit false is a real answer; an empty field does not mean false.

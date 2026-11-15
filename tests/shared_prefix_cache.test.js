@@ -455,3 +455,21 @@ test('an image after the base-context task keeps the shared message split and le
         assert.equal(Object.hasOwn(image, 'strata_prefix'), false, 'images never move the pinned prefix');
     });
 });
+
+test('explicit cache usage wins over SSE telemetry, with missing counts remaining unverified', () => {
+    const messages = [{ role: 'system', content: 'system' }, { role: 'user', content: 'stable scene' }, { role: 'user', content: 'task' }];
+    const payload = { model: 'test', messages, strata_prefix: { messages: 1 } };
+    const prime = LLMClient.buildSharedPrefixPrimeRequest(payload, 'task');
+    assert.ok(prime);
+    for (const [usage, telemetry, expected] of [[null, 1000, true], [null, 100, false], [{ prompt_tokens_details: { cached_tokens: 0 } }, 1000, false], [null, null, false]]) {
+        LLMClient.resetSharedPrefixPrimeStateForTests();
+        LLMClient.recordSharedPrefixPrime(prime, { prompt_tokens: 1000 });
+        LLMClient.recordSharedPrefixPrimedResult(prime, usage, { contextCachedTokens: telemetry });
+        assert.equal(LLMClient.getSharedPrefixPrimeStateForTests().verified, expected);
+    }
+    LLMClient.recordSharedPrefixPrime(prime, { prompt_tokens: 1000 });
+    for (const changed of [{ ...payload, messages: [messages[0], { role: 'user', content: 'changed scene' }, messages[2]] }, { ...payload, tools: [{ type: 'function', function: { name: 'other' } }] }]) {
+        assert.equal(LLMClient.shouldSendSharedPrefixPrime(LLMClient.buildSharedPrefixPrimeRequest(changed, 'task')), true);
+    }
+    LLMClient.resetSharedPrefixPrimeStateForTests();
+});

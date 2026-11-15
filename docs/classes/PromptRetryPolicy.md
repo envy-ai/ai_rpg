@@ -13,8 +13,11 @@ transport errors. Its two callers retain their existing outer budgets and own
 strict response parsing, uniqueness and level/target checks. They retain exact
 correction feedback and complete attempt logs. Player partial cards stay local;
 NPC progression rolls/rebalancing and ability setters run only after acceptance.
-NPC required-addition mode retains three attempts, optional mode one, with empty
-optional results valid. Each logical conversation has one failure reporter;
+NPC positive-level-gain and required-addition modes use the configured total
+(three when unset); non-level optional mode keeps one attempt and a valid empty
+result. Valid new cards and progression allocations are retained locally during
+corrections; the already rendered base prompt is reused instead of reconstructed.
+Each logical conversation has one failure reporter;
 actual corrections increment its validation counter.
 Their manual correction messages also use [XmlRetryFeedback](XmlRetryFeedback.md)
 for an unclosed `<npcs>` root, while keeping their separate validation budgets

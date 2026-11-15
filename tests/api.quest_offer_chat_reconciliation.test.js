@@ -20,6 +20,86 @@ function createOffer(confirmationId, overrides = {}) {
     };
 }
 
+test('locking decisions updates linked rows atomically and leaves pending offers alone', () => {
+    const offers = [
+        createOffer('accepted', { status: 'accepted', questId: 'quest-1', chatEntryId: 'row-1' }),
+        createOffer('declined', { status: 'declined', chatEntryId: 'row-2' }),
+        createOffer('pending', { status: 'pending', chatEntryId: 'row-3' })
+    ];
+    const rows = offers.map((offer, index) => ({ id: `row-${index + 1}`, type: 'quest-offer',
+        confirmationId: offer.confirmationId, status: offer.status, decisionRevisable: true }));
+    const fixture = loadQuestOfferHelpers({ offers, initialChatHistory: rows });
+    fixture.sealQuestOfferDecisions({ questId: 'quest-1' });
+    assert.equal(fixture.chatHistory[0].decisionRevisable, false);
+    assert.equal(fixture.chatHistory[1].decisionRevisable, true);
+    assert.equal(fixture.chatHistory[2].decisionRevisable, true);
+    fixture.sealQuestOfferDecisions();
+    assert.equal(fixture.chatHistory[1].decisionRevisable, false);
+    assert.equal(fixture.chatHistory[2].decisionRevisable, true);
+    assert.equal(fixture.pendingOffers.length, 1);
+    assert.equal(fixture.broadcasts.length, 2);
+    const corrupt = loadQuestOfferHelpers({ offers: [offers[0]], initialChatHistory: [] });
+    assert.throws(() => corrupt.sealQuestOfferDecisions(), /linked chat offer is missing/i);
+    assert.equal(corrupt.pendingOffers.length, 1);
+});
+
+test('quest abandon seals only an existing allowed target', () => {
+    let handler;
+    const sealed = [];
+    const quests = new Map([['q1', { id: 'q1', name: 'Quest' }], ['main', { id: 'main', name: 'Main', questLineId: 'line', completed: false }]]);
+    const player = { getQuestById: id => quests.get(id), removeQuest: id => quests.delete(id) };
+    const context = { app: { delete(_path, fn) { handler = fn; } }, currentPlayer: player,
+        MainQuest: { getActive: () => ({ id: 'line', title: 'Plot' }) },
+        sealQuestOfferDecisions: value => sealed.push(value.questId), serializeNpcForClient: () => ({}) };
+    vm.createContext(context);
+    const start = apiSource.indexOf("        app.delete('/api/player/quests/:questId'");
+    const end = apiSource.indexOf('\n        app.', start + 1);
+    assert.ok(start >= 0 && end > start);
+    vm.runInContext(apiSource.slice(start, end), context);
+    const invoke = id => {
+        const result = {};
+        const res = { status(code) { result.status = code; return this; }, json(body) { result.body = body; return this; } };
+        handler({ params: { questId: id } }, res);
+        return result;
+    };
+    assert.equal(invoke('').status, 400);
+    assert.equal(invoke('missing').status, 404);
+    assert.equal(invoke('main').status, 409);
+    assert.deepEqual(sealed, []);
+    assert.equal(invoke('q1').body.success, true);
+    assert.deepEqual(sealed, ['q1']);
+});
+
+test('quest edit validates before sealing the exact edited quest', () => {
+    const Quest = require('../Quest.js');
+    let handler;
+    const sealed = [];
+    const quest = new Quest({ name: 'Editable', originLocationLevel: 1, relativeLevel: 0 });
+    try {
+        const player = { getQuestById: id => id === quest.id ? quest : null };
+        const context = { app: { post(_path, fn) { handler = fn; } }, currentPlayer: player, Quest,
+            questRewardBenefitRegistry: require('../QuestRewardBenefitRegistry.js').questRewardBenefitRegistry,
+            sealQuestOfferDecisions: value => sealed.push(value.questId), serializeNpcForClient: () => ({}) };
+        vm.createContext(context);
+        const start = apiSource.indexOf("        app.post('/api/quest/edit'");
+        const end = apiSource.indexOf("        app.post('/api/quests/:questId/complete'", start);
+        assert.ok(start >= 0 && end > start);
+        vm.runInContext(apiSource.slice(start, end), context);
+        const invoke = body => {
+            const result = {};
+            const res = { status(code) { result.status = code; return this; }, json(value) { result.body = value; return this; } };
+            handler({ body }, res);
+            return result;
+        };
+        assert.equal(invoke({ questId: quest.id, name: ' ' }).status, 400);
+        assert.deepEqual(sealed, []);
+        const updated = invoke({ questId: quest.id, name: 'Revised' });
+        assert.equal(updated.body.success, true, updated.body.error);
+        assert.deepEqual(sealed, [quest.id]);
+        assert.equal(quest.name, 'Revised');
+    } finally { Quest.clear(); }
+});
+
 function loadQuestOfferHelpers({ offers = [], initialChatHistory = [], currentLocation = 'loc-current' } = {}) {
     const start = apiSource.indexOf('        function appendPendingQuestOffersToChat({');
     const end = apiSource.indexOf('\n        const mergeEventArrays =', start);
@@ -30,10 +110,19 @@ function loadQuestOfferHelpers({ offers = [], initialChatHistory = [], currentLo
     const pendingOffers = offers.map(offer => ({ ...offer }));
     const chatHistory = initialChatHistory.map(entry => ({ ...entry }));
     const attachments = [];
+    const broadcasts = [];
     let nextEntryId = 1;
     const questConfirmationManager = {
         getPendingConfirmations() {
             return pendingOffers.map(offer => ({ ...offer, quest: { ...offer.quest } }));
+        },
+        getRevisableConfirmations() {
+            return pendingOffers.map(offer => ({ status: 'pending', ...offer, quest: { ...offer.quest } }));
+        },
+        sealDecisions({ questId = null } = {}) {
+            const sealed = pendingOffers.filter(offer => offer.status !== 'pending' && (!questId || offer.questId === questId));
+            for (const offer of sealed) pendingOffers.splice(pendingOffers.indexOf(offer), 1);
+            return sealed;
         },
         attachChatEntry(confirmationId, linkage) {
             const offer = pendingOffers.find(candidate => candidate.confirmationId === confirmationId);
@@ -64,6 +153,7 @@ function loadQuestOfferHelpers({ offers = [], initialChatHistory = [], currentLo
         Map,
         Set,
         TypeError,
+        Globals: { emitToClient: (...args) => broadcasts.push(args) },
         questConfirmationManager,
         chatHistory,
         currentPlayer: { currentLocation },
@@ -72,11 +162,14 @@ function loadQuestOfferHelpers({ offers = [], initialChatHistory = [], currentLo
     vm.createContext(context);
     vm.runInContext(`${apiSource.slice(start, end)}
 this.appendPendingQuestOffersToChat = appendPendingQuestOffersToChat;
-this.reconcilePendingQuestOfferChatEntries = reconcilePendingQuestOfferChatEntries;`, context);
+this.reconcilePendingQuestOfferChatEntries = reconcilePendingQuestOfferChatEntries;
+this.sealQuestOfferDecisions = sealQuestOfferDecisions;`, context);
 
     return {
         appendPendingQuestOffersToChat: context.appendPendingQuestOffersToChat,
         reconcilePendingQuestOfferChatEntries: context.reconcilePendingQuestOfferChatEntries,
+        sealQuestOfferDecisions: context.sealQuestOfferDecisions,
+        broadcasts,
         pendingOffers,
         chatHistory,
         attachments
@@ -119,6 +212,16 @@ test('confirmationIds filter rejects malformed and unknown confirmation referenc
         () => helpers.appendPendingQuestOffersToChat({ confirmationIds: ['missing-offer'] }),
         /was not found/
     );
+});
+
+test('repeated references to one pending offer create one inline row', () => {
+    const helpers = loadQuestOfferHelpers({ offers: [createOffer('shared-offer')] });
+    const collector = [];
+    const stored = helpers.appendPendingQuestOffersToChat({ confirmationIds: ['shared-offer', 'shared-offer'] }, collector);
+    assert.equal(stored.length, 1);
+    assert.equal(collector.length, 1);
+    assert.equal(helpers.chatHistory.length, 1);
+    assert.equal(helpers.appendPendingQuestOffersToChat({ confirmationIds: ['shared-offer'] }).length, 0);
 });
 
 test('reconciliation attaches an existing row, creates only missing rows, and is idempotent', () => {

@@ -1,0 +1,7 @@
+# SlopHistoryRefresh
+
+`SlopHistoryRefresh.js` owns one lazily created, unreferenced worker that prepares immutable history snapshots. Refresh requests are keyed by eligible history, NPC-name stopwords, and normalized configured n-gram entries. While one job runs, newer requests replace the pending job; only the currently desired key may publish. History replacement or game reset invalidates ready and pending snapshots. Worker errors are retained and surfaced as fatal host execution errors at the next required live baseline instead of accepting stale or empty history or asking the model to correct them. Server shutdown closes the worker.
+
+`createLiveDeslopControllerForPrompt` queues a refresh at controller creation, letting model prefill and planning overlap preparation. The first actual prose check takes a matching ready result or prepares the captured prompt-local baseline synchronously. The controller keeps that baseline through all candidate checks and rewinds; a later worker result is for another pass, never an in-place change to an active decision. Chat appends, edits, deletions, and history replacement queue coalesced refreshes. No worker request runs for each token, and there is no polling loop.
+
+A caller requesting a new synchronous baseline normally publishes its key over an older in-flight worker job. The active controller instead uses `publish: false` when resolving its already-captured payload. Its private baseline does not overwrite a newer queued refresh intended for the next controller.

@@ -58,6 +58,9 @@ function loadParseCraftingResultsResponse() {
         Utils,
         console,
         parseThingsXml,
+        parseItemBatchPlan: require('../ItemBatchGenerationPlan.js').parseItemBatchPlan,
+        Thing: require('../Thing.js'),
+        assertCanonicalItemNamesAllowed() {},
         sanitizeForXml,
         directChildText(node, tagName) {
             const child = Array.from(node.childNodes).find(entry => entry.nodeType === 1 && entry.tagName === tagName);
@@ -93,8 +96,6 @@ const baseOutcomeXml = `
         <item>
           <name>Planted Onion Row</name>
           <count>1</count>
-          <description>A neat row of onion sets.</description>
-          <slot>N/A</slot>
           <rarity>Common</rarity>
         </item>
       </itemsCrafted>
@@ -109,7 +110,7 @@ test('craft result XML preserves selected source IDs, quantities and output stac
         const xml = `<response><craftingResults><result><level>success</level>
           <itemsConsumed><item><thingId>iron_1</thingId><quantity>3</quantity></item>
           <item><thingId>iron_2</thingId><quantity>1</quantity></item></itemsConsumed>
-          <itemsCrafted><item><name>Iron bar</name><count>2</count></item></itemsCrafted>
+          <itemsCrafted><item><name>Iron bar</name><count>2</count><rarity>Common</rarity></item></itemsCrafted>
           <timeTaken>10 minutes</timeTaken></result></craftingResults></response>`;
         const result = (await parseCraftingResultsResponse(xml)).get('success');
         assert.deepEqual(JSON.parse(JSON.stringify(result.consumedItems)), [
@@ -144,7 +145,6 @@ test('success-degree craft parsing fills omitted result fields from the base out
       <item>
         <name>Blessed Onion Row</name>
         <count>1</count>
-        <description>A better row of onion sets.</description>
         <rarity>Uncommon</rarity>
       </item>
     </result>
@@ -162,8 +162,7 @@ test('success-degree craft parsing fills omitted result fields from the base out
             ['Wild Onion', 'Primordial Leaf Compost']
         );
         assert.equal(result.itemsRecovered[0]?.name, 'Blessed Onion Row');
-        assert.equal(result.itemsRecovered[0]?.rarity, 'Uncommon');
-        assert.equal(result.itemsRecovered[0]?.slot, 'N/A');
+        assert.equal(result.itemsRecovered[0]?.rarity, 'uncommon');
     } finally {
         restore();
     }
@@ -272,6 +271,28 @@ test('degree prompt retries a marked completion failure and invalid selected out
     } finally { h.restore(); }
 });
 
+test('processing success-degree retries partial and missing selected consumption before accepting the full batch', async () => {
+    const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
+    const start = source.indexOf('        function validateCraftSelectedQuantity(');
+    const end = source.indexOf('        function resolveCraftConsumedThings(', start);
+    assert.ok(start >= 0 && end > start);
+    const resolve = vm.runInNewContext(`${source.slice(start, end)}\nresolveCraftConsumption;`, { Array, Map, Set, Number, Error, TypeError });
+    const slotItems = [{ thing: { id: 'ore', name: 'Ore', count: 9 }, quantity: 3 }];
+    const xml = consumed => `<response><craftingResults><result><level>major_success</level><itemsConsumed>${consumed}</itemsConsumed><itemsCrafted/><timeTaken>1 minute</timeTaken></result></craftingResults></response>`;
+    const item = quantity => `<item><thingId>ore</thingId><quantity>${quantity}</quantity></item>`;
+    const responses = [xml(item(2)), xml(''), xml(item(3))];
+    const requests = [];
+    const h = loadDegreePromptHelper({ complete: async request => { requests.push(request); return responses.shift(); } });
+    try {
+        const result = await h.render({ baseContext: {}, baseOutcomeXml: xml(item(3)), successOrFailure: 'major_success', mode: 'process', selectedInputQuantities: true,
+            validateResults: ({ selectedResult }) => resolve({ slotItems, consumedItems: selectedResult.consumedItems, mode: 'process', resultLevel: 'major_success' }) });
+        assert.equal(requests.length, 3);
+        assert.equal(result.results.get('major_success').consumedItems[0].quantity, 3);
+        for (const request of requests.slice(1)) assert.match(request.messages.at(-1).content, /ore.*quantity/i);
+        assert.equal(slotItems[0].thing.count, 9);
+    } finally { h.restore(); }
+});
+
 test('degree prompt does not retry cancellation, unrelated completion failures, or exhausted guard failures', async () => {
     for (const error of [Object.assign(new Error('cancelled'), { code: 'PROMPT_CANCELLED' }), new Error('configuration failed')]) {
         let calls = 0;
@@ -287,7 +308,7 @@ test('degree prompt does not retry cancellation, unrelated completion failures, 
 });
 
 test('degree helper selects the proper schema for every crafting mode and leaves extensions lazy', async () => {
-    const cases = [['craft', 'craftingResults', 'craft-success-degree.schema.xml'], ['process', 'craftingResults', 'craft-success-degree.schema.xml'], ['repair', 'craftingResults', 'craft-success-degree.schema.xml'], ['upgrade', 'craftingResults', 'craft-success-degree.schema.xml'], ['salvage', 'salvageResults', 'salvage-success-degree.schema.xml'], ['harvest', 'harvestResults', 'harvest-success-degree.schema.xml']];
+    const cases = [['craft', 'craftingResults', 'craft-success-degree-v3.schema.xml'], ['process', 'craftingResults', 'craft-success-degree-v3.schema.xml'], ['repair', 'craftingResults', 'craft-success-degree-v3.schema.xml'], ['upgrade', 'craftingResults', 'craft-success-degree-v3.schema.xml'], ['salvage', 'salvageResults', 'salvage-success-degree-v3.schema.xml'], ['harvest', 'harvestResults', 'harvest-success-degree-v3.schema.xml']];
     const requests = [];
     const h = loadDegreePromptHelper({ complete: async options => { requests.push(options); const wrapper = cases.find(row => row[0] === options.metadataLabel.replace('craft_success_degree_', ''))[1]; return `<response><${wrapper}><result><level>success</level></result></${wrapper}></response>`; } });
     try {

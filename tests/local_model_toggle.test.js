@@ -278,3 +278,11 @@ test('concurrent status calls share one inspection at the same lifecycle revisio
     assert.equal((await first).state, 'running');
     assert.equal((await second).state, 'running');
 });
+
+test('inconclusive status does not clear an earlier genuine failure until verified readiness', async () => {
+    const h = harness(); const failure = new Error('owned service identity mismatch'); let calls = 0;
+    h.controller.inspect = async () => { if (++calls === 1) throw failure; if (calls === 2) { const error = new Error('slow probe'); error.code = 'LOCAL_LLM_STATUS_TIMEOUT'; throw error; } return true; };
+    const failed = await h.controller.getStatus(); assert.equal(failed.state, 'error'); assert.match(failed.error.message, /identity mismatch/);
+    const inconclusive = await h.controller.getStatus(); assert.equal(inconclusive.state, 'error'); assert.match(inconclusive.error.message, /identity mismatch/);
+    const ready = await h.controller.getStatus(); assert.equal(ready.state, 'running'); assert.equal(ready.error, null);
+});

@@ -308,6 +308,7 @@ class LLMClient {
     static #tinyBrainXmlRepetitionContext = new AsyncLocalStorage();
     static #tinyBrainToolSchemaContext = new AsyncLocalStorage();
     static #xmlOutputContext = new AsyncLocalStorage();
+    static #capturedPromptExecutionScopes = new WeakMap();
     static #forcedOutputFixtureSource = null;
     static #forcedOutputFixtureData = null;
     static #forcedOutputLabelCounters = new Map();
@@ -2044,8 +2045,11 @@ class LLMClient {
         // Nothing between the pin and the task: the pin already covers the shared part.
         if (taskIndex <= pinned) return null;
         const messages = payload.messages.slice(0, taskIndex);
-        const primePayload = { ...payload, messages, stream: false, max_tokens: 1 };
+        const streamProgress = payload.stream === true && payload.return_progress === true;
+        const primePayload = { ...payload, messages, stream: streamProgress, max_tokens: 1 };
         for (const key of ['stream_options', 'max_completion_tokens', 'n', 'strata_checkpoint']) delete primePayload[key];
+        if (streamProgress) primePayload.stream_options = { include_usage: true };
+        else delete primePayload.return_progress;
         const key = require('crypto').createHash('sha256').update(JSON.stringify({
             model: payload.model ?? null,
             messages,
@@ -2055,6 +2059,51 @@ class LLMClient {
             strata_prefix: payload.strata_prefix
         })).digest('hex');
         return { key, payload: primePayload, transcriptKey: LLMClient.#hashMessages(payload.messages.slice(0, taskIndex + 1)) };
+    }
+
+    static async #consumeSharedPrefixPrimeStream(stream, { signal, onContextProgress }) {
+        if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
+            throw new Error('Shared-prefix priming expected an SSE response stream.');
+        }
+        const decoder = new StringDecoder('utf8');
+        let buffer = '';
+        let usage = null;
+        const processLine = line => {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:')) return;
+            const text = trimmed.slice(5).trim();
+            if (!text || text === '[DONE]') return;
+            let parsed;
+            try { parsed = JSON.parse(text); }
+            catch (cause) { throw new Error('Shared-prefix priming received invalid SSE JSON.', { cause }); }
+            if (parsed?.error) {
+                throw new Error(`Shared-prefix priming failed: ${parsed.error.message || JSON.stringify(parsed.error)}`);
+            }
+            if (Object.prototype.hasOwnProperty.call(parsed || {}, 'prompt_progress')) {
+                onContextProgress(parsed.prompt_progress);
+            }
+            if (parsed?.usage && typeof parsed.usage === 'object') usage = parsed.usage;
+            // The priming token is not output from the user's completion.
+        };
+        const abort = () => stream.destroy(signal.reason instanceof Error ? signal.reason : new Error('Shared-prefix priming cancelled.'));
+        if (signal?.aborted) {
+            abort();
+        } else {
+            signal?.addEventListener('abort', abort, { once: true });
+        }
+        try {
+            for await (const chunk of stream) {
+                buffer += decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'));
+                const lines = buffer.split('\n');
+                buffer = lines.pop() || '';
+                for (const line of lines) processLine(line);
+            }
+            buffer += decoder.end();
+            if (buffer) processLine(buffer);
+            return usage;
+        } finally {
+            signal?.removeEventListener('abort', abort);
+        }
     }
 
     static shouldSendSharedPrefixPrime(prime) {
@@ -2081,12 +2130,16 @@ class LLMClient {
 
     // After a primed prompt: keep skipping the prime only while Strata reports
     // that it actually resumed at (or past) the primed checkpoint.
-    static recordSharedPrefixPrimedResult(prime, usage) {
+    static recordSharedPrefixPrimedResult(prime, usage, { contextCachedTokens = null } = {}) {
         const state = LLMClient.#sharedPrefixPrimeState;
         if (!prime || state.key !== prime.key) return;
-        const cached = Number(usage?.prompt_tokens_details?.cached_tokens);
+        const usageCachedTokens = usage?.prompt_tokens_details?.cached_tokens;
+        const cached = usageCachedTokens === undefined || usageCachedTokens === null
+            ? contextCachedTokens
+            : usageCachedTokens;
         // The prime's own count includes its assistant header; allow that slack.
-        const reachedCheckpoint = Number.isFinite(cached) && state.tokens > 0 && cached >= state.tokens - 32;
+        const reachedCheckpoint = typeof cached === 'number' && Number.isFinite(cached)
+            && cached >= 0 && state.tokens > 0 && cached >= state.tokens - 32;
         LLMClient.#sharedPrefixPrimeState = { ...state, verified: reachedCheckpoint };
     }
 
@@ -2795,6 +2848,63 @@ class LLMClient {
             LLMClient.#completionCassetteSemaphore.release(state.completionCassettePermit);
             state.completionCassettePermit = null;
         }
+    }
+
+    static #promptExecutionContexts() {
+        return [
+            LLMClient.#promptQueueReservationContext,
+            LLMClient.#promptQueueRequestContext,
+            LLMClient.#promptProgressGroupContext,
+            LLMClient.#tinyBrainToolSchemaContext,
+            LLMClient.#tinyBrainXmlRepetitionContext,
+            LLMClient.#xmlOutputContext
+        ];
+    }
+
+    static #runPromptExecutionScope(stores, callback) {
+        if (typeof callback !== 'function') {
+            throw new TypeError('Prompt execution scope requires a callback.');
+        }
+        const contexts = LLMClient.#promptExecutionContexts();
+        const run = index => index === contexts.length
+            ? callback()
+            : contexts[index].run(stores[index], () => run(index + 1));
+        return run(0);
+    }
+
+    static withDetachedPromptScope(callback) {
+        // Independent deferred work must queue normally, rather than borrowing
+        // the reservation or UI/tool state of whichever caller scheduled it.
+        // This changes async inheritance only; the parent's permits stay held.
+        return LLMClient.#runPromptExecutionScope([null, null, null, null, null, null], callback);
+    }
+
+    static capturePromptExecutionScope() {
+        const stores = LLMClient.#promptExecutionContexts().map(context => context.getStore() ?? null);
+        const requireCapturedScope = scope => {
+            const captured = LLMClient.#capturedPromptExecutionScopes.get(scope);
+            if (!captured) throw new TypeError('Expected a native captured prompt execution scope.');
+            return captured;
+        };
+        const scope = Object.freeze({
+            isCompatibleWith(other) {
+                const otherStores = requireCapturedScope(other);
+                return stores.every((store, index) => store === otherStores[index]);
+            },
+            run(callback) {
+                const captured = requireCapturedScope(scope);
+                const reservation = captured[0];
+                if (reservation) {
+                    const state = LLMClient.#promptQueueReservationStates.get(reservation);
+                    if (!state || state.released) throw new Error('Captured prompt execution scope has a released queue reservation.');
+                    if (state.cancelled) throw LLMClient.#createPromptCancellationError(state.cancellationReason);
+                    if (state.yielded) throw new Error('Captured prompt execution scope has a yielded queue reservation.');
+                }
+                return LLMClient.#runPromptExecutionScope(captured, callback);
+            }
+        });
+        LLMClient.#capturedPromptExecutionScopes.set(scope, stores);
+        return scope;
     }
 
     static async withPromptQueueReservation(callback) {
@@ -8172,25 +8282,58 @@ class LLMClient {
                             completionObservation.transportFinished();
                         } else {
                             const axiosOptions = { ...attemptRuntime.baseAxiosOptions, signal: controller.signal };
-                            if (payload.stream) {
+                            const resetStartTimer = () => {
+                                if (!payload.stream) return;
+                                if (startTimer) clearTimeout(startTimer);
                                 startTimer = setTimeout(() => {
                                     controller.abort(new Error('Stream start timeout'));
                                 }, streamStartTimeoutMs);
-                            }
+                                const progressEntry = LLMClient.#streamProgress.active.get(streamTrackerId);
+                                if (progressEntry) {
+                                    progressEntry.startDeadline = Date.now() + streamStartTimeoutMs;
+                                    progressEntry.continueDeadline = null;
+                                }
+                            };
                             LLMClient.#assertTinyBrainToolSchema(payload, activeToolSchema);
                             sharedPrefixPrime = attemptRuntime.sharedPrefixPrimeEnabled
                                 ? LLMClient.buildSharedPrefixPrimeRequest(payload, sharedPrefixTaskContent)
                                 : null;
                             if (LLMClient.shouldSendSharedPrefixPrime(sharedPrefixPrime)) {
                                 // Same semaphore permit as the prompt itself, so nothing runs in between.
-                                const primeResponse = await axios.post(resolvedEndpoint, sharedPrefixPrime.payload,
-                                    { ...attemptRuntime.baseAxiosOptions, signal: controller.signal });
-                                if (primeResponse?.status !== undefined && primeResponse.status >= 400) {
-                                    throw new Error(`Shared-prefix checkpoint priming failed: HTTP ${primeResponse.status}.`);
+                                if (sharedPrefixPrime.payload.stream) {
+                                    resetStartTimer();
+                                } else {
+                                    const progressEntry = LLMClient.#streamProgress.active.get(streamTrackerId);
+                                    if (progressEntry) progressEntry.startDeadline = null;
                                 }
-                                LLMClient.recordSharedPrefixPrime(sharedPrefixPrime, primeResponse?.data?.usage);
+                                const primeResponse = await axios.post(resolvedEndpoint, sharedPrefixPrime.payload,
+                                    { ...attemptRuntime.baseAxiosOptions, signal: controller.signal,
+                                        responseType: sharedPrefixPrime.payload.stream ? 'stream' : undefined,
+                                        timeout: sharedPrefixPrime.payload.stream ? undefined : resolvedTimeout });
+                                if (primeResponse?.status !== undefined && primeResponse.status >= 400) {
+                                    const error = new Error(`Shared-prefix checkpoint priming failed: HTTP ${primeResponse.status}.`);
+                                    error.response = primeResponse;
+                                    throw error;
+                                }
+                                const primeUsage = sharedPrefixPrime.payload.stream
+                                    ? await LLMClient.#consumeSharedPrefixPrimeStream(primeResponse.data, {
+                                        signal: controller.signal,
+                                        onContextProgress: progress => {
+                                            LLMClient.#trackStreamContextProgress(streamTrackerId, progress);
+                                            resetStartTimer();
+                                        }
+                                    })
+                                    : primeResponse?.data?.usage;
+                                LLMClient.recordSharedPrefixPrime(sharedPrefixPrime, primeUsage);
                                 LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+                                const progressEntry = LLMClient.#streamProgress.active.get(streamTrackerId);
+                                if (progressEntry) {
+                                    progressEntry.contextProgress = null;
+                                    progressEntry.contextProgressFraction = null;
+                                    LLMClient.#broadcastProgress(false, { force: true });
+                                }
                             }
+                            resetStartTimer();
                             // Any request on this endpoint replaces Strata's live session.
                             LLMClient.recordSharedPrefixRequestSent(sharedPrefixPrime);
                             markTransportStarted(Boolean(payload.stream));
@@ -8241,6 +8384,7 @@ class LLMClient {
                         const streamToolCallMap = new Map();
                         let streamFinishReason = null;
                         let streamUsage = null;
+                        let streamContextCachedTokens = null;
                         let timer = null;
                         let settled = false;
                         let streamCompletionNotified = false;
@@ -8307,6 +8451,7 @@ class LLMClient {
                                     content: liveSchemaCompletion?.responseText ?? assembled,
                                     toolCalls,
                                     usage: streamUsage,
+                                    contextCachedTokens: streamContextCachedTokens,
                                     finishReason: streamFinishReason
                                 });
                             } catch (error) {
@@ -8433,6 +8578,9 @@ class LLMClient {
                                 if (attemptRuntime.contextProgressEnabled && !streamGeneratedOutputStarted
                                     && Object.prototype.hasOwnProperty.call(parsed || {}, 'prompt_progress')) {
                                     LLMClient.#trackStreamContextProgress(streamId, parsed.prompt_progress);
+                                    if (parsed.prompt_progress.cache !== undefined) {
+                                        streamContextCachedTokens = parsed.prompt_progress.cache;
+                                    }
                                     resetTimer(streamStartTimeoutMs);
                                 }
                                 const firstChoice = parsed?.choices?.[0] || null;
@@ -8598,7 +8746,9 @@ class LLMClient {
                             ? { ...streamResult.usage }
                             : null;
                         responseFinishReason = streamResult.finishReason || null;
-                        if (sharedPrefixPrime) LLMClient.recordSharedPrefixPrimedResult(sharedPrefixPrime, responseUsage);
+                        if (sharedPrefixPrime) LLMClient.recordSharedPrefixPrimedResult(sharedPrefixPrime, responseUsage, {
+                            contextCachedTokens: streamResult.contextCachedTokens
+                        });
                         if (responseUsage && Number.isFinite(responseUsage.total_tokens)) {
                             lastTotalTokens = responseUsage.total_tokens;
                         }

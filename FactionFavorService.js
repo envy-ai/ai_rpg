@@ -228,7 +228,7 @@ function computeRivalPenalties({ faction, player, location, deps, basePenalty })
  * fails. The cooldown is recorded only after the effect and rival penalties
  * succeed, so a failure there leaves the favor usable.
  */
-async function activate({ request, player, location, worldMinute, config, deps }) {
+async function activate({ request, player, location, worldMinute, config, deps, beforeApply = null }) {
     const settings = resolveConfig(config);
     if (!settings.enabled) {
         throw new Error('Faction favors are disabled (faction_favors.enabled is false).');
@@ -265,6 +265,10 @@ async function activate({ request, player, location, worldMinute, config, deps }
     };
     const handler = favor.effect ? FactionFavorEffectRegistry.get(favor.effect.type) : null;
     const plan = handler ? handler.prepare(favor.effect, effectContext) : null;
+    if (beforeApply !== null) {
+        if (typeof beforeApply !== 'function') throw new Error('Faction favor beforeApply must be a function when provided.');
+        beforeApply();
+    }
     let effectResult = null;
     if (handler) {
         try {

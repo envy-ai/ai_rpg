@@ -1,0 +1,3 @@
+<things>
+  <item optional="true" multiple="true" ref="location-thing-variant-v3.schema.xml"/>
+</things>

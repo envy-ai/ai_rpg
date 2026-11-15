@@ -255,7 +255,7 @@ test('location thing generation retries strict responses with parser feedback an
   assert.match(generationSource, /messages:\s*completionMessages/);
   assert.match(
     generationSource,
-    /xmlSchema:\s*'things.schema.xml'/,
+    /xmlSchema:\s*'location-things-v3.schema.xml'/,
     'location thing generation must validate the <things> root emitted by its prompt',
   );
   assert.doesNotMatch(

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const nunjucks = require('nunjucks');
+const vm = require('node:vm');
 
 const promptSource = fs.readFileSync(
     path.join(__dirname, '..', 'prompts', '_includes', 'housekeeping.njk'),
@@ -63,4 +64,51 @@ test('housekeeping prompt renders every field from multiple turn records', () =>
     assert.match(rendered, /<eventText>The latch breaks\.<\/eventText>/);
     assert.match(rendered, /<playerAction>Enter the yard\.<\/playerAction>/);
     assert.match(rendered, /including the current turn/);
+});
+
+test('native housekeeping prompt includes only current player and turn pending offers, escaped as XML', async () => {
+    const Player = require('../Player.js');
+    const QuestConfirmationManager = require('../QuestConfirmationManager.js');
+    const priorGetById = Player.getById;
+    const players = ['player-current', 'player-other'].map(id => ({ id, addQuest() {}, removeQuest() {} }));
+    Player.getById = id => players.find(player => player.id === id) || null;
+    try {
+        const manager = new QuestConfirmationManager();
+        const create = (playerId, requestId, name, extra = {}) => manager.requestConfirmation({ playerId, requestId,
+            quest: { name, description: 'Offer.', objectives: [{ description: 'Find <red> & blue', optional: true }], originLocationLevel: 1, relativeLevel: 0, ...extra } });
+        const current = create('player-current', 'turn-now', 'Find <node> & return');
+        const repeated = create('player-current', 'turn-now', '  FIND <NODE> & RETURN  ', { description: 'Duplicate changed text.' });
+        assert.equal(repeated.confirmationId, current.confirmationId);
+        create('player-current', 'turn-old', 'OLD_OFFER_SENTINEL');
+        create('player-other', 'turn-now', 'OTHER_PLAYER_SENTINEL');
+        const resolved = create('player-current', 'turn-now', 'RESOLVED_SENTINEL');
+        manager.resolveConfirmation({ confirmationId: resolved.confirmationId, clientId: 'test', accepted: false });
+        const source = fs.readFileSync(path.join(__dirname, '..', 'api.js'), 'utf8');
+        const start = source.indexOf('async function startHousekeepingPrompt(');
+        const end = source.indexOf('\n        async function finishHousekeepingPrompt(', start);
+        assert.ok(start >= 0 && end > start);
+        const env = nunjucks.configure(path.join(__dirname, '..', 'prompts'), { autoescape: false, noCache: true });
+        require('../nunjucks_filters.js').addXmlTextFilter(env);
+        const sandbox = {
+            config: { ai: {} }, currentPlayer: { id: 'player-current', currentLocation: 'loc' }, questConfirmationManager: manager,
+            requireLocationId: value => value, Events: { resolveHousekeepingInterval: () => 1 }, chatHistory: [],
+            buildHousekeepingTurnHistory: () => ({ turns: [], mode: 'initial-interval' }),
+            getLastHousekeepingTurnId: () => null, getLastHousekeepingTurnTimestamp: () => null,
+            formatHousekeepingCurrentEventText: () => '', prepareBasePromptContext: async () => ({}),
+            promptEnv: { render: (_name, values) => env.render('_includes/housekeeping.njk', values) },
+            parseXMLTemplate: rendered => ({ systemPrompt: 'system', generationPrompt: rendered }),
+            LLMClient: { chatCompletion: async () => '<housekeeping/>' }, wrapHousekeepingDeferredError: error => { throw error; }
+        };
+        const run = vm.runInNewContext(`${source.slice(start, end)}\nstartHousekeepingPrompt;`, sandbox);
+        const pending = await run({ stream: { requestId: 'turn-now' } });
+        const prompt = pending.requestOptions.messages[1].content;
+        assert.equal((prompt.match(/<confirmationId>/g) || []).length, 1);
+        assert.match(prompt, /Find &lt;node&gt; &amp; return/);
+        assert.match(prompt, /Find &lt;red&gt; &amp; blue/);
+        assert.match(prompt, /<optional>true<\/optional>/);
+        assert.match(prompt, /Do not create or suggest another quest for the same pending offer/);
+        assert.doesNotMatch(prompt, /OLD_OFFER_SENTINEL|OTHER_PLAYER_SENTINEL|RESOLVED_SENTINEL|Duplicate changed text/);
+        const withoutRequest = await run({ stream: {} });
+        assert.doesNotMatch(withoutRequest.requestOptions.messages[1].content, /<currentTurnPendingQuestOffers>/);
+    } finally { Player.getById = priorGetById; }
 });

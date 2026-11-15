@@ -67,6 +67,7 @@ class Thing {
   static #checksumExcludedTopLevelKeys = new Set([
     'id',
     'count',
+    'imageId',
     'imagePrompt',
     'createdAt',
     'lastUpdated'
@@ -83,6 +84,10 @@ class Thing {
     'containerid',
     'container_id',
     'count',
+    'imageid',
+    'image_id',
+    'imageprompt',
+    'image_prompt',
     'unscaledattributebonuses',
     'inventoryownerid',
     'inventory_owner_id',
@@ -1960,12 +1965,15 @@ class Thing {
     this.#registered = false;
   }
 
-  replaceStateFrom(candidate, { preserveCreatedAt = true } = {}) {
+  replaceStateFrom(candidate, { preserveCreatedAt = true, restoreLastUpdated = false } = {}) {
     if (!(candidate instanceof Thing)) {
       throw new TypeError('Thing.replaceStateFrom requires a Thing candidate.');
     }
     if (typeof preserveCreatedAt !== 'boolean') {
       throw new TypeError('Thing.replaceStateFrom preserveCreatedAt must be a boolean.');
+    }
+    if (typeof restoreLastUpdated !== 'boolean') {
+      throw new TypeError('Thing.replaceStateFrom restoreLastUpdated must be a boolean.');
     }
     const techniqueGrants = Technique.normalizeGrants(candidate.#techniqueGrants, this.#id);
     this.#validateTechniqueGrants(techniqueGrants, { checkUnique: this.#registered });
@@ -2009,8 +2017,10 @@ class Thing {
     this.#discoveryDifficulty = candidate.#discoveryDifficulty;
     this.#extensionFields = JSON.parse(JSON.stringify(candidate.#extensionFields || {}));
     this.#createdAt = preserveCreatedAt ? previousCreatedAt : candidate.#createdAt;
-    this.#lastUpdated = new Date().toISOString();
     this.#syncFieldsToMetadata();
+    // Field-registry boolean setters used by the metadata sync update the
+    // modification timestamp. Restore it only after the full sync on rollback.
+    this.#lastUpdated = restoreLastUpdated ? candidate.#lastUpdated : new Date().toISOString();
 
     if (this.#registered) {
       Thing.#addThingToNameIndex(this);
@@ -2822,6 +2832,20 @@ class Thing {
     }
     this.#lastUpdated = new Date().toISOString();
     return this.getInventoryItems();
+  }
+
+  captureInventoryOrderRollback() {
+    const ordered = [...this.#containedThingIds];
+    const identities = new Map(ordered.map(id => [id, Thing.getById(id)]));
+    const lastUpdated = this.#lastUpdated;
+    return () => {
+      if (ordered.length !== this.#containedThingIds.size
+          || ordered.some(id => !this.#containedThingIds.has(id) || Thing.getById(id) !== identities.get(id))) {
+        throw new Error('Container inventory membership or object identity changed before rollback ordering.');
+      }
+      this.#containedThingIds = new Set(ordered);
+      this.#lastUpdated = lastUpdated;
+    };
   }
 
   getStatusEffects() {

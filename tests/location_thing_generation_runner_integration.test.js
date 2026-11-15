@@ -36,7 +36,7 @@ test('location roster retains its queue slot through native item-family resoluti
     let releaseRoster, notifyRoster;
     const gate = new Promise(resolve => { releaseRoster = resolve; });
     const ready = new Promise(resolve => { notifyRoster = resolve; });
-    const plan = '<thingsPlan><item><name>Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity><description>A stamped seal.</description></item></thingsPlan>';
+    const plan = '<thingsPlan><item><name>Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity></item></thingsPlan>';
     const final = '<things><item><name>Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity><description>A stamped seal.</description></item></things>';
     Globals.baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'location-things-'));
     Globals.config = { ...(oldConfig || {}), soft_quest_limit: 10, extra_system_instructions: '', max_tool_calls: 4, max_concurrent_requests_all_models: 1, ai: { ...(oldConfig?.ai || {}), tinybrain: true, retryAttempts: 0, max_concurrent_requests: 1, backend: 'openai_compatible', endpoint: 'https://example.invalid', apiKey: 'fixture', model: 'location-queue-fixture', stream: false, supress_seed: true } };
@@ -66,12 +66,12 @@ test('location roster retains its queue slot through native item-family resoluti
             getGameLocations: () => new Map(), getFactions: () => new Map(), getRegionsMap: () => new Map(), getPendingRegionStubs: () => new Map() });
         const completionStart = serverSource.indexOf('async function runGenerationPromptCompletion('), completionEnd = serverSource.indexOf('\nfunction formatGenerationPromptMessageForLog(', completionStart);
         const runGenerationPromptCompletion = new Function('LLMClient', 'getGenerationPromptToolDefinitions', 'getGenerationPromptToolRuntime', `${serverSource.slice(completionStart, completionEnd)}; return runGenerationPromptCompletion;`)(LLMClient, () => getChatToolDefinitions().slice(0, 1), () => runtime);
-        const familyStart = serverSource.indexOf('function itemFamilyPromptInputError('), familyEnd = serverSource.indexOf('\nfunction markItemReuseProvenance(', familyStart);
-        const authorFamily = new Function('promptEnv', 'parseXMLTemplate', 'prepareBasePromptContext', 'getLorebookManager', 'itemReuseSeedXml', 'Thing', 'attributeDefinitionsForPrompt', 'getGearSlotTypes', 'getThingGeneratorPromptFields', 'getModGenerationPromptInstructions', 'runPromptWithParseRetries', 'resolveConfiguredPromptMaxAttempts', 'LLMClient', 'config', 'runGenerationPromptCompletion', 'Utils', 'formatGenerationPromptMessageForLog', `${serverSource.slice(familyStart, familyEnd)}; return authorStandardItemFamily;`)(
-            { render: () => 'family-rendered' }, () => ({ systemPrompt: 'family-system', generationPrompt: 'FAMILY_REQUEST' }), () => ({}), () => null, () => '',
-            { getAllRarityDefinitions: () => rarityDefinitions }, {}, () => [], () => [], () => [],
-            require('../PromptRetryPolicy.js').runPromptWithParseRetries, require('../PromptRetryPolicy.js').resolveConfiguredPromptMaxAttempts,
-            LLMClient, Globals.config, runGenerationPromptCompletion, Utils, message => message.content);
+        // The family author is a queued completion here; native family parsing and
+        // validation are independently covered by server.item_family_authoring_v3.
+        const authorFamily = async ({ name }) => {
+            await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'FAMILY_REQUEST' }], metadataLabel: 'item_family', validateXML: false, throwOnError: true, retryAttempts: 0, output: 'silent' });
+            return { name, minimumRarity: 'common', maximumRarity: 'common', rarities: ['common'], variants: [{ name, rarity: 'common', itemOrScenery: 'item', description: 'A stamped seal.' }] };
+        };
         const session = new ItemReuseService({ rarityDefinitions, authorFamily }).createSession();
         const populationStart = serverSource.indexOf('async function runLocationPopulationTasks('), populationEnd = serverSource.indexOf('\nasync function generateOwnedLocationThingsForLocation(', populationStart);
         assert.ok(populationStart >= 0 && populationEnd > populationStart);
@@ -84,7 +84,7 @@ test('location roster retains its queue slot through native item-family resoluti
                     const approved = parseLocationThingsPlan(response, { itemCount: 1, sceneryCount: 0, rarityList: { items: { common: 1 }, scenery: {} }, rarityDefinitions });
                     const { unresolvedPlan } = await resolveItemBatchRoster(session, approved, [], { withNestedPrompt: parseContext.withNestedPrompt });
                     return { value: unresolvedPlan };
-                } }, finalParser: response => ({ value: parseLocationThingsDocument(response) }),
+                } }, resultBuilders: { location_things_catalogue_result: () => '<catalogueThings/>' }, finalParser: response => ({ value: parseLocationThingsDocument(response) }),
                 complete: async stage => {
                     const aiResponse = await LLMClient.chatCompletion({ messages: stage.messages, queueReservation: stage.queueReservation, metadataLabel: 'location_things_generation', validateXML: false, throwOnError: true, retryAttempts: 0, output: 'silent' });
                     return { aiResponse, conversationMessages: [...stage.messages, { role: 'assistant', content: aiResponse }], toolInvocations: [] };
@@ -97,7 +97,7 @@ test('location roster retains its queue slot through native item-family resoluti
         releaseRoster();
         await owned;
         assert.equal(await contender, 'done');
-        assert.deepEqual(calls, ['roster', 'family', 'final', 'npc', 'competitor']);
+        assert.deepEqual(calls, ['roster', 'family', 'npc', 'competitor']);
     } finally { releaseRoster(); ItemCatalogue.clear(); axios.post = oldPost; LLMClient.logPrompt = oldLog; Globals.config = oldConfig; fs.rmSync(Globals.baseDir, { recursive: true, force: true }); Globals.baseDir = oldBase; }
 });
 
@@ -135,7 +135,7 @@ test('real TinyBrain location Things runner retries each staged parser locally a
     };
     const malformedPlan = '<thingsPlan><item><name>incomplete roster</name>';
     const approvedPlanXml = '<thingsPlan>'
-        + '<item><name>Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity><description>A stamped seal.</description></item>'
+        + '<item><name>Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity></item>'
         + '<item><name>Bench</name><itemOrScenery>scenery</itemOrScenery><rarity>Common</rarity><description>A bench.</description></item>'
         + '</thingsPlan>';
     const malformedFinal = '<things><item><name>Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity><description>A stamped seal.</description></item>';

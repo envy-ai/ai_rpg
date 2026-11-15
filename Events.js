@@ -7,12 +7,17 @@ const TechniqueSelectionContext = require("./TechniqueSelectionContext.js");
 const ItemChargeEvents = require("./ItemChargeEvents.js");
 const { extractTinyBrainXmlResponse } = require("./TinyBrainXmlResponse.js");
 const Thing = require("./Thing.js");
+const ItemSelectionService = require('./ItemSelectionService.js');
 const { snapshot: snapshotItemForSummary, compose: composeItemSummary } = require("./public/js/item-summary-presentation.js");
 const { assertThingVisibleToPlayerForInteraction, revealHiddenExit } = require("./HiddenDiscovery.js");
 const Globals = require("./Globals.js");
 const Player = require("./Player.js");
 const { isActorDispositionHostile } = require("./DispositionHostility.js");
 const Quest = require("./Quest.js");
+const {
+    resolveQuestFactionReputationRewards,
+    parseQuestFactionReputationRewards,
+} = require("./QuestFactionReputationRewards.js");
 const Faction = require("./Faction.js");
 const Region = require("./Region.js");
 const { resolveEffectiveLocationDanger } = require("./LocationDanger.js");
@@ -3157,6 +3162,59 @@ class Events {
         )) || null;
     }
 
+    static _assertNewItemAppearanceName(node, location) {
+        const name = this._getXmlDirectChildText(node, "fullItemName");
+        if (!name) return; // The event field validator reports missing names.
+        const isExistingCanonicalItemName = this._deps?.isExistingCanonicalItemName;
+        const findThingByName = this._deps?.findThingByName;
+        if ((typeof isExistingCanonicalItemName === "function" && isExistingCanonicalItemName(name))
+            || (typeof findThingByName === "function" && findThingByName(name))
+            || (location && this._findSceneThingByExactName(location, name))) {
+            return; // A saved item's exact name is authoritative, even if now banned.
+        }
+        const getSlopWordList = this._deps?.getSlopWordList;
+        const getSlopWordsFromName = this._deps?.getSlopWordsFromName;
+        if (typeof getSlopWordList !== "function" || typeof getSlopWordsFromName !== "function") {
+            const error = new Error("Item appearance name validation requires configured slop-word helpers.");
+            error.fatalTinyBrainExecution = true;
+            throw error;
+        }
+        let words;
+        try {
+            words = getSlopWordList();
+        } catch (cause) {
+            const error = new Error("Item appearance could not load the configured slop-word list.", { cause });
+            error.fatalTinyBrainExecution = true;
+            throw error;
+        }
+        if (!Array.isArray(words) || !words.length) {
+            const error = new Error("Item appearance name validation requires a non-empty slop-word list.");
+            error.fatalTinyBrainExecution = true;
+            throw error;
+        }
+        let matches;
+        try {
+            matches = getSlopWordsFromName(name, new Set(words));
+        } catch (cause) {
+            const error = new Error("Item appearance name validation failed to inspect configured slop words.", { cause });
+            error.fatalTinyBrainExecution = true;
+            throw error;
+        }
+        if (!Array.isArray(matches)) {
+            const error = new Error("Item appearance slop-word matcher returned an invalid result.");
+            error.fatalTinyBrainExecution = true;
+            throw error;
+        }
+        if (matches.length) {
+            throw new Error(
+                `itemAppear/fullItemName ${JSON.stringify(name)} contains disallowed canonical item-name word(s): ${matches.join(", ")}. `
+                + "Choose a distinct name for this same item without those words in <itemAppear><fullItemName>, "
+                + "and update every linked item-name reference in this <events> response to that exact new name. "
+                + "Keep the other valid events and their facts; do not rename any existing saved item.",
+            );
+        }
+    }
+
     static _addQuantityToSceneThingStack(thing, quantity) {
         if (!thing) {
             return false;
@@ -4002,6 +4060,22 @@ class Events {
         };
     }
 
+    static mergePendingQuestOfferReferences(target, source) {
+        if (!Array.isArray(target) || !Array.isArray(source)) {
+            throw new TypeError('Pending quest offer references require arrays.');
+        }
+        const known = new Set(target.map(offer => offer?.confirmationId));
+        for (const offer of source) {
+            if (typeof offer?.confirmationId !== 'string' || !offer.confirmationId.trim()) {
+                throw new Error('Pending quest offer reference requires a confirmationId.');
+            }
+            if (known.has(offer.confirmationId)) continue;
+            target.push(offer);
+            known.add(offer.confirmationId);
+        }
+        return target;
+    }
+
     static _mergeOutcomeContextIntoAccumulator(outcomeContext, accumulator) {
         if (!outcomeContext || !accumulator) {
             return;
@@ -4021,7 +4095,7 @@ class Events {
         mergeArray("factionReputationChanges");
         mergeArray("dangerLevelChanges");
         mergeArray("questsAwarded");
-        mergeArray("pendingQuestOffers");
+        this.mergePendingQuestOfferReferences(accumulator.pendingQuestOffers, outcomeContext.pendingQuestOffers || []);
         mergeArray("questCompletionRewards", "questRewards");
         mergeArray("completedQuestObjectives", "questObjectivesCompleted");
         mergeArray("itemTriggeredStatusChanges");
@@ -5515,7 +5589,7 @@ class Events {
                             Array.isArray(followup.pendingQuestOffers) &&
                             followup.pendingQuestOffers.length
                         ) {
-                            pendingQuestOffers.push(...followup.pendingQuestOffers);
+                            this.mergePendingQuestOfferReferences(pendingQuestOffers, followup.pendingQuestOffers);
                         }
                         if (
                             Array.isArray(followup.questRewards) &&
@@ -6014,6 +6088,7 @@ class Events {
             const objectiveWasCompleted = objective.completed;
             const questWasComplete = quest.completed;
             if (!objectiveWasCompleted) {
+                Globals.sealQuestOfferDecisions?.({ questId: quest.id });
                 objective.completed = true;
             }
             const questIsComplete = quest.completed;
@@ -6057,6 +6132,7 @@ class Events {
             this.logQuestRewardTrace(rewardStage, questTrace);
             let rewardApplicationComplete = false;
             try {
+                Globals.sealQuestOfferDecisions?.({ questId: quest.id });
                 const rewardBenefits = Quest.normalizeRewardBenefits(quest.rewardBenefits);
                 const appliedBenefitIds = new Set(
                     Quest.normalizeAppliedRewardBenefitIds(quest.appliedRewardBenefitIds),
@@ -7542,6 +7618,9 @@ class Events {
                     normalizedSectionKind,
                     normalizedStageId,
                 );
+            }
+            if (tagName === "itemAppear") {
+                this._assertNewItemAppearanceName(node, eventLocation || Globals.location);
             }
             if (
                 authoritativeMovementCompanionNameSet.size > 0
@@ -9710,6 +9789,9 @@ class Events {
             if (ignoredEventKeys.has(key)) {
                 ignoredDuringEvents.push({ tagName: sourceTagName, key, raw, ignored: true });
                 continue;
+            }
+            if (key === "item_appear" && phase !== "during") {
+                this._assertNewItemAppearanceName(child, options?.location || Globals.location);
             }
             if (phase === "before") {
                 this._appendXmlRawEvent(beforeRawLists, key, raw);
@@ -13295,6 +13377,9 @@ class Events {
 
                 const baseTimeout = this._baseTimeout || BASE_TIMEOUT_MS;
 
+                // Snapshot configured amounts before requesting any generated quest data.
+                const factionReputationRewards = resolveQuestFactionReputationRewards(Globals.config);
+
                 let location = context.location || null;
                 if (
                     !location &&
@@ -13457,7 +13542,7 @@ class Events {
 
                     let validatedQuestDraft = null;
                     const prepareQuestResponse = (response) => {
-                        const questData = Events._parseQuestXml(response);
+                        const questData = Events._parseQuestXml(response, { factionReputationRewards });
                         const questName = questData.name || Events._generateQuestName(questSummary);
                         const matchedQuest = !questLine && typeof player.getQuestByName === "function"
                             ? player.getQuestByName(questName) : null;
@@ -13600,6 +13685,7 @@ class Events {
                             : null;
 
                     if (existingQuest) {
+                        Globals.sealQuestOfferDecisions?.({ questId: existingQuest.id });
                         existingQuest.relativeLevel = levelData.relativeLevel;
                         existingQuest.description = questDescription;
                         if (typeof questData.secretNotes === "string") {
@@ -13788,7 +13874,7 @@ class Events {
                         quest: questCandidate,
                         preview: questPreview,
                     });
-                    context.pendingQuestOffers.push(pendingOffer);
+                    this.mergePendingQuestOfferReferences(context.pendingQuestOffers, [pendingOffer]);
                 }
 
             },
@@ -14064,13 +14150,6 @@ class Events {
                 if (!Array.isArray(items) || !items.length) {
                     return;
                 }
-                const { findThingByName } = this._deps;
-                if (typeof findThingByName !== "function") {
-                    throw new Error(
-                        "consume_item handler requires findThingByName dependency.",
-                    );
-                }
-
                 const failures = [];
                 const ignoredEntries = new Set();
                 for (const entry of items) {
@@ -14092,29 +14171,39 @@ class Events {
                             eventKey: "consume_item",
                             entryText: JSON.stringify(entry),
                         });
-                        const item = findThingByName(itemName);
-                        if (!item) {
-                            console.debug(
-                                `[consume_item] Unable to locate item "${itemName}" for consumption.`,
-                            );
-                            continue;
-                        } else {
-                            console.debug(`[consume_item] Consuming ${quantity} of "${itemName}".`);
+                        const actor = context.actor || context.player || this.currentPlayer || Globals.currentPlayer || null;
+                        const nameKey = itemName.normalize('NFC').toLowerCase();
+                        const matchesName = candidate => candidate?.name?.trim().normalize('NFC').toLowerCase() === nameKey;
+                        const owned = actor && typeof actor.getInventoryItems === 'function'
+                            ? actor.getInventoryItems().filter(matchesName) : [];
+                        const ground = context.location && Array.isArray(context.location.thingIds)
+                            ? context.location.thingIds.map(id => Thing.getById(id)).filter(matchesName) : [];
+                        const requestedId = entry && typeof entry === 'object' ? entry.thingId : null;
+                        const candidates = requestedId
+                            ? (owned.some(candidate => candidate.id === requestedId) ? owned
+                                : ground.some(candidate => candidate.id === requestedId) ? ground : [])
+                            : owned.length ? owned : ground;
+                        if (!candidates.length) {
+                            throw new Error(`consume_item cannot find ${JSON.stringify(itemName)} in the acting actor's inventory or current unowned location; select an existing holder and quantity.`);
                         }
-
-                        const candidates = this._findThingsByExactName(itemName, {
-                            preferredThing: item,
-                            location: context.location || null,
-                        });
-                        let remaining = quantity;
-                        entry.itemSnapshots = [];
-                        for (const candidate of candidates) {
-                            if (remaining <= 0) {
-                                break;
+                        console.debug(`[consume_item] Consuming ${quantity} of "${itemName}".`);
+                        const allocations = ItemSelectionService.resolve({
+                            items: candidates, name: itemName, quantity,
+                            ...(entry && typeof entry === 'object' ? {
+                                ...(entry.thingId ? { thingId: entry.thingId } : {}),
+                                ...(entry.rarity ? { rarity: entry.rarity } : {}),
+                                ...(entry.level !== undefined ? { level: entry.level } : {})
+                            } : {}),
+                            rarityDefinitions: Thing.getAllRarityDefinitions(),
+                            allowUnrankedLegacy: true,
+                            eligible: candidate => {
+                                assertThingVisibleToPlayerForInteraction(candidate, { action: 'consume' });
+                                return true;
                             }
-                            assertThingVisibleToPlayerForInteraction(candidate, { action: "consume" });
-                            const candidateCount = this._getThingCount(candidate);
-                            const amountToConsume = Math.min(candidateCount, remaining);
+                        });
+                        entry.itemSnapshots = [];
+                        for (const { thingId, count: amountToConsume } of allocations) {
+                            const candidate = candidates.find(value => value.id === thingId);
                             const itemSnapshot = snapshotItemQuantityForSummary(candidate, amountToConsume);
                             const result = this._consumeThingQuantity(candidate, amountToConsume, {
                                 location: context.location || null,
@@ -14127,13 +14216,6 @@ class Events {
                             } else {
                                 console.debug(`[consume_item] Fully removed "${itemName}" from the world.`);
                             }
-                            remaining -= amountToConsume;
-                        }
-
-                        if (remaining > 0) {
-                            throw new Error(
-                                `consume_item could not satisfy quantity ${quantity} for "${itemName}". ${remaining} still missing.`,
-                            );
                         }
                         this.destroyedItems.add(itemName);
                         context.appliedConsumedItemNames?.add(itemName);
@@ -14170,7 +14252,7 @@ class Events {
                     return;
                 }
 
-                const { findThingByName, alterThingByPrompt, findActorById, Location } =
+                const { findThingByName, alterThingByPrompt, preparePortableAlterationByPrompt, findActorById, Location } =
                     this._deps;
                 if (typeof findThingByName !== "function") {
                     throw new Error(
@@ -14305,6 +14387,15 @@ class Events {
                             `alter_item requested ${requestedQuantity} of "${thingToAlter.name}", but the stack only contains ${sourceCount}.`,
                         );
                     }
+                    if (thingToAlter.thingType === 'item' && typeof preparePortableAlterationByPrompt !== 'function') {
+                        throw new Error('alter_item requires the canonical portable alteration planner before splitting an item stack.');
+                    }
+                    const preparedPortable = thingToAlter.thingType === 'item'
+                        ? await preparePortableAlterationByPrompt({
+                            thing: thingToAlter, changeDescription, newName: targetName,
+                            location: locationCandidate || Globals.location,
+                            owner: ownerCandidate || context.player || this.currentPlayer || null
+                        }) : null;
 
                     if (requestedQuantity < sourceCount) {
                         const sourceThing = thingToAlter;
@@ -14367,7 +14458,7 @@ class Events {
                     const itemBefore = snapshotItemQuantityForSummary(thingToAlter, requestedQuantity);
                     let outcome = null;
                     try {
-                        outcome = await alterThingByPrompt({
+                        outcome = preparedPortable ? preparedPortable.commitTo(thingToAlter, { selectedQuantity: requestedQuantity }) : await alterThingByPrompt({
                             thing: thingToAlter,
                             changeDescription,
                             newName: targetName,
@@ -18673,49 +18764,36 @@ class Events {
 
     static _resolveQuestFactionRewardMap(rawRewards) {
         if (!rawRewards || typeof rawRewards !== "object") {
-            return {};
+            throw new Error("quest.rewards.factionReputation must contain faction reward entries.");
         }
 
         const entries = rawRewards instanceof Map
             ? Array.from(rawRewards.entries())
             : Object.entries(rawRewards);
         const resolvedRewards = {};
+        const seenFactionIds = new Set();
 
-        for (const [rawFactionKey, rawPoints] of entries) {
+        for (const [index, [rawFactionKey, points]] of entries.entries()) {
+            const entryPath = `quest.rewards.factionReputation.faction[${index + 1}]`;
             const factionKey = typeof rawFactionKey === "string" ? rawFactionKey.trim() : "";
             if (!factionKey) {
-                console.warn("Quest faction reputation reward entry had an empty faction key; skipping.");
-                continue;
+                throw new Error(`${entryPath}.name is required.`);
             }
-
-            const points = Number(rawPoints);
-            if (!Number.isFinite(points) || !Number.isInteger(points)) {
-                console.warn(
-                    `Quest faction reputation reward for "${factionKey}" must be a finite integer; skipping entry.`,
-                );
-                continue;
-            }
-            if (points === 0) {
-                continue;
+            if (!Number.isSafeInteger(points)) {
+                throw new Error(`${entryPath}.tier did not resolve to a safe integer; choose a supported tier with a valid faction_quest_reputation_rewards amount.`);
             }
 
             const faction =
                 (typeof Faction.getById === "function" ? Faction.getById(factionKey) : null) ||
                 (typeof Faction.getByName === "function" ? Faction.getByName(factionKey) : null);
             if (!faction || !faction.id) {
-                console.warn(
-                    `Quest faction reputation reward references unknown faction "${factionKey}"; skipping entry.`,
-                );
-                continue;
+                throw new Error(`${entryPath}.name references unknown faction "${factionKey}"; use an existing faction's exact name from context, or omit this reward entry if no existing faction applies.`);
             }
-
-            const existing = Number(resolvedRewards[faction.id]) || 0;
-            const merged = existing + points;
-            if (merged === 0) {
-                delete resolvedRewards[faction.id];
-            } else {
-                resolvedRewards[faction.id] = merged;
+            if (seenFactionIds.has(faction.id)) {
+                throw new Error(`${entryPath}.name repeats faction "${faction.name || faction.id}" through its name, alias, or id; include each faction once and choose one tier for its entire reputation change.`);
             }
+            seenFactionIds.add(faction.id);
+            if (points !== 0) resolvedRewards[faction.id] = points;
         }
 
         return resolvedRewards;
@@ -19047,7 +19125,7 @@ class Events {
         return appliedChanges;
     }
 
-    static _parseQuestXml(xmlContent) {
+    static _parseQuestXml(xmlContent, { factionReputationRewards } = {}) {
         if (typeof xmlContent !== "string" || !xmlContent.trim()) {
             throw new Error("Quest generation response must be a non-empty string.");
         }
@@ -19113,48 +19191,15 @@ class Events {
                 rewardsNode?.getElementsByTagName("xp")[0]?.textContent?.trim(),
                 "quest.rewards.xp", { required: true, minimum: 0 });
 
-            const rewardFactionReputation = {};
-            if (rewardsNode) {
-                const factionReputationNode =
-                    rewardsNode.getElementsByTagName("factionReputation")[0] ||
-                    rewardsNode.getElementsByTagName("faction_reputation")[0];
-                const factionRewardNodes = factionReputationNode
-                    ? Array.from(factionReputationNode.getElementsByTagName("faction"))
-                    : [];
-
-                for (const factionNode of factionRewardNodes) {
-                    const nameText = factionNode.getElementsByTagName("name")[0]?.textContent?.trim() || "";
-                    if (!nameText) {
-                        console.warn("Quest reward faction entry missing <name>; skipping.");
-                        continue;
-                    }
-
-                    const pointsNode =
-                        factionNode.getElementsByTagName("points")[0] ||
-                        factionNode.getElementsByTagName("reputation")[0] ||
-                        factionNode.getElementsByTagName("standing")[0];
-                    const pointsText = pointsNode?.textContent?.trim() || "";
-                    const pointsMatch = pointsText.match(/-?\d+/);
-                    if (!pointsMatch) {
-                        console.warn(
-                            `Quest reward faction "${nameText}" missing numeric points; skipping.`,
-                        );
-                        continue;
-                    }
-                    const points = Number.parseInt(pointsMatch[0], 10);
-                    if (!Number.isFinite(points) || points === 0) {
-                        continue;
-                    }
-
-                    const existing = Number(rewardFactionReputation[nameText]) || 0;
-                    const merged = existing + points;
-                    if (merged === 0) {
-                        delete rewardFactionReputation[nameText];
-                    } else {
-                        rewardFactionReputation[nameText] = merged;
-                    }
-                }
-            }
+            const hasFactionRewardEntries = Array.from(rewardsNode?.childNodes || []).some(node => (
+                node.nodeType === 1
+                && ["factionReputation", "faction_reputation"].includes(node.tagName)
+                && Array.from(node.childNodes || []).some(child => child.nodeType === 1 && child.tagName === "faction")
+            ));
+            const tierRewards = factionReputationRewards === undefined && hasFactionRewardEntries
+                ? resolveQuestFactionReputationRewards(Globals.config)
+                : factionReputationRewards;
+            const rewardFactionReputation = parseQuestFactionReputationRewards(rewardsNode, tierRewards);
 
             const rewardNpcDispositions = [];
             if (rewardsNode) {
@@ -19884,7 +19929,7 @@ class Events {
         preferredThing = null,
         consumedQuantities = null,
     } = {}) {
-        const normalizedName = typeof itemName === "string" ? itemName.trim().toLowerCase() : "";
+        const normalizedName = typeof itemName === "string" ? itemName.trim().normalize('NFC').toLowerCase() : "";
         if (!normalizedName) {
             return [];
         }
@@ -19897,7 +19942,7 @@ class Events {
 
         return sourceThings
             .filter((thing) => {
-                if (!thing?.name || thing.name.trim().toLowerCase() !== normalizedName) {
+                if (!thing?.name || thing.name.trim().normalize('NFC').toLowerCase() !== normalizedName) {
                     return false;
                 }
 
@@ -20117,42 +20162,59 @@ class Events {
         if (!Array.isArray(candidates) || !candidates.length) {
             throw new Error(`${eventKey} could not find any thing matching "${itemName}".`);
         }
-
-        let remaining = quantity;
+        if (!Number.isSafeInteger(quantity) || quantity < 1) {
+            throw new Error(`${eventKey}.quantity: choose a positive safe integer before moving Things.`);
+        }
+        const nameKey = ItemSelectionService.normalizeName(itemName);
+        const rarityDefinitions = Thing.getAllRarityDefinitions();
+        const rarityKeys = new Set(rarityDefinitions.flatMap(definition => [definition.key, definition.label])
+            .filter(Boolean).map(value => String(value).trim().normalize('NFC').toLowerCase()));
+        const eligible = candidates.filter(candidate => candidate
+            && typeof candidate.name === 'string'
+            && candidate.name.trim().normalize('NFC').toLowerCase() === nameKey);
+        const seen = new Set();
+        for (const candidate of eligible) {
+            if (seen.has(candidate.id)) throw new Error(`${eventKey}.items: Thing ${candidate.id} appears twice; pass each real holder record once.`);
+            seen.add(candidate.id);
+            if (!Number.isSafeInteger(candidate.count) || candidate.count < 0) {
+                throw new Error(`${eventKey}.items.${candidate.id}.count: restore a nonnegative safe integer before moving this stack.`);
+            }
+        }
+        const available = eligible.reduce((sum, candidate) => sum + candidate.count, 0);
+        if (!Number.isSafeInteger(available) || available < quantity) {
+            throw new Error(`${eventKey}.quantity: requested ${quantity}, but only ${available} eligible ${itemName} are available; no stack was changed.`);
+        }
+        const ranked = eligible.filter(candidate => candidate.thingType === 'item'
+            && rarityKeys.has(String(candidate.rarity || '').trim().normalize('NFC').toLowerCase())
+            && Number.isSafeInteger(candidate.level));
+        const unranked = eligible.filter(candidate => !ranked.includes(candidate))
+            .sort((a, b) => a.id.localeCompare(b.id));
+        const rankedCount = ranked.reduce((sum, candidate) => sum + candidate.count, 0);
+        const rankedQuantity = Math.min(quantity, rankedCount);
+        const allocations = rankedQuantity ? ItemSelectionService.resolve({ items: ranked, name: itemName,
+            quantity: rankedQuantity, thingType: 'item', rarityDefinitions }) : [];
+        let remaining = quantity - rankedQuantity;
+        for (const candidate of unranked) {
+            if (!remaining) break;
+            const count = Math.min(candidate.count, remaining);
+            if (count) allocations.push({ thingId: candidate.id, count });
+            remaining -= count;
+        }
+        const byId = new Map(candidates.map(candidate => [candidate.id, candidate]));
         const selected = [];
-
-        for (const candidate of candidates) {
-            if (!candidate) {
-                continue;
-            }
+        for (const { thingId, count } of allocations) {
+            const candidate = byId.get(thingId);
             const candidateCount = this._getThingCount(candidate);
-            if (candidateCount <= 0) {
-                continue;
-            }
-
-            if (candidateCount <= remaining) {
+            if (candidateCount === count) {
                 selected.push(candidate);
-                remaining -= candidateCount;
             } else {
-                const splitThing = this._splitThingForQuantity(candidate, remaining);
+                const splitThing = this._splitThingForQuantity(candidate, count);
                 if (this.things instanceof Map) {
                     this.things.set(splitThing.id, splitThing);
                 }
                 selected.push(splitThing);
-                remaining = 0;
-            }
-
-            if (remaining === 0) {
-                break;
             }
         }
-
-        if (remaining > 0) {
-            throw new Error(
-                `${eventKey} could not satisfy quantity ${quantity} for "${itemName}". ${remaining} still missing.`,
-            );
-        }
-
         return selected;
     }
 

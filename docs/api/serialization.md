@@ -35,7 +35,7 @@ Each save directory can contain:
 | `trackers.json` | Object map from `Tracker.serializeAll()`. |
 | `mainQuests.json` | `MainQuest.serializeAll()`: `{ offer, mainQuests }`. A missing file loads as an empty set with a pending offer (older saves get the start popup once). |
 | `pendingRegionStubs.json` | Object map of unresolved region-entry stubs and their preserved metadata. Hydration rebuilds and deduplicates this map against loaded locations/regions. |
-| `pendingQuestConfirmations.json` | Array of unresolved quest offers, including their complete private candidates and linkage to client-safe inline `quest-offer` chat rows. Missing files load as `[]` for older saves. |
+| `pendingQuestConfirmations.json` | Array of unresolved offers and still-revisable accepted/declined decisions, including complete private candidates, stable accepted quest IDs, decision metadata and linkage to client-safe inline `quest-offer` rows. Missing status means pending; missing files load as `[]` for older saves. Finalized chat-only offers are not reconstructed. |
 | `worldTime.json` | Minute-canonical world time, normally `{ dayIndex, timeMinutes }`. |
 | `calendarDefinition.json` | Normalized active calendar definition used for date, season, holiday, and light-level resolution. |
 | `gameConfigOverride.yaml` | Raw per-game YAML config override normalized by `Globals.setGameConfigOverrideYaml()`. Blank content means no per-game override. |
@@ -98,6 +98,17 @@ Registered Thing and Player extension fields must be registered before load for 
 8. Resolve the current player from `metadata.playerId` or the first loaded actor, then hydrate pending quest confirmations and reconcile their inline chat entries.
 9. Reconcile faction references, party-member location state, missing image ids, world time on the current player, summary state, and short-description backfill planning.
 10. Return `loadedData` and `runtimeCancellation` with the client-facing current-player profile, totals, and cancellation diagnostics.
+
+The hydration result also carries a per-load `loadWarnings` array. After all
+world sources are restored, `Player.finalizeNeedBarStateAfterWorldRestore` fills
+it atomically for finite saved Health outside its saved maximum reference.
+`performGameLoad`, `/api/load`, and `/api/turn/cancel-and-rollback` return those
+warnings and a `loadWarningsId` receipt at the top level and inside
+`loadedData`. The existing `/api/pending-load` read response exposes the latest
+successful receipt, including a CLI startup load, so the client can show one
+warning dialog after a page reload. A successful load with no warnings returns
+an empty array. Nonfinite Health or unusable maximum references remain load
+errors; no warning is persisted in the save.
 
 `hydrateGameState()` migrates compatible save data before registry rebuild, then loads skills, factions, mystery boxes, mystery threads, scheduled events, trackers, things, players, images, chat history, locations, exits, regions, pending region stubs, chat summaries, and scene summaries. Player runtime registries and static model indexes for quests, locations, things, regions, factions, mystery boxes/threads, scheduled events, and trackers are cleared before re-instantiating saved records.
 

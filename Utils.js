@@ -601,8 +601,17 @@ class Utils {
     return stopwords;
   }
 
-  static #normalizeKgramTokens(text, { excludeNpcNames = true } = {}) {
-    const npcNameStopwords = excludeNpcNames ? Utils.#getNpcNameStopwords() : null;
+  static getNpcNameStopwords() {
+    return Utils.#getNpcNameStopwords();
+  }
+
+  static #normalizeKgramTokens(text, { excludeNpcNames = true, npcNameStopwords = null } = {}) {
+    if (npcNameStopwords !== null && !(npcNameStopwords instanceof Set)) {
+      throw new TypeError('K-gram NPC-name stopwords must be a Set when provided.');
+    }
+    const activeNpcNameStopwords = excludeNpcNames
+      ? (npcNameStopwords || Utils.#getNpcNameStopwords())
+      : null;
     return text
       .toLowerCase()
       .replace(/[^a-z0-9']+/gi, ' ')
@@ -610,7 +619,7 @@ class Utils {
       .map(t => t.trim())
       .filter(t => t && /[a-z0-9]/i.test(t))
       .filter(t => !COMMON_WORDS.has(t))
-      .filter(t => !npcNameStopwords || !npcNameStopwords.has(t));
+      .filter(t => !activeNpcNameStopwords || !activeNpcNameStopwords.has(t));
   }
 
   static normalizeKgramTokens(text, options = {}) {
@@ -632,7 +641,12 @@ class Utils {
     }
 
     const excludeNpcNames = options.excludeNpcNames !== false;
-    const npcNameStopwords = excludeNpcNames ? Utils.#getNpcNameStopwords() : null;
+    if (options.npcNameStopwords !== undefined && !(options.npcNameStopwords instanceof Set)) {
+      throw new TypeError('K-gram NPC-name stopwords must be a Set when provided.');
+    }
+    const npcNameStopwords = excludeNpcNames
+      ? (options.npcNameStopwords || Utils.#getNpcNameStopwords())
+      : null;
     const spans = [];
     const tokenPattern = /[a-z0-9']+/gi;
     let match = null;
@@ -1101,13 +1115,18 @@ class Utils {
       pendingRegionStubs = null,
       pendingQuestConfirmations = [],
       gameConfigOverrideYaml = '',
-      enabledMods = []
+      enabledMods = [],
+      captureItemCatalogue = true
     } = context;
+
+    if (typeof captureItemCatalogue !== 'boolean') {
+      throw new TypeError('serializeGameState.captureItemCatalogue must be true or false.');
+    }
 
     require('./TechniqueUtilityEffects.js').setActorRegistry(players);
     const serialized = {};
     const ItemCatalogue = require('./ItemCatalogue.js');
-    ItemCatalogue.capture(things);
+    if (captureItemCatalogue) ItemCatalogue.capture(things);
     serialized.itemCatalogue = ItemCatalogue.toJSON();
     serialized.techniques = require('./TechniqueService.js').toJSON();
     serialized.techniqueSummons = require('./TechniqueUtilityEffects.js').toJSON();
@@ -2294,7 +2313,10 @@ class Utils {
 
     return {
       metadata: serialized.metadata || {},
-      setting: serialized.setting || null
+      setting: serialized.setting || null,
+      // Player Health warnings are populated only after locations and other
+      // maximum-Health sources are restored and finalization succeeds.
+      loadWarnings: []
     };
   }
 

@@ -102,7 +102,7 @@ test('off-route vehicle redirects are tagged for recovery and remain fatal witho
     );
     assert.match(
         apiSource,
-        /catch \(eventError\) \{[\s\S]*?if \(shouldPropagatePlayerActionEventCheckError\(eventError\)\) \{\s+throw eventError;/,
+        /catch \(travelMoveError\) \{[\s\S]*?if \(shouldPropagatePlayerActionEventCheckError\(travelMoveError\)\) \{\s+throw travelMoveError;/,
         'the player-action event-check wrapper must not turn an invalid route into a successful HTTP response'
     );
 });
@@ -114,7 +114,7 @@ test('moveTurnResult vehicle state changes and due arrivals request a final clie
     );
     const playerActionSource = sliceApiSource(
         'const suppressDirectTravelPromptMutation = Boolean(currentActionIsTravel',
-        'questResult = await Events.runQuestChecks();'
+        'eventResult = await Events.runEventChecks({'
     );
     const respondSource = sliceApiSource(
         'const respond = async (payload, statusCode = 200) => {',

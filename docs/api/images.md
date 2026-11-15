@@ -63,7 +63,8 @@ Notes:
 - `force: true` requests a fresh image and clears the current image reference for the target type while the new job is tracked. For locations, force generation also clears cached weather/lighting variants for the old base image.
 - Duplicate requests for the same player/NPC, location, location exit, thing, or location variant join the active prompt-generation or image-rendering work when possible. A joined request returns `existingJob: true` and includes the active `jobId` when an image job exists.
 - NPC portrait requests without `force` are limited to NPCs at the current player location or in the current player party.
-- Thing image requests can target any known non-null `Thing`; current server eligibility does not require player inventory or current-location ownership.
+- Thing image requests can target a live placed `Thing` in an actor or barter inventory, container, or location; current server eligibility does not require player inventory or current-location ownership.
+- A Thing image target must still be the exact live registered record in an actual inventory, barter inventory, container, or location. Automatic stack placement decides merging before art is requested; the deleted incoming record cannot receive a prompt or job. The surviving stack keeps its existing image and image prompt. If a target disappears during prompt writing or before job completion, the image request fails instead of attaching the result to a deleted Thing; explicit forced regeneration remains available for a placed survivor.
 - Player/NPC, location, item, scenery, and faction image paths use an LLM prompt-writing step before the image job is queued. Prompt generation retries up to `imagegen.prompt_generation_attempts` times, default `3`; empty final prompts, prompt/context XML, and wrapper text are rejected. Exhausted retries return `skipped: true`, `reason: "image-prompt-failed"`, and no image-rendering job.
 - When `prompt` is provided, it is treated as a user-confirmed final image prompt and must be a non-empty string. The LLM prompt-writing step is skipped, but the normal entity attachment, dimensions, negative prompt, realtime subscription, and forced-regeneration behavior still apply.
 - `useExistingPrompt: true` reads the target's persisted `imagePrompt`, skips LLM/template prompt generation, and uses that exact value. It cannot be combined with `prompt`; a target with no saved prompt returns `409` rather than falling back to prompt generation.
@@ -235,3 +236,18 @@ The same three image endpoints also accept `{ entityType: 'discipline', entityId
 The same endpoints accept `{ entityType: 'favor', entityId: '<favor id>' }` with all ordinary icon options. Favor ids are unique across factions, so no composite id is used. The `ActionIconTarget` adapter resolves the favor through `Faction.findFavor`, re-checks on every read and write that the same faction object is still registered and still has the favor, and writes `imageId`/`imagePrompt` back with `faction.setFavor`, so a deleted favor or a reloaded game fails before a job reports completion. Art lives on the favor record itself; renaming or rewording a favor keeps its icon until regenerated. Rendering is lazy (Factions tab and favor menu).
 
 `prompts/favor-image.xml.njk` (`imagegen.prompt_generator_templates.favor`) asks for one bold motif for the service, styled after the faction (its name and short description are included). Global guidance is `imagegen.image_prompt_instructions.favor`, overridden by nonblank `imagePromptInstructionsFavor`; `imagePromptPrefixFavor` is the final prefix. Rendering uses `imagegen.favor_settings.image`, default 1024 × 1024. Both setting fields appear in World Profiles, and the global field in Image Prompts.
+
+Canonical image-writer wrapping applies `populateNpcSelectedMemoriesSync` after
+the synchronous base build. It reuses the ordinary selected-memory projection
+and existing cache without scheduling a memory-selection LLM job. This prevents
+ordinary-to-image and image-to-vision requests from alternately emptying and
+restoring the same reference memories in their shared prefix. Already wrapped
+requests retain their existing preparation path.
+
+Queued render jobs launch in a detached native prompt scope, so their later
+vision/text work cannot borrow the TinyBrain owner that happened to enqueue them.
+The global image-writer batch queue instead captures each request's native scope:
+only requests with matching prompt keys and compatible owner/progress/tool scopes
+batch together. Flush dispatch restores each group's captured scope, preserving
+awaited child writers while unrelated requests queue independently. Expired owned
+scopes fail visibly; they are never silently converted to independent work.

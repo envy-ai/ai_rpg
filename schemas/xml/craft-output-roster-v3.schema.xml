@@ -1,0 +1,7 @@
+<item>
+  <name>Canonical portable output name</name>
+  <rarity>Configured rarity key</rarity>
+  <count optional="true">Positive integer quantity; omitted for one</count>
+  <relativeLevel optional="true">Integer level offset; omitted for zero</relativeLevel>
+  <itemOrScenery optional="true">Optional item echo; portable kind is already known</itemOrScenery>
+</item>

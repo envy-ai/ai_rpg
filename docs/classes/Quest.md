@@ -13,6 +13,7 @@ Represents a player-owned quest with objectives, reward metadata, giver metadata
 - `originLocationLevel`: recorded positive integer location base level at generation/offer time. `relativeLevel` is a signed integer difficulty offset; derived read-only `level = originLocationLevel + relativeLevel` must be positive. Travel, player level changes, offer acceptance, and later location edits do not change the recorded anchor. Regenerating an existing quest preserves its anchor while allowing a new validated offset.
 - `rewardXp` is the authored base XP value. Completion passes `ceil(rewardXp * level / completingPlayer.level)` to ordinary `Player.addExperience`, which then applies its existing experience scaling and party sharing. Completion reward lines and `xp` report the actual scaled player award; `baseRewardXp`, `experienceAwardInput`, and `questLevel` preserve the calculation inputs in structured award records.
 - `rewardFactionReputation`: object map of `factionId -> integerDelta`; zero deltas are omitted.
+- New generation chooses an internal `trivial`/`small`/`medium`/`large`/`huge` tier and optional increase/decrease direction. [QuestFactionReputationRewards](QuestFactionReputationRewards.md) resolves configured amounts before a quest or offer is created. Only numeric snapshots are stored and displayed; later config changes do not change saved rewards. Existing/manual numeric rewards, including negative values, remain supported.
 - `rewardNpcDispositions`: array of `{ npcId, npcName, dispositions: [{ type, intensity, reason }] }`.
 - `rewardBenefits`: typed mechanical non-material rewards. Registered shapes are `{ id, type: "party-member", targetId, label, description?, role? }` and exact directed route knowledge `{ id: "knowledge-route:<sourceLocationId>:<exitId>", type: "knowledge", subtype: "route", sourceLocationId, targetId: exitId, destinationLocationId, label, description? }`.
 - `rewardNotes`: trimmed narrative-only promises or benefits. Notes are displayed but never treated as proof of a mechanical grant.
@@ -47,6 +48,7 @@ Represents a player-owned quest with objectives, reward metadata, giver metadata
 ## Static API
 - `getByName(name)`: sanitized, case/punctuation-insensitive lookup from the construction-time name index.
 - `getById(id)`: trimmed id lookup from the construction-time id index.
+- `unregister(quest)`: removes only static id/name index entries pointing to that exact Quest instance; used when reversing a newly accepted quest offer. IDs remain reserved for reacceptance.
 - `clear()`: clears the static quest name/id indexes. New-game reset and save hydration call this so quests from a previous game cannot resolve by stale id or name.
 - `fromJSON(data)`: validates saved quest data, constructs a `Quest`, then replaces the objective list with `QuestObjective.fromJSON(...)` results. Invalid objectives are skipped with a console warning.
 - `normalizeSavedLevelData(data)`: migrates an older saved quest without recorded level metadata to origin level `1`, offset `0`, and level `1`. A positive saved XP value is preserved; missing/zero XP becomes `25 * max(1, required-objective count)`. This deterministic migration also applies to saved pending offers, needs no LLM, preserves IDs and claimed rewards, and is stable across subsequent saves/loads. Explicit zero on an already-leveled quest stays zero.
@@ -75,12 +77,15 @@ Represents a player-owned quest with objectives, reward metadata, giver metadata
 - Newly generated responses require populated `<relativeLevel>` and `<rewards><xp>`. Both are strict integers; XP must be non-negative. Missing, blank, fractional, unit-suffixed, negative-XP, or non-positive derived-level responses enter that same correction loop before offer creation or existing-quest mutation. Existing quests use their recorded origin for this validation, and prompts expose origin, offset, level, and base XP.
 - Quest generation uses 25 base XP per required objective (minimum one objective) as authoring guidance, allowing deliberate adjustments and explicit zero for intentionally unrewarded quests; this baseline is not an enforced XP formula.
 - `Events.runQuestChecks()` uses `Quest.filterActiveQuests(player.currentQuests, { includePaused: false })`, builds one-based prompt indices from the player's canonical quest order, renders `quest-check`, and parses completed objective XML back into one-based quest/objective entries.
+- In normal player turns, the quest check starts only after event and need-bar outcomes are applied, and finishes before automatic housekeeping or faction housekeeping starts. Sectioned travel follows the same order after merging its event subpasses. The existing chat response stage applies the returned objective/reward XML later; a quest created by housekeeping waits for a later eligible check.
 - `Events.processQuestObjectiveCompletionEntries()` resolves quests by prompt index and commits objective completion before attempting rewards. A reward-application exception does not reject or roll back the objective update; it leaves `rewardClaimed = false` and records a structured `QUEST_REWARD_APPLICATION_FAILED` entry in `context.questCompletionErrors` with the cause and stack. A later presentation-only failure records `QUEST_REWARD_PRESENTATION_FAILED` but retains the successfully claimed reward state.
 - Typed benefits run before conventional rewards. Successful benefit ids persist immediately; a later failure leaves only the remaining benefits pending. The registered `party-member` handler calls the authoritative party API and never transfers the NPC's inventory or equipment. The `knowledge/route` handler validates and reveals one exact outgoing hidden exit through the shared discovery helper without visiting/expanding its destination, revealing a reverse edge, or granting fast travel; an independently revealed matching edge is an idempotent success. Configured reward items are generated directly into the player's inventory with their exact reward `name` and separate `description` supplied as generation seeds, persisted quest/reward-index metadata, and stack merging disabled. Currency calls `player.adjustCurrency(...)`; XP calls `player.addExperience(...)`; faction reputation and NPC dispositions use their authoritative state helpers. `rewardClaimed` is set only after the complete reward flow succeeds. Completed quests are excluded from later automatic quest checks, so pending rewards use the explicit retry endpoint.
 - Quest reward prose is presentation output for already-applied structured rewards. It is not passed back through ordinary event checks, preventing narrated coins, items, XP, reputation, dispositions, or incidental status language from being applied a second time.
 
 ## API And UI Use
+- New offer decisions remain reversible until gameplay starts; declining an accepted offer removes exact ownership/indexes, and accepting again preserves quest/objective IDs. Editing, progressing, abandoning, or claiming rewards locks that quest decision first. Save/load preserves still-revisable full candidates; older finalized chat-only offers remain final.
 - Generated quest offers pass through `QuestConfirmationManager` as plain, unregistered candidates. They appear as durable inline `quest-offer` chat entries on every client and enter the player's canonical quest list only when accepted through `/api/quests/confirm`.
+- A new pending offer whose normalized exact name matches one already pending for the same player reuses the first confirmation ID and candidate without changing its rewards or linkage. This guard applies at the shared confirmation manager boundary, including event and housekeeping quest generation. It does not merge fuzzy matches or rewrite existing saved offers. Accepted-quest matching keeps its existing separate path.
 - `/api/quest/edit` mutates an existing quest on the current player. It can update text fields, conventional rewards, typed benefits, reward notes, objectives, `paused`, `rewardClaimed`, and `giverName`; it does not create quests or grant completion rewards. Applied benefit ids cannot be removed or retargeted.
 - `POST /api/quests/:questId/retry-rewards` explicitly retries a completed quest whose `rewardClaimed` remains false. The completed-quest card exposes this as **Retry Pending Rewards** and shows stack-bearing failures in the chat error popup.
 - `DELETE /api/player/quests/:questId` removes a quest from the current player's stored quest list and does not move it to completed quests.
@@ -101,10 +106,13 @@ Represents a player-owned quest with objectives, reward metadata, giver metadata
 Play's active and completed quest roots compose CollectionView with per-card
 listener ownership. Native details chrome composes `createDisclosure`; reward,
 objective, level, paused and applied-route content remains formatted by the quest
-adapter. Cards still rebuild on refresh: updated time, created time and reverse
-original-index tie breaking retain the existing order; only the first active card
-starts open, and completed cards start closed. No remembered-open or keyed-node
-policy is added.
+adapter. Cards still rebuild on refresh. Active main-quest cards (identified by
+`questLineId`) always precede other active quests, including when paused. Within
+each active group, updated time, created time and reverse original-index tie
+breaking retain the existing order. Completed cards keep that same recency order
+without main-quest priority. Sorting does not mutate the source quest arrays. Only
+the first active card starts open, and completed cards start closed. No
+remembered-open or keyed-node policy is added.
 
 Entry removal releases Edit/Pause/Resume/Mark Complete/Abandon/Retry Rewards and
 View route listeners. Existing confirmations, exact IDs/endpoints/client IDs,

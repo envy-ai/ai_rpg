@@ -1672,6 +1672,21 @@ test('combined TinyBrain events retain one transcript through need-bar correctio
         assert.equal(player.currency, 7);
         assert.equal(result.currencyChanges[0].amount, 7);
         assert.deepEqual(applied, [{ bar: 'stamina', direction: 'decrease', magnitude: 'small', reason: 'swung a weapon' }]);
+        const phases = [];
+        await require('../PlayerTurnPostEventPhases.js').runPostEventQuestAndMaintenance({
+            eventResult: result,
+            questChecks: {
+                runQuestChecks: async () => {
+                    assert.equal(player.currency, 7, 'quest prompt sees applied event changes');
+                    assert.deepEqual(applied, [{ bar: 'stamina', direction: 'decrease', magnitude: 'small', reason: 'swung a weapon' }], 'quest prompt sees applied need-bar changes');
+                    phases.push('quest'); return '<quests/>';
+                },
+                eventResultIndicatesAnyQuestObjectivesCompleted: Events.eventResultIndicatesAnyQuestObjectivesCompleted.bind(Events),
+                resolveEventSignaledQuestCheck: Events.resolveEventSignaledQuestCheck.bind(Events)
+            },
+            runMaintenance: async () => phases.push('maintenance')
+        });
+        assert.deepEqual(phases, ['quest', 'maintenance']);
         noChange = true; player.currency = 0; applied.length = 0; eventCalls = 0; charactersCalls = 0; requests.length = 0;
         const unchanged = await Events.runEventChecks({ textToCheck: 'Wanderer finds seven coins without exertion.', suppressHousekeeping: true });
         assert.equal(charactersCalls, 1);
@@ -1722,5 +1737,62 @@ test('combined need-bar stages are enabled only for both TinyBrain families with
     } finally {
         Globals.config = old.config; Globals.currentPlayer = old.player; LLMClient.logPrompt = old.log; Events._runTinyBrainEventXmlPrompt = old.event; Events._runNeedBarEventChecks = old.need;
         Events._deps = old.deps; Events._baseTimeout = old.timeout; Events._parsers = old.parsers; Events._aggregators = old.aggregators; Events._handlers = old.handlers;
+    }
+});
+
+test('event mod schema stays outside shared base and appears once in standard and TinyBrain tasks', () => {
+    const env = createEventsPromptEnv();
+    const marker = LLMClient.getBaseContextEndMarker();
+    const make = () => buildEventsContext({ modEventPromptSchemas: [{ name: 'fixtureEvent', description: 'Distinct fixture rule.', xml: '<fixtureEvent/>' }] });
+    const standard = env.render('base-context.xml.njk', make());
+    const tinyContext = make();
+    const tiny = configureTinyBrainPromptContext(tinyContext, 'event_checks');
+    const staged = env.render('base-context.xml.njk', tinyContext);
+    for (const text of [standard, staged]) {
+        const boundary = text.indexOf(marker);
+        assert.ok(boundary >= 0);
+        assert.doesNotMatch(text.slice(0, boundary), /Distinct fixture rule/);
+        assert.equal((text.match(/Distinct fixture rule/g) || []).length, 1);
+        assert.ok(text.indexOf('Distinct fixture rule') > boundary);
+    }
+    assert.ok(staged.indexOf('Distinct fixture rule') < staged.indexOf(tiny.renderState.programStartMarker));
+    assert.equal(standard.slice(0, standard.indexOf(marker)), staged.slice(0, staged.indexOf(marker)));
+});
+
+
+test('banned new appearance retries only its TinyBrain checkpoint and retains earlier accepted events', async () => {
+    const prior = { config: Globals.config, deps: Events._deps, complete: LLMClient.chatCompletion, log: LLMClient.logPrompt,
+        progress: LLMClient.withPromptProgressGroup, clear: LLMClient.clearPromptProgressGroup };
+    const env = createEventsPromptEnv(), templateContext = buildEventsContext();
+    const tinyBrain = configureTinyBrainPromptContext(templateContext, 'event_checks');
+    const initial = env.render('base-context.xml.njk', templateContext);
+    const bad = '<events><itemAppear><fullItemName>Iridescent Violet Gel-like Residue</fullItemName><quantity>1</quantity><description>A violet film.</description></itemAppear></events>';
+    const fixed = bad.replace('Iridescent Violet Gel-like Residue', 'Violet Gel-like Residue');
+    const script = ['<events><currency><amount>5</amount></currency></events>', bad, fixed, '<done/>', '<done/>', '<done/>',
+        '<events><inCombat><value>false</value></inCombat><anyQuestObjectivesCompleted><value>false</value></anyQuestObjectivesCompleted></events>', '<done/>'];
+    const calls = []; let generated = 0;
+    Globals.config = { ai: { retryAttempts: 1 } };
+    Events._deps = { ...prior.deps, getSlopWordList: () => ['iridescent'],
+        getSlopWordsFromName: (name, words) => name.toLowerCase().split(/[^a-z0-9']+/).filter(word => words.has(word)),
+        findThingByName: () => null, generateItemsByNames: async () => { generated++; return []; } };
+    LLMClient.chatCompletion = async options => {
+        if ((options.messages?.at(-1)?.content || '').includes('Identify only techniques whose completed learning')) return '<techniqueSelections/>';
+        calls.push(structuredClone(options.messages)); return script[calls.length - 1];
+    };
+    LLMClient.logPrompt = () => '/tmp/tinybrain-item-name-test.log';
+    LLMClient.withPromptProgressGroup = async (_options, callback) => callback(); LLMClient.clearPromptProgressGroup = () => {};
+    try {
+        const { responseText } = await Events._runTinyBrainEventXmlPrompt({ initialRenderedTemplate: initial, templateContext, tinyBrain, promptEnv: env, parseXMLTemplate });
+        assert.equal(calls.length, 8); assert.equal(generated, 0);
+        assert.match(responseText, /<currency><amount>5<\/amount><\/currency>/);
+        assert.match(responseText, /<fullItemName>Violet Gel-like Residue<\/fullItemName>/);
+        assert.doesNotMatch(responseText, /Iridescent/);
+        const feedback = calls[2].map(message => message.content).join('\n');
+        assert.match(feedback, /itemAppear\/fullItemName/); assert.match(feedback, /iridescent/i); assert.match(feedback, /linked.*reference/i);
+        assert.equal(calls[1][0].content, calls[2][0].content, 'retry retains its system prefix');
+        assert.equal(calls[1][1].content, calls[2][1].content, 'retry retains its original rendered base context');
+    } finally {
+        Globals.config = prior.config; Events._deps = prior.deps; LLMClient.chatCompletion = prior.complete; LLMClient.logPrompt = prior.log;
+        LLMClient.withPromptProgressGroup = prior.progress; LLMClient.clearPromptProgressGroup = prior.clear;
     }
 });

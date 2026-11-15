@@ -953,3 +953,31 @@ test('TinyBrain resolution batch reports an ignored disabled technique and conti
         assert.equal(TechniqueService.getReceiptsForTurn('tiny-disabled-turn').length, 0);
     });
 });
+
+test('ordered technique plan assesses each command after earlier committed effects and does not replay committed prefix on failure', async () => {
+    await withTechniqueWorld(async ({ player, target }) => {
+        const heal = addDefinition('technique-plan-target-heal', mechanics({ target: 'single', effects: [{ id: 'heal', kind: 'healing', amount: 3 }] }));
+        const strike = addDefinition('technique-plan-target-strike', mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' }, effects: [{ id: 'strike', kind: 'damage', damageMode: 'technique', amount: 2 }] }));
+        learn(player, heal.id); learn(player, strike.id);
+        target.setHealth(target.health - 8);
+        const before = target.health, events = [];
+        const actions = [heal, strike].map(definition => ({ functionName: 'useTechnique', intent: definition.id, argumentsObject: { actor: player.name, techniqueId: definition.id, targetIds: [target.id] } }));
+        const state = createResolutionPlanExecutionState('ordered-damage-assessment');
+        let fail = true;
+        const executeAction = async call => {
+            const receipt = await TechniqueService.execute({ ...call.argumentsObject, actor: player, operationId: call.id, turnId: 'ordered-damage-turn',
+                assessDamageEffectiveness: async ({ assessments }) => { events.push(`assess:${assessments[0].target.health}`); if (fail) throw new Error('judge failed'); return [3]; },
+                prepareCheck: async () => { events.push('roll'); return { success: true }; } });
+            events.push(`commit:${call.argumentsObject.techniqueId}`);
+            return receiptInvocation(receipt, call.argumentsObject.intent);
+        };
+        await assert.rejects(executePlayerActionResolutionPlan(actions, { state, checkpointId: 'ordered', validateAction: async () => {}, executeAction }), /judge failed/);
+        assert.equal(target.health, before + 3);
+        assert.deepEqual(events, [`commit:${heal.id}`, `assess:${before + 3}`]);
+        fail = false;
+        await assert.rejects(executePlayerActionResolutionPlan(actions, { state, checkpointId: 'ordered', validateAction: async () => {}, executeAction }), /cannot safely be replayed/);
+        assert.equal(events.filter(entry => entry === `commit:${heal.id}`).length, 1);
+        assert.equal(events.filter(entry => entry === `assess:${before + 3}`).length, 1);
+        assert.equal(events.filter(entry => entry === 'roll').length, 0);
+    });
+});

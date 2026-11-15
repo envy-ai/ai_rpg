@@ -1804,6 +1804,23 @@ factions:
 
 Both values must be finite integers, and `min` must be less than or equal to `max`. The defaults permit hostile starting reactions down to `-80` and favorable affinity or implied membership up to `20`. The effective values appear in the generation prompt and are enforced again by its strict parser before the complete standings map is written atomically to the player. This does not add a starting-reputation property to faction records.
 
+## Quest faction reputation rewards
+
+`faction_quest_reputation_rewards` maps the model's internal quest reward size choices to numeric faction reputation changes:
+
+```yaml
+faction_quest_reputation_rewards:
+  trivial: 2
+  small: 4
+  medium: 8
+  large: 16
+  huge: 25
+```
+
+Exactly these five keys are required. Values must be non-negative safe integer numbers; `0` intentionally grants no reputation for that tier. Unknown keys, missing tiers, strings, fractions, negative amounts, and unsafe integers are errors at initial load, before config reload installation, and before quest generation. Amounts need not increase with tier order and are never rounded or clamped.
+
+The quest model chooses a tier according to difficulty, effort, and faction impact, with optional `increase`/`decrease` direction (default `increase`). A decrease is only appropriate for a grounded faction penalty. The server resolves the amount using a configuration snapshot captured before generation, then persists only numeric faction rewards. Quest lists, offers, editors, and completion summaries show numbers without tier labels. Changing this table affects future generation, including explicit regeneration, while saved quests and pending offers retain their recorded amounts. Existing manual numeric editing and older numeric saves/offers remain supported. See [QuestFactionReputationRewards](classes/QuestFactionReputationRewards.md) for strict XML and canonical faction validation.
+
 ## Chat completion sound
 
 `chat_completion_sound` controls the optional realtime sound cue clients play when `/api/chat` completes.

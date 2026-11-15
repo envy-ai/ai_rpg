@@ -1212,3 +1212,17 @@ test('updateCharacterFields rejects blocked object fields before applying allowe
     assert.equal(result.toolInvocations[0].metadata.code, 'unsupported_field');
     assert.equal(npc.description, 'Original description.');
 });
+
+test('updateObjectFields rejects a real legacy item intrinsic edit before mutating it', async () => {
+    Thing.clear();
+    const thing = new Thing({ id: 'thing_canonical_tool', name: 'Legacy Lamp', description: 'A saved lamp.', thingType: 'item', rarity: Thing.getAllRarityDefinitions()[0].key, level: 1, count: 2 });
+    const before = thing.toJSON();
+    try {
+        const runtime = makeRuntime({ ThingModel: Thing, things: [thing], firstResponse: toolResponse({ objectType: 'thing', object: thing.id, fields: { description: 'Changed intrinsic design.' } }, 'updateObjectFields') });
+        const result = await runtime.runChatCompletionWithToolLoop({ requestOptions: { messages: [{ role: 'user', content: '@Change the lamp.' }] }, metadataLabel: 'test_canonical_item_gate' });
+        assert.equal(result.toolInvocations[0].metadata.error, true);
+        assert.match(result.toolInvocations[0].metadata.message, /canonical family/i);
+        assert.deepEqual(thing.toJSON(), before);
+        assert.equal(Thing.getById(thing.id), thing);
+    } finally { Thing.clear(); }
+});

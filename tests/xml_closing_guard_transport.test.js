@@ -276,3 +276,25 @@ test('guard-disabled provider responses enforce tool policy within declared root
         await assert.rejects(LLMClient.chatCompletion(options), /tool.call/i);
     } finally { axios.post = old.post; Globals.config = old.config; Globals.baseDir = old.base; }
 });
+
+test('main SSE cache telemetry keeps a warm shared prefix after an early XML completion without usage', { concurrency: false, timeout: 10000 }, async () => {
+    const old = { post: axios.post, config: Globals.config, base: Globals.baseDir };
+    Globals.baseDir = fs.mkdtempSync(path.join(__dirname, '..', 'tmp', 'xml-prefix-cache-'));
+    Globals.config = config();
+    Globals.config.ai.custom_args = { return_progress: true };
+    Globals.config.ai.shared_prefix_cache = { provider: 'strata', endpoint: Globals.config.ai.endpoint };
+    LLMClient.resetSharedPrefixPrimeStateForTests();
+    const posts = [];
+    axios.post = async (_url, payload) => {
+        posts.push(payload);
+        if (payload.max_tokens === 1) return { status: 200, data: stream([{ choices: [{ delta: { content: 'x' } }] }, { choices: [], usage: { prompt_tokens: 1000, completion_tokens: 1, total_tokens: 1001 } }]) };
+        return { status: 200, data: stream([{ prompt_progress: { total: 1100, cache: 1000, processed: 1100 }, choices: [] }, tokenChunk('<root/>', 1, [], 'stop')]) };
+    };
+    try {
+        const send = task => LLMClient.chatCompletion({ messages: [{ role: 'system', content: 'system' }, { role: 'user', content: `stable${LLMClient.getStableContextMessageBoundaryMarker()}scene${LLMClient.getBaseContextEndMarker()}${task}` }], metadataLabel: 'xml_cached_prefix', expectedXmlRootTag: 'root', xmlOutput: true, validateXML: false, output: 'silent', throwOnError: true, retryAttempts: 0 });
+        assert.equal(await send('first task'), '<root/>');
+        assert.equal(await send('second task'), '<root/>');
+        assert.equal(posts.length, 3, 'second task reuses checkpoint confirmed by main SSE telemetry');
+        assert.equal(LLMClient.getSharedPrefixPrimeStateForTests().verified, true);
+    } finally { axios.post = old.post; Globals.config = old.config; Globals.baseDir = old.base; LLMClient.resetSharedPrefixPrimeStateForTests(); LLMClient.resetLiveTokenStreamCapabilitiesForTests(); }
+});

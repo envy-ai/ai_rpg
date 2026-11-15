@@ -1,0 +1,7 @@
+# SlopAnalysisSnapshot
+
+`SlopAnalysisSnapshot.js` provides the pure, shared live-slop preparation used by the main thread and history worker. `prepareSlopHistorySnapshot(...)` applies the existing XML-aware `<hidden>` exclusion to eligible history, joins retained segments with the same double-newline separator as the full analyzers, and records slop-word counts, normalized configured n-gram counts, and regex token totals. NPC-name stopwords and normalized n-gram entries are supplied by the prompt's rule session; no game state is read inside the worker.
+
+`LiveSlopDraftAccumulator.update(prose)` appends completed-word counts and configured n-gram occurrences when the checked prose extends its previous value. On a rewind, replacement, or token boundary that could join an unfinished word, it recomputes only the draft. The live analyzers combine historical and draft counts and count n-gram windows crossing their join; strict `ppm > threshold` and word/eligible-token denominators are unchanged. XML prose segments still constrain which configured n-gram matches may be reported, while repeated n-grams use `LiveRepeatedNgramDetector`'s separate indexed history.
+
+The standalone analyzers retain their ordinary full-text contract. Live callers opt into prepared counts with `session.preparedHistory`, `session.liveDraft`, and an explicit `currentText`; positive-ppm regexes retain exact combined-text scanning because arbitrary JavaScript regexes cannot be split safely at the history boundary.

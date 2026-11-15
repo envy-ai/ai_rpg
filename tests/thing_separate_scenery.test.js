@@ -8,6 +8,7 @@ const viewSource = fs.readFileSync(path.join(rootDir, 'views', 'index.njk'), 'ut
 const apiSource = fs.readFileSync(path.join(rootDir, 'api.js'), 'utf8');
 const serverSource = fs.readFileSync(path.join(rootDir, 'server.js'), 'utf8');
 const promptSource = fs.readFileSync(path.join(rootDir, 'prompts', '_includes', 'thing-separate.njk'), 'utf8');
+const transactionSource = fs.readFileSync(path.join(rootDir, 'ItemSeparationTransaction.js'), 'utf8');
 const thingsDocSource = fs.readFileSync(path.join(rootDir, 'docs', 'api', 'things.md'), 'utf8');
 const chatDocSource = fs.readFileSync(path.join(rootDir, 'docs', 'ui', 'chat_interface.md'), 'utf8');
 
@@ -29,19 +30,15 @@ test('thing context menu shows Separate for item and scenery sources', () => {
 });
 
 test('thing separate API accepts item or scenery sources', () => {
-    assertMatches(apiSource, /const sourceThingType = typeof sourceThing\.thingType === 'string'[\s\S]*?sourceThing\.thingType\.trim\(\)\.toLowerCase\(\)[\s\S]*?: '';/);
-    assertIncludes(apiSource, "const canSeparateSource = sourceThingType === 'item' || sourceThingType === 'scenery';");
-    assertMatches(apiSource, /if \(!canSeparateSource\) \{[\s\S]*Only item or scenery things can be separated\./);
-    assertIncludes(apiSource, "effectiveThingType !== 'item'");
-    assertIncludes(apiSource, 'Thing separation returned scenery');
+    assertIncludes(apiSource, "if (!['item', 'scenery'].includes(sourceThing.thingType))");
+    assertIncludes(apiSource, 'Only item or scenery things can be separated.');
+    assertIncludes(transactionSource, 'Inventory-bound sources can produce portable items only.');
 });
 
 test('thing separation prompt and docs describe item-or-scenery sources', () => {
     assertIncludes(promptSource, 'Separate the item or scenery above');
     assert.doesNotMatch(promptSource, /Separate the item above/);
-    assertIncludes(thingsDocSource, 'against an item or scenery thing');
-    assertIncludes(thingsDocSource, 'Only item or scenery things can be separated.');
-    assertIncludes(thingsDocSource, 'When separated output contains one or more containers, the first returned container receives the rest of the returned item-type things.');
+    assertIncludes(thingsDocSource, 'thing-separate-v3');
     assertIncludes(promptSource, 'If a returned thing is a container that should hold the separated item outputs, mark it with `isContainer` true.');
     assertIncludes(chatDocSource, 'Item and scenery thing-card context menus include `Separate`');
 });
@@ -53,10 +50,7 @@ test('stack separation preserves normalized scenery source type', () => {
 });
 
 test('separated container output receives the rest of the item outputs', () => {
-    assertIncludes(apiSource, 'const separatedOutputContainer = stagedThings.find(entry => Boolean(entry?.isContainer)) || null;');
-    assertIncludes(apiSource, "const canNestSeparatedThing = (thing) => thing && thing !== separatedOutputContainer && thing.thingType === 'item';");
-    assertIncludes(apiSource, 'const nestedSeparatedThings = separatedOutputContainer');
-    assertIncludes(apiSource, 'const destinationSeparatedThings = separatedOutputContainer');
-    assertIncludes(apiSource, 'separatedOutputContainer.addInventoryItem(nestedThing, { mergeStacks: false });');
-    assertIncludes(apiSource, 'for (const stagedThing of destinationSeparatedThings)');
+    assertIncludes(transactionSource, 'created.find(thing => thing.isContainer)');
+    assertIncludes(transactionSource, "thing !== outputContainer && thing.thingType === 'item'");
+    assertIncludes(transactionSource, 'outputContainer.addInventoryItem(thing, { mergeStacks: false });');
 });

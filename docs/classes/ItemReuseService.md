@@ -1,75 +1,54 @@
 # ItemReuseService
 
-## Nested staged generation
+Every portable generated item resolves through a canonical named family. The
+model never classifies an item as standard, nonstandard or reusable. A family
+stores immutable intrinsic variants for a continuous configured rarity range;
+ordinary new families author that inclusive range, while a newly renamed
+permanent design starts at its resulting rarity. A request for a missing rarity
+extends an existing family with every missing intermediate tier and preserves
+its saved ID and previous variants. Scenery uses its separate native path.
 
-`session.resolve(request)` accepts an optional `request.withNestedPrompt(callback)` capability from its staged caller. Location TinyBrain parsing forwards its parse-context helper through roster resolution. Only a missing family's authoring wait runs inside it; cached families retain the same uninterrupted ownership. The authoring promise is created inside the owned callback so cancellation before entering cannot launch a replacement request. Shared in-flight authoring waits use the same scope. Nested authoring inherits the staged caller's native reservation and cassette permit, retaining its optional all-model slot; different targets hand off the single model lease. Terminal cancellation remains explicit and configured independent capacity remains usable.
+`createSession()` provides `resolve(request)`, `getPromptFamilies()`,
+`assertCurrent()` and `commit()`. `resolve` returns a detached item definition
+with a frozen absolute level, rarity, stack quantity and per-instance discovery
+state. It looks up a saved exact canonical name first, then invokes the logged
+`item-family-v3` XML authoring adapter only for unknown designs or tiers.
+Incompatible populated seed constraints fail with a field-specific correction;
+they never silently turn a portable item into an unbound generation. Optional
+seed scalars treat null and whitespace as omission while preserving explicit
+zero and false. Known name, rarity, count and level are bound by the server and
+are not requested again from the model.
 
-## Purpose and flow
+The adapter validates a complete named XML schema and native item/mod fields,
+including charge pools, effects and modules, before live Thing creation.
+Registered extension fields that request clearing the ordinary equipment slot
+use the native `ThingFieldRegistry` rule for both stored variants and later
+materialization; the family does not preserve a contradictory old slot.
+`initialAmount` is required for a charge-bearing template. Fresh charged copies
+use count one; current charge on an existing item never becomes the template
+default. Raw bonuses are stored per variant and scaled by the existing level
+and rarity rules when a concrete copy is materialized. Permanent intrinsic
+statuses, grants and target/equipper effects remain part of the variant;
+holder, contents, installed links and temporary state remain on instances.
 
-Standard-item families preserve a canonical design for each allowed rarity. Their raw attribute bonuses are materialized by the ordinary caller's existing level and rarity calculations. Observed catalogue snapshots are never automatically promoted into standard templates, since older snapshots may not contain original unscaled bonuses.
+The session stages proposals without changing the saved catalogue. Its commit
+runs only after candidates pass native validation and their placement succeeds;
+callers own the scoped rollback of newly created Things and family commits.
+Matching is exact after trim/NFC/case normalization. Multiple saved matches,
+stale family fingerprints, game reset and unsupported seed conflicts fail
+explicitly. Concurrent equivalent authoring requests can share one in-flight
+promise, while independent operations retain separate session commits.
 
-A per-operation session resolves named item requests. Known compatible variants return their original parsed item data without a full generation completion. An unknown name uses one logged XML family-authoring completion to decide whether it is standard and, if so, author every rarity from its minimum through maximum in one response. A nonstandard result continues through the ordinary generation path. Only the requested rarity and quantity become live items; the other variants remain definitions.
+Inventory, barter stock, container contents, named item creation and location
+generation use the compact XML roster before family resolution. Complete
+known rosters can be constructed locally. No portable roster entry may fall
+through to a free-form item response when family resolution fails. Location
+scenery remains a separate generated Thing. Standard and TinyBrain callers use
+the same family authoring rules and bounded parser correction.
 
-The family authoring prompt uses the caller's effective metadata-label profile, retry budget, inventory timeout scale and world-generation token budget. It includes the ordinary item/mod fields and generation instructions, exposes no native tools, and sends rejected XML and precise parser/domain errors through the existing bounded correction conversation. All variants validate before any family can be saved.
-
-The fixed requested family name is forwarded to mod instruction providers, so world-wide module-count guidance is omitted for this single-name authoring task. Open item rosters retain that guidance. Shared item XML rules give numeric charge, mode-specific ammo, valid duration and module-slot examples. The shared item parser can report independent charge, effect and parsed mod-invariant errors from one family variant, plus errors in sibling variants, in one bounded correction attempt; no invalid variant is committed.
-
-## Session contract
-
-`new ItemReuseService({ catalogue, authorFamily, prepareVariant, rarityDefinitions })` accepts engine adapters. `authorFamily(request)` returns a proposed `{ name, minimumRarity, maximumRarity, variants }` or null for a nonstandard item. Variants are complete parsed item records with raw `attributeBonuses`.
-
-`createSession()` returns:
-
-- `resolve({ name, rarity, itemOrScenery, description, count, relativeLevel, seed })`: returns a detached raw item or null. The outer description is a planning hint; `seed` contains explicit hard constraints. Count, relative level and hidden discovery are per-instance values. Other incompatible populated seed fields bypass reuse rather than overriding the requested mechanics. Free-form seed notes also use ordinary generation.
-- `getPromptFamilies()`: compact family identities and allowed rarity choices for roster planning.
-- `assertCurrent()`: check the game epoch and pending family compatibility immediately before live commit.
-- `commit()`: persist the validated pending families after successful item placement and name validation.
-
-Matching is case-insensitive by exact canonical name. Multiple matching families reject instead of choosing arbitrary mechanics. Requesting a known standard item outside its allowed rarity range rejects with the allowed alternatives. Equal numeric value/weight constraints compare numerically; explicit zero remains meaningful. Unknown requested rarities reject.
-
-Concurrent equivalent authoring requests share one promise. The key excludes per-instance quantities, levels and discovery state while retaining hard definition constraints. World reset/load invalidates in-flight sessions. No session may commit its families into a different game.
-
-## Native integration
-
-`server.js` owns `createItemReuseSession`, the logged XML authoring adapter and `markItemReuseProvenance`.
-
-Named single-item generation resolves reuse before its full completion. Inventory/barter, container contents and standard/TinyBrain location generation first choose a compact roster, then expand only unresolved items; see [ItemBatchGenerationPlan](ItemBatchGenerationPlan.md). Existing count, placement, mod validation and level/bonus calculations remain authoritative. Anonymous single-item requests, explicit complete item edits and crafting outcome authoring retain their normal generation contracts. This subsystem grants no recipe knowledge and never bypasses crafting checks.
-
-Copied grants receive fresh grant IDs and unbound item sources, then native Thing commit binds them to each new item. Permanent intrinsic statuses and complete target/equipper effects survive materialization. `Thing.fromJSON` explicitly preserves original unscaled bonuses. Instance ownership, container contents and installed-module relationships are never inherited from observed copies.
-
-Internal provenance stores a family name and SHA-256 fingerprint of canonical mechanics. The duplicate-name generator exempts only unchanged canonical copies, so ordinary standard items may share their name without another LLM call. Renaming or changing their mechanics invalidates the exemption. These presentation/provenance fields are excluded from stack checksums.
-
-Charge-bearing family XML is parsed as a complete item, then normalized into a template without current `chargePool.amount`. `initialAmount` is required explicitly for every charged family variant. Internal revalidation accepts this normalized template; candidate materialization restores `amount` from `initialAmount` before whole-Thing validation. A fresh charged copy always requires count 1. Current charge from an observed item never becomes the family's default.
-
-## Family prompt context
-
-The family adapter explicitly selects `contextPolicy: 'item-family'` in the
-shared base wrapper, independently of `prompt_uses_caching`. It retains the
-canonical complete setting, shared and scene mod contributions, rarity rules,
-attribute descriptions, equipment slots, ordinary item/mod XML instructions and
-validation. It renders the ordinary shared base context; its task section after
-the end marker supplies attribute/equipment definitions, the owner identity/profile, target
-region/location (including stub/blueprint descriptions), caller-provided
-additional lore/item/ability context, caller lore entries and lore matched to the
-requested item, explicit seed and owner/scene. Request constraints remain nested
-XML, including explicit zero/false values.
-
-The shared prefix is byte-identical to other prompts on the same base, so the
-family step resumes at the base-context end instead of moving Strata's pin.
-
-`<itemFamilyContext>` omits absent, null, empty and whitespace-only optional
-`additionalLore`, `itemContext` and `abilityContext` elements (its own values,
-separate from the base context's shared `additionalLore`/`itemContext`). Populated values
-must be strings; invalid types fail with the named field instead of being
-silently stringified or discarded. The owner's finite numeric `level` is
-explicitly serialized as XML text, including zero, while other text fields
-still pass the strict `xmlText` filter. A deterministic item-family prompt
-render/parse failure preserves its cause and exits the caller's staged or
-standard parse loop immediately; it is not model-response feedback.
-
-Unrelated player/party detail, world/NPC indexes, story history, trackers,
-plot/tonal reviews and current needs/weather are omitted. The adapter uses the
-native synchronous base builder when no caller base context is supplied, avoiding
-an unused background memory-selection prompt. Supplied base contexts remain
-available to mod instruction providers. Standard and TinyBrain roster resolution
-share this adapter, correction rules and logged output.
+Family task context uses the ordinary shared base wrapper and a task suffix
+with owner/scene, matched lore, XML seed, saved family and only unknown tier
+fields. This preserves the shared prompt cache prefix. Optional context text
+is validated as text before strict XML escaping; owner level is explicitly
+serialized as a finite number, including zero. Deterministic host render
+failures retain their cause and stop outer model retries.

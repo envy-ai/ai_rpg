@@ -1,0 +1,23 @@
+<legacyItemRenameTask>
+  <purpose>Distinct permanent item designs must have distinct names. These legacy item stacks share names with other designs. The player locked the listed stacks to preserve their existing mechanics instead of adopting the chosen keeper design. Rename only the requested stacks; do not change their level, rarity, quantity, holder, identity, artwork, effects or other statistics.</purpose>
+  <rules>
+    <rule>Use each stack's supplied statistics and description to choose an appropriate distinct name. Existing facts are authoritative. Do not invent a new power, material, owner or history to justify a name.</rule>
+    <rule>Names must differ from every supplied reserved name, keeper name, accepted sibling name, and other name in this response after trimming, Unicode NFC normalization and case-insensitive comparison.</rule>
+    <rule>A candidate represents one real stack or design record, regardless of its quantity. Return one name per requested Thing ID, never one name per physical unit.</rule>
+    <rule>Original-name groups stay together in the supplied context. The other designs and accepted sibling names explain the naming conflict; they are read-only context. Return only the unresolved requested IDs, not keeper or accepted sibling rows.</rule>
+    <rule>The server already knows every ID, level, rarity and statistic. Echo the supplied Thing ID solely to associate its new name. Do not reauthor any other field.</rule>
+    <rule>If this is a correction, preserve valid accepted names and correct only unresolved rows using the supplied field-specific feedback. Do not submit an earlier rejected duplicate again.</rule>
+  </rules>
+  {{ itemFamilyRenameBatchXml | safe }}
+  {% if itemFamilyRenameFeedbackXml %}<correctionFeedback>{{ itemFamilyRenameFeedbackXml | safe }}</correctionFeedback>{% endif %}
+</legacyItemRenameTask>
+
+Return exactly one XML root with one row for every unresolved requested Thing ID:
+<itemRenames>
+  <item>
+    <thingId><!-- exact supplied unresolved Thing ID --></thingId>
+    <name><!-- new distinct name grounded in the supplied existing design --></name>
+  </item>
+  <!-- Repeat only for other unresolved requested IDs. -->
+</itemRenames>
+Return XML only. Use XML text escaping for ampersands and angle brackets in names. Do not include Markdown fences, JSON, statistics, explanations, tool calls or read-only sibling rows. The server handles bounded retries and deterministic collision suffixes; do not rename unrequested records to resolve a collision.

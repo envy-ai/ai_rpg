@@ -15,7 +15,7 @@ test('haltAfterPlayerAction returns before post-player scheduling and skips summ
     const summaryGuard = apiSource.indexOf('if (aiResponseEntry && !haltAfterPlayerAction)');
     const earlyBoundary = apiSource.indexOf('if (haltAfterPlayerAction) {', summaryGuard);
     const plotScheduling = apiSource.indexOf('if (shouldRunPlotSummaryForThisTurn)', earlyBoundary);
-    const eventChecks = apiSource.indexOf('const eventCheckPromise = Events.runEventChecks({', earlyBoundary);
+    const eventChecks = apiSource.indexOf('eventResult = await Events.runEventChecks({', earlyBoundary);
     assert.ok(summaryGuard >= 0, 'expected chat-summary guard');
     assert.ok(earlyBoundary > summaryGuard, 'expected early boundary after response persistence');
     assert.ok(plotScheduling > earlyBoundary, 'expected early return before plot scheduling');

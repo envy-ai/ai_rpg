@@ -20,6 +20,14 @@ const scrubBindings = value => Array.isArray(value) ? value.map(scrubBindings)
   : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value)
     .filter(([key]) => !['id', 'sourceItemId', 'sourceStatusId', 'sourceId', 'appliedAt', 'createdAt', 'lastUpdated'].includes(key))
     .map(([key, child]) => [key, scrubBindings(child)])) : value;
+const normalizedFamilyName = name => String(name || '').trim().normalize('NFC').toLowerCase();
+const invalidBlueprint = (field, message, fix, cause) => {
+  const error = new Error(message, cause ? { cause } : undefined);
+  error.code = 'ITEM_BLUEPRINT_INVALID';
+  error.field = field;
+  error.fix = fix;
+  return error;
+};
 
 /** Durable item definitions. Live bindings are transient and never saved. */
 class ItemCatalogue {
@@ -28,16 +36,18 @@ class ItemCatalogue {
   static #bindings = new Map();
   static #retained = new Set();
   static #families = new Map();
+  static #migrationDraft = null;
   static #generation = 0;
   static get generation() { return this.#generation; }
 
   static blueprintFrom(thing, { normalizeGroupedNumbers = true } = {}) {
     const data = typeof thing?.toJSON === 'function' ? thing.toJSON() : thing;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Item catalogue requires an item record.');
-    if (data.thingType !== 'item') return null;
-    if (typeof data.name !== 'string' || !data.name.trim() || typeof data.description !== 'string' || !data.description.trim()) {
-      throw new Error('Item catalogue blueprint requires non-empty name and description.');
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw invalidBlueprint('thing', 'Item catalogue requires an item record.', 'Restore the saved item record before adding it to a family.');
     }
+    if (data.thingType !== 'item') return null;
+    if (typeof data.name !== 'string' || !data.name.trim()) throw invalidBlueprint('name', 'Item catalogue blueprint requires non-empty name and description.', 'Restore the saved item name before adding it to a family.');
+    if (typeof data.description !== 'string' || !data.description.trim()) throw invalidBlueprint('description', 'Item catalogue blueprint requires non-empty name and description.', 'Restore the saved item description before adding it to a family.');
     const blueprint = {};
     for (const field of new ThingFieldRegistry().getFields()) {
       const key = field.fieldName;
@@ -45,7 +55,13 @@ class ItemCatalogue {
       const value = field.storage === 'metadata' ? data.metadata?.[key] : data[key];
       if (value !== undefined) blueprint[key] = clone(normalizeGroupedNumbers && ['value', 'weight'].includes(key) ? archiveNumericValue(value) : value);
     }
-    if (blueprint.chargePool) blueprint.chargePool = ItemChargePool.templateFrom(blueprint.chargePool);
+    if (blueprint.chargePool) {
+      try { blueprint.chargePool = ItemChargePool.templateFrom(blueprint.chargePool); }
+      catch (cause) {
+        throw invalidBlueprint('chargePool', cause.message,
+          'Resolve the saved charge template before adding this item to a family.', cause);
+      }
+    }
     const permanentStatuses = (data.statusEffects || []).filter(effect => effect?.duration === -1);
     if (permanentStatuses.length) blueprint.statusEffects = scrubBindings(permanentStatuses);
     // The complete role-bearing effect list is canonical; singular mirrors are redundant.
@@ -108,9 +124,43 @@ class ItemCatalogue {
   }
   static getAll() { return [...this.#definitions.values()].map(clone); }
   static getFamilies() { return [...this.#families.values()].map(clone); }
+  static getMigrationDraft() { return this.#migrationDraft ? clone(this.#migrationDraft) : null; }
+  static captureTransactionalState() {
+    return { generation: this.#generation, definitions: this.getAll(), families: this.getFamilies(),
+      bindings: [...this.#bindings], retained: [...this.#retained], migrationDraft: this.getMigrationDraft() };
+  }
+  static restoreTransactionalState(snapshot) {
+    if (!snapshot || snapshot.generation !== this.#generation || !Array.isArray(snapshot.bindings)
+        || !Array.isArray(snapshot.retained)) {
+      throw new Error('Item catalogue transaction cannot restore across a game reset or malformed snapshot.');
+    }
+    this.validateState({ version: 3, definitions: snapshot.definitions, families: snapshot.families,
+      migrationDraft: snapshot.migrationDraft });
+    this.#definitions = new Map(snapshot.definitions.map(entry => [entry.id, clone(entry)]));
+    this.#byBlueprint = new Map(snapshot.definitions.map(entry => [this.#key(entry.blueprint), entry.id]));
+    this.#families = new Map(snapshot.families.map(family => [family.id, clone(family)]));
+    this.#bindings = new Map(snapshot.bindings);
+    this.#retained = new Set(snapshot.retained);
+    this.#migrationDraft = snapshot.migrationDraft ? clone(snapshot.migrationDraft) : null;
+  }
+  static setMigrationDraft(draft) {
+    if (draft !== null && (!draft || draft.version !== 1 || typeof draft.sourceFingerprint !== 'string'
+        || !/^[a-f0-9]{64}$/.test(draft.sourceFingerprint) || !Array.isArray(draft.groups)
+        || !Array.isArray(draft.renameCandidates) || !Array.isArray(draft.artConflicts))) {
+      throw new Error('itemCatalogue.migrationDraft requires a version 1 reviewed draft with source fingerprint, groups, rename candidates and art conflicts, or null.');
+    }
+    this.#migrationDraft = draft ? clone(draft) : null;
+    return this.getMigrationDraft();
+  }
   static getFamiliesByName(name) {
-    const normalized = String(name || '').trim().normalize('NFC').toLowerCase();
-    return this.getFamilies().filter(family => family.name.trim().normalize('NFC').toLowerCase() === normalized);
+    const normalized = normalizedFamilyName(name);
+    return this.getFamilies().filter(family => normalizedFamilyName(family.name) === normalized);
+  }
+  static getFamilyById(id) { const family = this.#families.get(id); return family ? clone(family) : null; }
+  static familyFingerprint(family) {
+    if (!family || typeof family !== 'object') throw new Error('Item family fingerprint requires a family.');
+    return this.#key({ id: family.id, name: family.name, rarities: family.rarities,
+      variants: family.variants });
   }
   static validateFamilyData(family, { requireId = true } = {}) {
     const fail = message => { throw new Error(`itemCatalogue.families: ${message}`); };
@@ -129,6 +179,16 @@ class ItemCatalogue {
     }
     if (family.minimumRarity !== family.rarities[0] || family.maximumRarity !== family.rarities[family.rarities.length - 1]) fail('minimumRarity and maximumRarity must match the ends of the saved rarity range.');
     if (!Array.isArray(family.variants) || family.variants.length !== family.rarities.length) fail('variants must contain exactly one item for every saved rarity.');
+    if (family.imageByRarity !== undefined) {
+      if (!family.imageByRarity || typeof family.imageByRarity !== 'object' || Array.isArray(family.imageByRarity)) {
+        fail('imageByRarity must be a rarity-keyed object.');
+      }
+      for (const [rarity, imageId] of Object.entries(family.imageByRarity)) {
+        if (!family.rarities.includes(rarity) || typeof imageId !== 'string' || !imageId.trim()) {
+          fail(`imageByRarity.${rarity} requires a saved rarity key and nonblank image ID.`);
+        }
+      }
+    }
     const seen = new Set();
     for (const variant of family.variants) {
       if (!variant || variant.name !== family.name || variant.itemOrScenery !== 'item'
@@ -155,26 +215,106 @@ class ItemCatalogue {
     if (!Array.isArray(families)) throw new Error('Item family commit requires an array.');
     const accepted = [];
     for (const family of families) {
-      this.validateFamilyData(family, { requireId: false });
-      const matches = [...this.getFamiliesByName(family.name), ...accepted.filter(other => other.name.toLowerCase() === family.name.toLowerCase())];
+      this.validateFamilyData(family, { requireId: Boolean(family?.id) });
+      const matches = [...this.getFamiliesByName(family.name), ...accepted.filter(other => normalizedFamilyName(other.name) === normalizedFamilyName(family.name))];
+      if (family.id) {
+        const original = this.#families.get(family.id);
+        if (!original || normalizedFamilyName(original.name) !== normalizedFamilyName(family.name)) {
+          throw new Error(`Item family ${family.id} is not the saved family for "${family.name}"; preserve its ID and name.`);
+        }
+        if (typeof family.expectedFingerprint !== 'string' || family.expectedFingerprint !== this.familyFingerprint(original)) {
+          throw new Error(`Item family "${family.name}" changed during extension; restart from its current saved variants.`);
+        }
+        if (matches.some(other => other.id !== family.id)) {
+          throw new Error(`Item family "${family.name}" has another saved identity; resolve the conflict before extension.`);
+        }
+        const priorProposal = accepted.find(other => other.id === family.id);
+        if (priorProposal) {
+          if (this.#key(priorProposal.variants) === this.#key(family.variants)
+              && this.#key(priorProposal.rarities) === this.#key(family.rarities)
+              && this.#key(priorProposal.imageByRarity || {}) === this.#key(family.imageByRarity || {})) continue;
+          throw new Error(`Item family "${family.name}" has incompatible simultaneous extensions; combine the missing tiers before commit.`);
+        }
+        const originalByRarity = new Map(original.variants.map(variant => [variant.rarity, variant]));
+        for (const [rarity, variant] of originalByRarity) {
+          const proposed = family.variants.find(entry => entry.rarity === rarity);
+          if (!proposed || this.#key(proposed) !== this.#key(variant)) {
+            throw new Error(`Item family "${family.name}" ${rarity} variant is immutable; append missing tiers without rewriting it.`);
+          }
+        }
+        accepted.push(family);
+        continue;
+      }
       const equal = matches.find(existing => this.#key(existing.variants) === this.#key(family.variants)
         && this.#key(existing.rarities) === this.#key(family.rarities));
       if (equal) continue;
-      if (matches.length) throw new Error(`Item family "${family.name}" already has a different saved definition; use a distinct item name instead of replacing canonical mechanics.`);
+      if (matches.length) throw new Error(`Item family "${family.name}" already has a different saved definition; extend its missing tiers or use a distinct item name.`);
       accepted.push(family);
     }
     return accepted;
   }
   static commitFamilies(families) {
-    const prepared = this.validateFamilyCommit(families).map(family => ({ ...clone(family), id: IdGenerator.next('itemFamily', family.name) }));
+    const prepared = this.validateFamilyCommit(families).map(family => {
+      const copy = clone(family);
+      delete copy.expectedFingerprint;
+      if (copy.id) {
+        const savedArtwork = this.#families.get(copy.id)?.imageByRarity;
+        if (savedArtwork) copy.imageByRarity = { ...savedArtwork };
+        else delete copy.imageByRarity;
+      }
+      if (!copy.id) copy.id = IdGenerator.next('itemFamily', copy.name);
+      return copy;
+    });
     for (const family of prepared) this.#families.set(family.id, family);
     return prepared.map(clone);
   }
-  static toJSON() { return { version: 2, definitions: this.getAll(), families: this.getFamilies() }; }
+  static rollbackFamilyCommit(committed, previousFamilies = []) {
+    if (!Array.isArray(committed) || !Array.isArray(previousFamilies)) throw new TypeError('Family rollback requires committed and previous family arrays.');
+    const previous = new Map(previousFamilies.map(family => [family.id, family]));
+    for (const family of committed) {
+      const current = this.#families.get(family.id);
+      if (!current || this.#key(current) !== this.#key(family)) {
+        throw new Error(`Cannot roll back item family ${family.id}; it changed after this operation committed.`);
+      }
+    }
+    for (const family of committed) {
+      if (previous.has(family.id)) this.#families.set(family.id, clone(previous.get(family.id)));
+      else this.#families.delete(family.id);
+    }
+  }
+  static setFamilyImage(familyId, rarity, imageId, { expectedFingerprint, expectedImageId } = {}) {
+    const family = this.#families.get(familyId);
+    if (!family) throw new Error(`Item family ${familyId} does not exist.`);
+    if (!family.rarities.includes(rarity)) throw new Error(`Item family ${familyId} has no ${rarity} variant.`);
+    if (expectedFingerprint !== undefined && expectedFingerprint !== this.familyFingerprint(family)) {
+      throw new Error(`Item family ${familyId} changed before art assignment; retry against its current state.`);
+    }
+    if (expectedImageId !== undefined && expectedImageId !== (family.imageByRarity?.[rarity] || null)) {
+      throw new Error(`Item family ${familyId} imageByRarity.${rarity} changed before art assignment; retry that rarity slot.`);
+    }
+    if (imageId !== null && (typeof imageId !== 'string' || !imageId.trim())) throw new Error(`Item family ${familyId} imageByRarity.${rarity} requires a nonblank image ID or explicit null to clear.`);
+    const imageByRarity = { ...(family.imageByRarity || {}) };
+    if (imageId === null) delete imageByRarity[rarity];
+    else imageByRarity[rarity] = imageId;
+    const next = { ...clone(family), imageByRarity };
+    this.validateFamilyData(next);
+    this.#families.set(familyId, next);
+    return clone(next);
+  }
+  static toJSON() { return { version: 3, definitions: this.getAll(), families: this.getFamilies(),
+    migrationDraft: this.getMigrationDraft() }; }
   static validateState(payload) {
     if (payload === undefined) return;
-    if (!payload || ![1, 2].includes(payload.version) || !Array.isArray(payload.definitions)) throw new Error('itemCatalogue must contain supported version 1 or 2 and a definitions array.');
-    if (payload.version === 2 && !Array.isArray(payload.families)) throw new Error('itemCatalogue version 2 requires a families array.');
+    if (!payload || ![1, 2, 3].includes(payload.version) || !Array.isArray(payload.definitions)) throw new Error('itemCatalogue must contain supported version 1, 2, or 3 and a definitions array.');
+    if (payload.version >= 2 && !Array.isArray(payload.families)) throw new Error(`itemCatalogue version ${payload.version} requires a families array.`);
+    if (payload.migrationDraft !== undefined && payload.migrationDraft !== null) {
+      const draft = payload.migrationDraft;
+      if (!draft || draft.version !== 1 || typeof draft.sourceFingerprint !== 'string'
+          || !/^[a-f0-9]{64}$/.test(draft.sourceFingerprint) || !Array.isArray(draft.groups)
+          || !Array.isArray(draft.renameCandidates) || !Array.isArray(draft.artConflicts)) {
+        throw new Error('itemCatalogue.migrationDraft is malformed; restore its reviewed version 1 fields or omit the draft.');
+      }
+    }
     const familyIds = new Set();
     for (const family of payload.families || []) {
       this.validateFamilyData(family);
@@ -242,6 +382,7 @@ class ItemCatalogue {
       this.#families.set(family.id, clone(family));
       IdGenerator.register('itemFamily', family.id);
     }
+    this.#migrationDraft = payload?.migrationDraft ? clone(payload.migrationDraft) : null;
     for (const entry of payload?.definitions || []) {
       const copy = clone(entry);
       this.#definitions.set(copy.id, copy);
@@ -251,7 +392,7 @@ class ItemCatalogue {
     }
   }
   static clear() {
-    this.#definitions.clear(); this.#byBlueprint.clear(); this.#bindings.clear(); this.#retained.clear(); this.#families.clear(); this.#generation += 1;
+    this.#definitions.clear(); this.#byBlueprint.clear(); this.#bindings.clear(); this.#retained.clear(); this.#families.clear(); this.#migrationDraft = null; this.#generation += 1;
   }
 }
 module.exports = ItemCatalogue;

@@ -31,6 +31,13 @@ Core validation requires a nonblank name and description, an `item` or `scenery`
 
 `commitUpdate` and `commitReplacement` call `Thing.replaceStateFrom(...)`, preserving the registered object's id and JavaScript identity while replacing its validated private state and updating the name index once. Receipts include before/after checksums, changed fields, placement metadata, affected ids, commit time, and `committed: true`.
 
+The direct `PUT /api/things/:id` editor now runs its native setters on a detached
+candidate, validates the complete result and checks the canonical family before
+one `commitUpdate`. The `updateObjectFields` chat tool checks the same canonical
+candidate boundary after its registered-field preparation. Invalid later fields
+therefore leave earlier fields unchanged; tool-visible errors retain their original
+cause plus the rejecting field and corrective guidance.
+
 ## Generation And Hydration
 
 Single-Thing generation validates parsed XML plus explicit tool constraints inside the configured retry loop. Inventory, container-content, and location-Thing batches prepare every candidate before any member is registered. Callers must not reapply explicit fields after creation.

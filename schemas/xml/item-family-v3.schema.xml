@@ -1,0 +1,7 @@
+<itemFamily>
+  <minimumRarity optional="true">Configured minimum rarity; required only for an ordinary newly authored family</minimumRarity>
+  <maximumRarity optional="true">Configured maximum rarity; required only for an ordinary newly authored family</maximumRarity>
+  <variants>
+    <item optional="true" multiple="true" ref="item-family-variant-v3.schema.xml"/>
+  </variants>
+</itemFamily>

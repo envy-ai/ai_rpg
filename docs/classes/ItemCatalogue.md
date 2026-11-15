@@ -6,9 +6,9 @@ Remember item definitions per game independently of live item instances. Normali
 
 ## Records and lifecycle
 
-`ItemCatalogue` is a process-local static catalogue reset with `Thing.clear()`. Definitions have stable shared `itemdef_first_three_words` IDs, `reusable: false`, and a canonical `blueprint`. Exact blueprints deduplicate; names alone never merge differing definitions. Name lookup returns all matching definitions. Getters return detached copies.
+`ItemCatalogue` is a process-local static catalogue reset with `Thing.clear()`. New definitions receive shared counter IDs such as `itemdef_1`; older saved IDs remain intact. Observed archive records retain their historical `reusable: false` field and a canonical `blueprint`. That archival field is not an authored portable-item classification. Exact blueprints deduplicate; names alone never merge differing observed definitions. Name lookup returns all matching definitions. Getters return detached copies.
 
-Blueprints retain core fields, recorded rarity when present (including native unclassified/null rarity), recorded level, raw bonuses, structural target/equipper effects and registered mod definition fields and permanent intrinsic item statuses (duration -1), with instance bindings removed. Owner/location/count, temporary statuses on the item, hidden/discovery state, contents, installed module bindings, source/grant identities and harvest history are excluded. Value, weight and properties are preserved from metadata. Images remain instance presentation and are not archived or referenced by this phase. These are observed level-specific snapshots; automatic scaling/materialization is a later phase.
+Blueprints retain core fields, recorded rarity when present (including native unclassified/null rarity), recorded level, raw bonuses when actually known, structural target/equipper effects and registered mod definition fields and permanent intrinsic item statuses (duration -1), with instance bindings removed. Owner/location/count, temporary statuses on the item, hidden/discovery state, contents, installed module bindings, source/grant identities and harvest history are excluded. Value, weight and properties are preserved from metadata. Observed archives omit images and remain level-specific snapshots; they do not prove unobserved raw scaling. Authored families separately own canonical raw templates and per-rarity artwork.
 
 Legacy Thing metadata may store value or weight as a display-formatted number such as `"1,200"`. Observed blueprint projection recognizes valid comma thousands grouping and records the numeric value (`1200`), including signed values, decimal fractions and explicit zero. The original Thing metadata, identities and references remain unchanged. Malformed grouping, unit-bearing text and arbitrary prose are not guessed or defaulted. Ordinary numeric strings retain their existing representation so previously saved definition identities remain stable. Saved catalogue records and standard-family variants retain strict canonical numeric validation; this compatibility conversion applies only when projecting live/loaded Things into archival definitions.
 
@@ -16,15 +16,38 @@ Registered construction tracks a provisional definition. Save capture retains cu
 
 ## API and saves
 
-`validateThing(thing)` performs pure blueprint preflight without IDs or catalogue changes. Candidate preparation and live replacement use it before mutation. `remember(thing, { retain })`, `capture(iterableOrMap)`, `forget(thing)`, `getById(id)`, `getByName(name)`, `getAll()`, `toJSON()`, `validateState(payload)`, `hydrate(payload)` and `clear()` own the catalogue. `itemCatalogue.json` contains `{ version: 2, definitions: [...], families: [...] }`; version 1 saves load with no standard families; missing legacy files initialize empty and loaded live items seed it. Present malformed data fails explicitly. Definitions survive with no remaining instances.
+`validateThing(thing)` performs pure blueprint preflight without IDs or catalogue changes. Candidate preparation and live replacement use it before mutation. `remember(thing, { retain })`, `capture(iterableOrMap)`, `forget(thing)`, `getById(id)`, `getByName(name)`, `getAll()`, `toJSON()`, `validateState(payload)`, `hydrate(payload)` and `clear()` own the catalogue. `itemCatalogue.json` contains `{ version: 3, definitions: [...], families: [...], migrationDraft }`; versions 1 and 2 remain readable, with saved IDs preserved. Missing legacy files initialize empty and loaded live items seed observed records. Present malformed data fails explicitly before world replacement. Definitions and families survive with no remaining instances.
 
-## Standard families
+`blueprintFrom` tags known invalid saved item records with
+`code: ITEM_BLUEPRINT_INVALID`, an offending `field`, a repair `fix`, and the
+original charge-template cause when relevant. Reviewed legacy migration can
+leave only that record unchanged and report it. Ordinary candidate creation and
+catalogue validation still reject the same invalid blueprint.
 
-`getFamilies()`, `getFamiliesByName(name)`, `validateFamilyCommit(families)` and `commitFamilies(families)` manage canonical reusable families independently of observed snapshots. Each family has a stable `itemfamily_first_three_words` ID, exact name, minimum/maximum rarity, inclusive ordered `rarities`, and complete raw parsed `variants` retaining original unscaled bonuses. A family commit validates the full collection before allocation or persistence, deduplicates equal proposals, and rejects competing mechanics under an existing family name. Family getters return detached copies.
+## Canonical portable-item families
 
-Version 2 load validates standard family ranges against the current configured rarity order, including every intermediate tier. Unknown or missing reusable rarity variants reject before world reset. Historical observed snapshots still preserve their recorded rarity keys. Live observations and alterations never overwrite saved family templates. `generation` increments on clear/hydration so asynchronous reuse sessions cannot commit into a replacement game.
+`getFamilies()`, `getFamiliesByName(name)`, `getFamilyById(id)`, `validateFamilyCommit(families)` and `commitFamilies(families)` manage every portable item's family independently of observed snapshots. New families receive counter IDs such as `itemfamily_1`. Each has an exact canonical name, minimum/maximum rarity, inclusive ordered `rarities`, complete raw parsed `variants` retaining original unscaled bonuses, and optional `imageByRarity`. Effects may differ between tiers. Family name matching trims, normalizes NFC and lowercases. Family getters return detached copies.
 
-See [ItemReuseService](ItemReuseService.md) for first-use classification, complete rarity authoring and native reuse. Observed definition `reusable: false` remains archival; reusable eligibility comes only from the explicitly authored family. Recipe knowledge is separate.
+A family commit validates the entire proposal set before allocation or persistence.
+Fingerprint-checked extension keeps the same family ID, preserves every existing
+immutable tier and fills missing intermediate tiers. Competing proposals in one
+commit or stale sessions reject atomically. `familyFingerprint` covers mechanics,
+excluding artwork, so independent rarity art completions do not conflict.
+`setFamilyImage(id,rarity,imageId,{expectedFingerprint,expectedImageId})` checks
+the exact family mechanics and affected art slot; explicit null clears that slot.
+Family extensions preserve artwork assigned while authoring was in flight.
+Extending an existing family that had no artwork map keeps that field absent
+until an image is actually assigned; an empty map is not inserted merely by
+committing an otherwise unchanged variant.
+
+Loading validates family ranges against the configured rarity order, including every intermediate tier. Unknown or missing variants reject before world reset. Historical observed snapshots still preserve their recorded rarity keys. Live observations never overwrite family templates. `generation` increments on clear/hydration so asynchronous sessions cannot commit into a replacement game.
+
+See [ItemReuseService](ItemReuseService.md) for all-item family authoring, reuse and
+contiguous extension. There is no standard/nonstandard decision in model output.
+`getMigrationDraft`/`setMigrationDraft` persist reviewed choices independently of
+live Things. `captureTransactionalState`/`restoreTransactionalState` support scoped
+synchronous native commit rollback; never restore such a snapshot across awaits
+or a game reset. Recipe knowledge remains separate.
 
 [ItemCatalogueApi](ItemCatalogueApi.md) exposes detached stored definitions and
 families without live-world scans. [ItemCataloguePanel](ItemCataloguePanel.md)

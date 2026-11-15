@@ -15,6 +15,13 @@ Specifically examine every turn in housekeepingTurnHistory, ordered from oldest 
 {% endfor %}
 </housekeepingTurnHistory>
 
+{% if housekeepingCurrentTurnPendingOffers and housekeepingCurrentTurnPendingOffers.length %}
+<currentTurnPendingQuestOffers>
+{% for offer in housekeepingCurrentTurnPendingOffers %}<offer><confirmationId>{{ offer.confirmationId | xmlText }}</confirmationId><name>{{ offer.name | xmlText }}</name>{% if offer.giver %}<giver>{{ offer.giver | xmlText }}</giver>{% endif %}<objectives>{% for objective in offer.objectives %}<objective><description>{{ objective.description | xmlText }}</description><optional>{{ objective.optional }}</optional></objective>{% endfor %}</objectives></offer>
+{% endfor %}</currentTurnPendingQuestOffers>
+These quests were already generated this turn and await the player's decision. They are not in the accepted quest list yet. Do not create or suggest another quest for the same pending offer.
+{% endif %}
+
 {% if housekeepingInstructions %}Follow these instructions when determining what to track and how to update trackers, and then output the housekeeping XML as specified below:
 {{ housekeepingInstructions }}
 

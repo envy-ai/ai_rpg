@@ -5,6 +5,12 @@ const Player = require('./Player.js');
 const SkillCheckValue = require('./SkillCheckValue.js');
 const Thing = require('./Thing.js');
 const ThingMutationService = require('./ThingMutationService.js');
+const ItemCatalogue = require('./ItemCatalogue.js');
+const CanonicalItemFamilyService = require('./CanonicalItemFamilyService.js');
+const CanonicalItemOutputBatch = require('./CanonicalItemOutputBatch.js');
+const { commitCraftingItems } = require('./CraftingItemCommit.js');
+const { commitItemSeparation } = require('./ItemSeparationTransaction.js');
+const { parseItemBatchPlan } = require('./ItemBatchGenerationPlan.js');
 const { getThingGenerationSchemaExtensions } = require('./ThingGenerationSchema.js');
 const Technique = require('./Technique.js');
 const TechniqueService = require('./TechniqueService.js');
@@ -15,6 +21,9 @@ const { authorNewAbilityAttachments, generateAbilityAttachmentDraft, requireOwne
 const RuntimeProtagonistSetup = require('./RuntimeProtagonistSetup.js');
 const { registerTechniqueApiRoutes } = require('./TechniqueApi.js');
 const { registerItemCatalogueApiRoutes } = require('./ItemCatalogueApi.js');
+const { registerItemBulkTransferApiRoutes } = require('./ItemBulkTransferApi.js');
+const { registerItemFamilyMigrationApiRoutes, resolveItemFamilyMigrationHolder } = require('./ItemFamilyMigrationApi.js');
+const { commitReviewedItemFamilyMigration } = require('./ItemFamilyMigrationCommit.js');
 const { registerItemChargeApiRoutes } = require('./ItemChargeApi.js');
 const { createPlayerTechniqueSession, getPlayerTechniqueAuthoringInstructions } = require('./PlayerTechniqueIntent.js');
 const { prepareTechniqueIntent, receiptInvocation, ignoredTechniqueInvocation, resolveTechniqueAttemptIdentity, collectCommittedTechniqueReceipts } = require('./TechniquePrompt.js');
@@ -44,6 +53,7 @@ const {
 } = require('./LocationWeatherExposure.js');
 const LLMClient = require('./LLMClient.js');
 const PromptFailureReporter = require('./PromptFailureReporter.js');
+const { runPostEventQuestAndMaintenance } = require('./PlayerTurnPostEventPhases.js');
 
 // Keep response-only validation inside the completion's existing retry budget.
 // Parsers passed here must not generate prompts or apply world changes.
@@ -159,6 +169,8 @@ const {
     resolveTinyBrainLiveDeslopProseMode,
     sanitizeLiveSlopText
 } = require('./LiveDeslop.js');
+const SlopHistoryRefresh = require('./SlopHistoryRefresh.js');
+const { LiveSlopDraftAccumulator } = require('./SlopAnalysisSnapshot.js');
 const {
     buildHousekeepingUpdateLogEntries
 } = require('./housekeeping_update_log.js');
@@ -2505,6 +2517,7 @@ module.exports = function registerApiRoutes(scope) {
         }
 
         const activeChatTurnPromises = new Set();
+        const activeChatRequestIds = new Set();
         let gameLoadInProgress = false;
         let eventReprocessingInProgress = false;
         const turnContextTasks = new Set();
@@ -2628,12 +2641,13 @@ module.exports = function registerApiRoutes(scope) {
             }
         }
 
-        function trackActiveChatTurn() {
+        function trackActiveChatTurn(requestId = null) {
             let resolveTurn;
             const turnPromise = new Promise(resolve => {
                 resolveTurn = resolve;
             });
             activeChatTurnPromises.add(turnPromise);
+            if (requestId) activeChatRequestIds.add(requestId);
             let finished = false;
             const finish = () => {
                 if (finished) {
@@ -2641,6 +2655,7 @@ module.exports = function registerApiRoutes(scope) {
                 }
                 finished = true;
                 activeChatTurnPromises.delete(turnPromise);
+                if (requestId) activeChatRequestIds.delete(requestId);
                 resolveTurn();
             };
             return finish;
@@ -4106,9 +4121,28 @@ module.exports = function registerApiRoutes(scope) {
             const baseContext = await prepareBasePromptContext({
                 locationOverride: locationOverride || null
             });
+            const currentTurnRequestId = typeof stream?.requestId === 'string'
+                ? stream.requestId.trim() : '';
+            if (currentTurnRequestId && typeof questConfirmationManager?.getPendingConfirmations !== 'function') {
+                throw new Error('Housekeeping pending-offer context requires QuestConfirmationManager.getPendingConfirmations.');
+            }
+            const housekeepingCurrentTurnPendingOffers = currentTurnRequestId && currentPlayer?.id
+                ? questConfirmationManager.getPendingConfirmations()
+                    .filter(offer => offer.requestId === currentTurnRequestId && offer.playerId === currentPlayer.id)
+                    .map(offer => ({
+                        confirmationId: offer.confirmationId,
+                        name: offer.quest.name,
+                        giver: offer.quest.giver,
+                        objectives: offer.quest.objectives.map(objective => ({
+                            description: objective.description,
+                            optional: objective.optional
+                        }))
+                    }))
+                : [];
             const renderedTemplate = promptEnv.render('base-context.xml.njk', {
                 ...baseContext,
                 promptType: 'housekeeping',
+                housekeepingCurrentTurnPendingOffers,
                 housekeepingTurnHistory: housekeepingHistory.turns,
                 housekeepingHistoryMode: housekeepingHistory.mode,
                 housekeepingInterval,
@@ -5636,6 +5670,15 @@ module.exports = function registerApiRoutes(scope) {
             'random-event',
             'while-you-were-away-player'
         ]);
+        const slopHistoryRefresh = new SlopHistoryRefresh();
+        const markFatalLiveSlopPreparationError = error => {
+            if (error && typeof error === 'object') error.fatalTinyBrainExecution = true;
+            return error;
+        };
+        let latestLiveSlopRuleSession = null;
+        let slopRefreshQueued = false;
+        let slopRefreshGeneration = 0;
+        let slopRefreshClosed = false;
 
         const loadForbiddenTropesForSlopPrompt = () => {
             const { value } = loadMergedDefinitionFile({
@@ -5680,6 +5723,47 @@ module.exports = function registerApiRoutes(scope) {
                 }
             }
             return segments;
+        };
+
+        const captureLiveSlopHistoryPayload = session => ({
+            historySegments: getSlopHistorySegments(),
+            npcNameStopwords: Array.from(Utils.getNpcNameStopwords()).sort(),
+            ngramEntries: session.ngramEntries.map(entry => ({
+                normalizedNgram: entry.normalizedNgram,
+                normalizedTokens: entry.normalizedTokens
+            }))
+        });
+        Globals.notifySlopHistoryChanged = (appendedEntry = null) => {
+            if (appendedEntry && (
+                !SLOP_HISTORY_ENTRY_TYPES.has(appendedEntry.type)
+                || shouldExcludeEntryFromPromptHistory(appendedEntry)
+                || typeof appendedEntry.content !== 'string'
+                || !appendedEntry.content.trim()
+            )) return;
+            if (!latestLiveSlopRuleSession || slopRefreshQueued || slopRefreshClosed) return;
+            slopRefreshQueued = true;
+            const generation = slopRefreshGeneration;
+            setImmediate(() => {
+                if (slopRefreshClosed || generation !== slopRefreshGeneration) return;
+                slopRefreshQueued = false;
+                if (!latestLiveSlopRuleSession) return;
+                try {
+                    slopHistoryRefresh.queueRefresh(captureLiveSlopHistoryPayload(latestLiveSlopRuleSession));
+                } catch (error) {
+                    slopHistoryRefresh.recordFailure(error);
+                }
+            });
+        };
+        Globals.notifySlopHistoryReset = () => {
+            slopRefreshGeneration += 1;
+            slopRefreshQueued = false;
+            slopHistoryRefresh.invalidate();
+            latestLiveSlopRuleSession = null;
+        };
+        Globals.closeSlopHistoryRefresh = () => {
+            slopRefreshClosed = true;
+            slopRefreshGeneration += 1;
+            return slopHistoryRefresh.close();
         };
 
         const resolveSlopHistorySegments = historySegments => {
@@ -5733,11 +5817,11 @@ module.exports = function registerApiRoutes(scope) {
             if (typeof analyzer !== 'function') {
                 throw new Error('Slopword analysis is unavailable on this server.');
             }
-            const combinedText = [
-                ...sanitizeSlopHistorySegments(resolveSlopHistorySegments(historySegments)),
-                prose
-            ].join('\n\n');
-            const flagged = await analyzer(combinedText, { session });
+            const prepared = session?.preparedHistory;
+            const combinedText = prepared
+                ? prose
+                : [...sanitizeSlopHistorySegments(resolveSlopHistorySegments(historySegments)), prose].join('\n\n');
+            const flagged = await analyzer(combinedText, { session, ...(prepared ? { currentText: prose } : {}) });
             if (!Array.isArray(flagged)) {
                 throw new Error('Slopword analysis returned an invalid result.');
             }
@@ -5772,35 +5856,38 @@ module.exports = function registerApiRoutes(scope) {
                 throw new Error('Slop regex matching returned an invalid zero-ppm result.');
             }
 
-            const combinedText = [
-                ...sanitizeSlopHistorySegments(resolveSlopHistorySegments(historySegments)),
-                prose
-            ].join('\n\n');
+            const currentPositivePpmNames = await matcher(prose, {
+                includeZeroPpm: false,
+                includePositivePpm: true,
+                session
+            });
+            if (!Array.isArray(currentPositivePpmNames)) {
+                throw new Error('Slop regex matching returned an invalid positive-ppm result.');
+            }
+            if (!currentPositivePpmNames.length) {
+                return Array.from(new Set(currentZeroPpmMatches
+                    .map(name => (typeof name === 'string' ? name.trim() : ''))
+                    .filter(Boolean)));
+            }
+
+            const prepared = session?.preparedHistory;
+            const combinedText = prepared
+                ? [prepared.historyText, prose].filter(Boolean).join('\n\n')
+                : [...sanitizeSlopHistorySegments(resolveSlopHistorySegments(historySegments)), prose].join('\n\n');
             const combinedPositivePpmMatches = await analyzer(combinedText, {
                 includeZeroPpm: false,
                 includePositivePpm: true,
+                names: currentPositivePpmNames,
+                ...(prepared ? { currentText: prose } : {}),
                 session
             });
             if (!Array.isArray(combinedPositivePpmMatches)) {
                 throw new Error('Slop regex analysis returned an invalid positive-ppm result.');
             }
 
-            let currentPositivePpmMatches = [];
-            if (combinedPositivePpmMatches.length) {
-                currentPositivePpmMatches = await matcher(prose, {
-                    includeZeroPpm: false,
-                    includePositivePpm: true,
-                    names: combinedPositivePpmMatches,
-                    session
-                });
-                if (!Array.isArray(currentPositivePpmMatches)) {
-                    throw new Error('Slop regex matching returned an invalid positive-ppm result.');
-                }
-            }
-
             return Array.from(new Set([
                 ...currentZeroPpmMatches,
-                ...currentPositivePpmMatches
+                ...combinedPositivePpmMatches
             ].map(name => (typeof name === 'string' ? name.trim() : '')).filter(Boolean)));
         };
 
@@ -5843,11 +5930,11 @@ module.exports = function registerApiRoutes(scope) {
                 throw new Error('Configured ngram analysis is unavailable on this server.');
             }
 
-            const combinedText = [
-                ...sanitizeSlopHistorySegments(resolveSlopHistorySegments(historySegments)),
-                prose
-            ].join('\n\n');
-            const flagged = await analyzer(combinedText, { session });
+            const prepared = session?.preparedHistory;
+            const combinedText = prepared
+                ? prose
+                : [...sanitizeSlopHistorySegments(resolveSlopHistorySegments(historySegments)), prose].join('\n\n');
+            const flagged = await analyzer(combinedText, { session, ...(prepared ? { currentText: prose } : {}) });
             if (!Array.isArray(flagged)) {
                 throw new Error('Configured ngram analysis returned an invalid result.');
             }
@@ -5862,7 +5949,9 @@ module.exports = function registerApiRoutes(scope) {
                     if (typeof segment !== 'string') {
                         throw new TypeError(`Configured ngram analysis segment ${index} must contain text.`);
                     }
-                    return Utils.normalizeKgramTokens(segment);
+                    return Utils.normalizeKgramTokens(segment, prepared
+                        ? { npcNameStopwords: prepared.npcNameStopwords }
+                        : {});
                 })
                 .filter(tokens => tokens.length > 0);
             if (!proseTokenSegments.length) {
@@ -5965,6 +6054,11 @@ module.exports = function registerApiRoutes(scope) {
             if (!(repeatedNgramDetector instanceof LiveRepeatedNgramDetector)) {
                 throw new TypeError('Live slop detection requires a LiveRepeatedNgramDetector.');
             }
+            try {
+                session?.liveDraft?.update(prose);
+            } catch (error) {
+                throw markFatalLiveSlopPreparationError(error);
+            }
             const [slopWords, slopRegexes, configuredNgrams] = await Promise.all([
                 getFilteredSlopWords(prose, { session, historySegments }),
                 getFilteredSlopRegexes(prose, { session, historySegments }),
@@ -5990,7 +6084,8 @@ module.exports = function registerApiRoutes(scope) {
                 slopRegexes,
                 slopRegexMatches,
                 slopNgrams,
-                ngramSegments
+                ngramSegments,
+                npcNameStopwords: session?.preparedHistory?.npcNameStopwords || null
             });
         };
 
@@ -6083,18 +6178,45 @@ module.exports = function registerApiRoutes(scope) {
             if (typeof createSlopSession !== 'function') {
                 throw new Error('Live deslop analysis sessions are unavailable on this server.');
             }
-            const liveSlopSession = await createSlopSession();
+            const ruleSession = await createSlopSession();
+            latestLiveSlopRuleSession = ruleSession;
+            const historyPayload = captureLiveSlopHistoryPayload(ruleSession);
+            try {
+                slopHistoryRefresh.queueRefresh(historyPayload);
+            } catch (error) {
+                throw markFatalLiveSlopPreparationError(error);
+            }
+            let liveSlopSession = null;
+            const getLiveSlopSession = () => {
+                if (liveSlopSession) return liveSlopSession;
+                let preparedHistory;
+                try {
+                    preparedHistory = slopHistoryRefresh.getReadyOrPrepareSync(historyPayload, {
+                        publish: false
+                    });
+                } catch (error) {
+                    throw markFatalLiveSlopPreparationError(error);
+                }
+                liveSlopSession = {
+                    ...ruleSession,
+                    preparedHistory,
+                    liveDraft: new LiveSlopDraftAccumulator({
+                        npcNameStopwords: preparedHistory.npcNameStopwords,
+                        ngramEntries: ruleSession.ngramEntries
+                    })
+                };
+                return liveSlopSession;
+            };
             const liveRepeatedNgramDetector = new LiveRepeatedNgramDetector({
                 baseSegments: getRecentSlopHistorySegments(20),
-                supplementalSegments: getRecentAssistantProseHistorySegments(80)
+                supplementalSegments: getRecentAssistantProseHistorySegments(80),
+                npcNameStopwords: new Set(historyPayload.npcNameStopwords)
             });
-            const liveSlopHistorySegments = sanitizeSlopHistorySegments(getSlopHistorySegments());
             return new LiveDeslopController({
                 detectSlop: (prose, { ngramSegments = null } = {}) => detectLiveSlop(prose, {
-                    session: liveSlopSession,
+                    session: getLiveSlopSession(),
                     repeatedNgramDetector: liveRepeatedNgramDetector,
-                    ngramSegments,
-                    historySegments: liveSlopHistorySegments
+                    ngramSegments
                 })
             });
         };
@@ -12974,7 +13096,7 @@ module.exports = function registerApiRoutes(scope) {
             mergeMissingCraftItemFields(resultNode, fallbackResultNode);
         }
 
-        async function parseCraftingResultsResponse(xmlContent, { baseOutcomeXml = null } = {}) {
+        async function parseCraftingResultsResponse(xmlContent, { baseOutcomeXml = null, outputKind = null } = {}) {
             const results = new Map();
             if (!xmlContent || typeof xmlContent !== 'string') {
                 return results;
@@ -13066,7 +13188,26 @@ module.exports = function registerApiRoutes(scope) {
                             console.warn('Skipping item node with empty serialization in crafting results parsing.');
                             return;
                         }
-                        const wrapped = `<items>${serializedItem}</items>`;
+                        const kindNodes = getLocationModificationElementChildren(itemNode).filter(child => child.nodeName === 'itemOrScenery');
+                        if (kindNodes.length > 1 || kindNodes.some(child => child.attributes?.length || getLocationModificationElementChildren(child).length)) throw new Error('output.itemOrScenery must be one plain-text kind or omitted for a portable item.');
+                        const suppliedKind = kindNodes[0]?.textContent.trim().toLowerCase();
+                        if (outputKind && suppliedKind && suppliedKind !== outputKind) throw new Error(`output.itemOrScenery is fixed to ${outputKind}; omit this known field or preserve it exactly.`);
+                        const kind = suppliedKind || outputKind || 'item';
+                        if (!['item', 'scenery'].includes(kind)) throw new Error('output.itemOrScenery must be item or scenery.');
+                        if (kind === 'item') {
+                            const rosterNode = itemNode.cloneNode(true);
+                            for (const child of getLocationModificationElementChildren(rosterNode)) if (child.nodeName === 'itemOrScenery') rosterNode.removeChild(child);
+                            const portable = parseItemBatchPlan(`<itemsPlan>${serializeXmlNode(rosterNode)}</itemsPlan>`, { rarityDefinitions: Thing.getAllRarityDefinitions() });
+                            assertCanonicalItemNamesAllowed(portable, 'craft.outputs.name');
+                            recoveredItems.push(...portable);
+                            return;
+                        }
+                        const fullNode = itemNode.cloneNode(true);
+                        if (!suppliedKind) {
+                            const knownKind = fullNode.ownerDocument.createElement('itemOrScenery');
+                            knownKind.appendChild(fullNode.ownerDocument.createTextNode(kind)); fullNode.appendChild(knownKind);
+                        }
+                        const wrapped = `<items>${serializeXmlNode(fullNode)}</items>`;
                         //console.log('Wrapped item XML for parsing:', wrapped);
                         const parsedItems = await parseThingsXml(wrapped, { strictXml: true }) || [];
                         //console.log('Parsed items from crafting results:', parsedItems);
@@ -13552,12 +13693,12 @@ module.exports = function registerApiRoutes(scope) {
                 throw new TypeError('craft-success-degree validateResults must be a function when provided.');
             }
             const schemaByMode = {
-                craft: 'craft-success-degree.schema.xml',
-                process: 'craft-success-degree.schema.xml',
-                repair: 'craft-success-degree.schema.xml',
-                upgrade: 'craft-success-degree.schema.xml',
-                salvage: 'salvage-success-degree.schema.xml',
-                harvest: 'harvest-success-degree.schema.xml'
+                craft: craftTargetType === 'scenery' ? 'craft-success-degree.schema.xml' : 'craft-success-degree-v3.schema.xml',
+                process: 'craft-success-degree-v3.schema.xml',
+                repair: 'craft-success-degree-v3.schema.xml',
+                upgrade: 'craft-success-degree-v3.schema.xml',
+                salvage: 'salvage-success-degree-v3.schema.xml',
+                harvest: 'harvest-success-degree-v3.schema.xml'
             };
             if (!Object.hasOwn(schemaByMode, mode)) {
                 throw new Error(`craft-success-degree mode must be craft, process, salvage, harvest, repair, or upgrade; received ${String(mode)}.`);
@@ -13565,7 +13706,7 @@ module.exports = function registerApiRoutes(scope) {
 
             const renderedTemplate = promptEnv.render('base-context.xml.njk', {
                 ...baseContext,
-                promptType: 'craft-success-degree',
+                promptType: craftTargetType === 'scenery' ? 'craft-success-degree' : 'craft-success-degree-v3',
                 crafting_outcome_xml: baseOutcomeXml,
                 success_or_failure: successOrFailure,
                 mode,
@@ -13615,7 +13756,7 @@ module.exports = function registerApiRoutes(scope) {
                         throw new Error('Craft success-degree returned no response.');
                     }
 
-                    const results = await parseCraftingResultsResponse(response, { baseOutcomeXml });
+                    const results = await parseCraftingResultsResponse(response, { baseOutcomeXml, outputKind: craftTargetType || 'item' });
                     if (!results.size) {
                         throw new Error('Craft success-degree response did not include any results.');
                     }
@@ -14530,7 +14671,7 @@ module.exports = function registerApiRoutes(scope) {
             return composeItemSummary([`${actorName} ${verb} `, ...contextParts, ':\n\n', ...bullets(items)]);
         }
 
-        function resolveCraftConsumption({ slotItems, consumedItems, consumedNames = [] }) {
+        function resolveCraftConsumption({ slotItems, consumedItems, consumedNames = [], mode = 'craft', resultLevel = null }) {
             if (!Array.isArray(slotItems) || !Array.isArray(consumedItems)) {
                 throw new TypeError('resolveCraftConsumption requires slotItems and consumedItems arrays.');
             }
@@ -14558,6 +14699,14 @@ module.exports = function registerApiRoutes(scope) {
                 }
                 seen.add(item.thingId);
                 consumedThings.push(slot.thing);
+            }
+            if (mode === 'process' && ['barely_succeeded', 'success', 'major_success', 'critical_success'].includes(resultLevel)) {
+                const consumedQuantities = new Map(consumedItems.map(item => [item.thingId, item.quantity]));
+                for (const [thingId, slot] of selections) {
+                    if (consumedQuantities.get(thingId) !== slot.quantity) {
+                        throw new Error(`itemsConsumed.item[thingId='${thingId}'].quantity must equal the full selected quantity ${slot.quantity} for a successful process result (${resultLevel}). Include this source with quantity ${slot.quantity}; reward higher success with more output instead of leaving selected units unprocessed. Never consume unselected stock.`);
+                    }
+                }
             }
             return { consumedThings, consumedItems, unmatchedConsumedNames: [] };
         }
@@ -17812,6 +17961,7 @@ module.exports = function registerApiRoutes(scope) {
                     confirmationId: offer.confirmationId,
                     quest: offer.quest,
                     status: 'pending',
+                    decisionRevisable: true,
                     timestamp: timestamp || offer.createdAt || new Date().toISOString(),
                     parentId: offer.parentId || parentId || null,
                     metadata: {
@@ -17830,7 +17980,7 @@ module.exports = function registerApiRoutes(scope) {
         }
 
         function reconcilePendingQuestOfferChatEntries() {
-            const pendingOffers = questConfirmationManager.getPendingConfirmations();
+            const pendingOffers = questConfirmationManager.getRevisableConfirmations();
             const pendingById = new Map(pendingOffers.map(offer => [offer.confirmationId, offer]));
             const chatEntriesByConfirmationId = new Map();
             for (const entry of chatHistory) {
@@ -17845,7 +17995,7 @@ module.exports = function registerApiRoutes(scope) {
                     throw new Error(`Quest confirmation "${confirmationId}" has duplicate chat entries.`);
                 }
                 chatEntriesByConfirmationId.set(confirmationId, entry);
-                if (entry.status === 'pending' && !pendingById.has(confirmationId)) {
+                if ((entry.status === 'pending' || entry.decisionRevisable === true) && !pendingById.has(confirmationId)) {
                     throw new Error(`Pending quest offer chat entry "${entry.id || entry.confirmationId}" has no saved confirmation record.`);
                 }
             }
@@ -17865,7 +18015,11 @@ module.exports = function registerApiRoutes(scope) {
                 }
                 const existing = linkedEntry || chatEntriesByConfirmationId.get(offer.confirmationId) || null;
                 if (existing) {
-                    existing.status = 'pending';
+                    existing.status = offer.status;
+                    existing.decisionRevisable = true;
+                    existing.questId = offer.questId;
+                    existing.resolvedAt = offer.resolvedAt;
+                    existing.resolvedByClientId = offer.resolvedByClientId;
                     existing.quest = offer.quest;
                     if (existing.id !== offer.chatEntryId) {
                         questConfirmationManager.attachChatEntry(offer.confirmationId, {
@@ -17885,7 +18039,11 @@ module.exports = function registerApiRoutes(scope) {
                     type: 'quest-offer',
                     confirmationId: offer.confirmationId,
                     quest: offer.quest,
-                    status: 'pending',
+                    status: offer.status,
+                    decisionRevisable: true,
+                    questId: offer.questId,
+                    resolvedAt: offer.resolvedAt,
+                    resolvedByClientId: offer.resolvedByClientId,
                     timestamp: offer.createdAt,
                     parentId: offer.parentId || null,
                     metadata: {
@@ -17903,6 +18061,24 @@ module.exports = function registerApiRoutes(scope) {
             }
             return createdEntries;
         }
+
+        function sealQuestOfferDecisions({ questId = null } = {}) {
+            // Preflight linkage before making decisions irreversible.
+            const records = questConfirmationManager.getRevisableConfirmations().filter(record => (
+                record.status !== 'pending' && (!questId || record.questId === questId)
+            ));
+            const entries = records.map(record => {
+                const entry = chatHistory.find(candidate => candidate?.id === record.chatEntryId
+                    && candidate.type === 'quest-offer' && candidate.confirmationId === record.confirmationId);
+                if (!entry) throw new Error(`Cannot lock quest decision "${record.confirmationId}": its linked chat offer is missing.`);
+                return entry;
+            });
+            const sealed = questConfirmationManager.sealDecisions({ questId });
+            for (const entry of entries) entry.decisionRevisable = false;
+            if (sealed.length) Globals.emitToClient(null, 'chat_history_updated', { reason: 'quest_offer_decisions_locked' });
+            return sealed;
+        }
+        Globals.sealQuestOfferDecisions = sealQuestOfferDecisions;
 
         const mergeEventArrays = (target, source) => {
             if (!Array.isArray(source) || !source.length) {
@@ -18056,7 +18232,8 @@ module.exports = function registerApiRoutes(scope) {
                 merged.questObjectivesCompleted = mergeEventArrays(merged.questObjectivesCompleted, result.questObjectivesCompleted);
                 merged.questRewards = mergeEventArrays(merged.questRewards, result.questRewards);
                 merged.questsAwarded = mergeEventArrays(merged.questsAwarded, result.questsAwarded);
-                merged.pendingQuestOffers = mergeEventArrays(merged.pendingQuestOffers, result.pendingQuestOffers);
+                merged.pendingQuestOffers = Events.mergePendingQuestOfferReferences(
+                    merged.pendingQuestOffers || [], result.pendingQuestOffers || []);
                 merged.followupResults = mergeEventArrays(merged.followupResults, result.followupResults);
                 merged.postProcessingErrors = mergeEventArrays(merged.postProcessingErrors, result.postProcessingErrors);
                 merged.npcUpdates = mergeNpcUpdates(merged.npcUpdates, result.npcUpdates);
@@ -19069,6 +19246,9 @@ module.exports = function registerApiRoutes(scope) {
         };
 
         async function runmoveTurnResultEventChecks(options = {}) {
+            if (options.deferMaintenance !== undefined && typeof options.deferMaintenance !== 'boolean') {
+                throw new TypeError('Travel deferMaintenance must be true or false.');
+            }
             const afterSequence = [];
             const runSequence = () => runmoveTurnResultEventCheckSequence({ ...options, afterSequence });
             const ownsTinyBrainSequence = Boolean(options.moveTurnResultPayload)
@@ -19078,9 +19258,16 @@ module.exports = function registerApiRoutes(scope) {
                     LLMClient.withPromptQueueReservationNested(queueReservation, runSequence)
                 ))
                 : await runSequence();
-            // Maintenance is a separate prompt family, after the shared event
-            // conversation has released its reservation.
-            for (const runMaintenance of afterSequence) await runMaintenance();
+            // Quest checking and maintenance are separate prompt families, after
+            // the shared event conversation has released its reservation.
+            let maintenanceRan = false;
+            const runMaintenance = async () => {
+                if (maintenanceRan) throw new Error('Travel maintenance already ran for this event sequence.');
+                maintenanceRan = true;
+                for (const callback of afterSequence) await callback();
+            };
+            if (options.deferMaintenance) return { ...result, runDeferredMaintenance: runMaintenance };
+            await runMaintenance();
             return result;
         }
 
@@ -19668,8 +19855,17 @@ module.exports = function registerApiRoutes(scope) {
                             ? moveTurnResultEventLocation
                             : location || null,
                         initialTimeProgress: playerMoveTimeAdjustment?.timeProgress || initialTimeProgress,
+                        suppressHousekeeping: true,
                         entryCollector
                     });
+                    if (combinedEventResult) afterSequence.push(() => runAutomaticMaintenancePrompts({
+                        textToCheck: combinedProse,
+                        actionText: (includePlayerActionForEventChecks && userInput) ? userInput : null,
+                        stream,
+                        locationOverride: location || moveTurnResultEventLocation || null,
+                        eventResult: combinedEventResult,
+                        entryCollector
+                    }));
                 } else if (combinedProse) {
                     const sectionResults = [];
                     if (originProse) {
@@ -23061,7 +23257,10 @@ module.exports = function registerApiRoutes(scope) {
             return after;
         }
 
-        async function executeTechniqueOperation(operation, { operationId, turnId = activeTechniqueTurnId || currentTurnToken, dieRollOverride = null, forcedSkillCheckRoll = null, clientId = null } = {}) {
+        async function executeTechniqueOperation(operation, { operationId, turnId = activeTechniqueTurnId || currentTurnToken, dieRollOverride = null, forcedSkillCheckRoll = null, clientId = null, assessDamageEffectiveness = null } = {}) {
+            if (assessDamageEffectiveness !== null && typeof assessDamageEffectiveness !== 'function') {
+                throw new Error('Technique damage assessment override must be a function when supplied.');
+            }
             const actor = resolveTechniqueActor(operation.actor || operation.actorId);
             const ownReplay = TechniqueService.getReceipt(operationId);
             if (ownReplay) {
@@ -23083,7 +23282,7 @@ module.exports = function registerApiRoutes(scope) {
             const options = {
                 ...operation, actor, operationId, turnId,
                 prepareCheck: options => prepareTechniqueCheck(options, { dieRollOverride, forcedSkillCheckRoll }),
-                assessDamageEffectiveness: options => assessTechniqueDamageEffectiveness({ ...options, promptEnv, clientId }),
+                assessDamageEffectiveness: assessDamageEffectiveness || (options => assessTechniqueDamageEffectiveness({ ...options, promptEnv, clientId })),
                 ...(operation.acquisition ? { acquisition: operation.acquisition } : operation.candidate ? { acquisition: { provenance: { kind: 'discovery', reason: operation.intent } } } : {})
             };
             const preview = await prepareTechniqueTeleportDestinations(options);
@@ -27044,6 +27243,26 @@ module.exports = function registerApiRoutes(scope) {
         TechniqueService.setReceiptObserver(recordTechniqueReceipt);
         registerTechniqueApiRoutes(app, { getCurrentPlayer: () => currentPlayer, getActors: () => players, effectiveTechniqueLocation });
         registerItemCatalogueApiRoutes(app);
+        registerItemBulkTransferApiRoutes(app, { getEpoch: getContextRuntimeGeneration });
+        registerItemFamilyMigrationApiRoutes(app, {
+            getEpoch: getContextRuntimeGeneration, promptEnv, parseXMLTemplate, prepareBasePromptContext,
+            scaleBonuses: scaleAttributeBonusesForItem,
+            validateAutomaticCandidate: data => thingMutationService.validateCandidate(
+                Thing.fromJSON(data, { register: false }), { operation: 'item-family-migration-audit' }),
+            commitDraft: (draft, { resolveHolder, getSaveFingerprint }) => commitReviewedItemFamilyMigration({
+                draft, things, chatHistory, generatedImages,
+                serializeState: () => Utils.serializeGameState({
+                    currentPlayer, gameLocations, gameLocationExits, regions, chatHistory,
+                    generatedImages, things, players, skills, factions, currentSetting,
+                    pendingRegionStubs, pendingQuestConfirmations: questConfirmationManager.serializePending(),
+                    enabledMods: getActiveEnabledModNames(),
+                    captureItemCatalogue: false,
+                    gameConfigOverrideYaml: Globals.getGameConfigOverrideYaml?.() || ''
+                }),
+                resolveHolder, getEpoch: getContextRuntimeGeneration, getSaveFingerprint,
+                scaleBonuses: scaleAttributeBonusesForItem, thingMutationService
+            })
+        });
         registerItemChargeApiRoutes(app, { getCurrentPlayer: () => currentPlayer });
 
         const resolveAbilityAttachmentActor = actorId => {
@@ -27194,10 +27413,25 @@ module.exports = function registerApiRoutes(scope) {
 
         // Chat API endpoint
         app.post('/api/chat', withTurnPromptAudit('/api/chat', async (req, res) => {
+            const submittedRequestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+            const requestInFlight = submittedRequestId && activeChatRequestIds.has(submittedRequestId);
+            if (submittedRequestId && (requestInFlight || chatHistory.some(entry =>
+                typeof entry?.id === 'string' && entry.id.trim() === submittedRequestId))) {
+                const guidance = requestInFlight
+                    ? 'is already in progress. Wait for that request to finish; do not submit it again.'
+                    : 'has already been used. Reload the page to obtain fresh request IDs, then submit the action again.';
+                const error = new Error(`Chat request ID "${submittedRequestId}" ${guidance}`);
+                return res.status(409).json({ error: error.message, code: 'CHAT_REQUEST_ID_REUSED', stack: error.stack });
+            }
             const submittedMessages = req.body?.messages;
             const submittedContent = Array.isArray(submittedMessages)
                 ? submittedMessages[submittedMessages.length - 1]?.content
                 : null;
+            if (!Array.isArray(submittedMessages) || !submittedMessages.length
+                || submittedMessages[submittedMessages.length - 1]?.role !== 'user'
+                || typeof submittedContent !== 'string') {
+                return res.status(400).json({ error: 'messages must end with a user message containing string content.' });
+            }
             const isNonTravelComment = req.body?.travel !== true
                 && typeof submittedContent === 'string'
                 && submittedContent.trimStart().startsWith('#');
@@ -27212,7 +27446,7 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
             }
-            const releaseActiveChatTurn = trackActiveChatTurn();
+            const releaseActiveChatTurn = trackActiveChatTurn(submittedRequestId);
             const requestRuntimeGenerationId = getContextRuntimeGeneration();
             let turnCompletionNotified = false;
             const respondDirect = (statusCode, payload) => {
@@ -27342,14 +27576,6 @@ module.exports = function registerApiRoutes(scope) {
             }
 
             let statusNeedAdjustments = [];
-            try {
-                statusNeedAdjustments = Player.applyStatusEffectNeedBarsToAll() || [];
-            } catch (error) {
-                recordTurnContextError(error, requestRuntimeGenerationId);
-                console.warn('Failed to apply time-based need bar deltas at turn start:', error?.message || error);
-            }
-
-            triggerRegionSecretsForCurrentRegion();
 
             const findRecentProseEntries = (limit = 5) => {
                 if (!Array.isArray(chatHistory) || !chatHistory.length) {
@@ -28076,20 +28302,7 @@ module.exports = function registerApiRoutes(scope) {
                     }
                 }
 
-                vehicleArrivalsThisTurn = await processDueVehicleArrivals();
-                const npcIdsSharingPlayerLocationAtTurnStart = Player.getNpcIdsSharingPlayerLocation({
-                    player: currentPlayer
-                });
-
-                if (location) {
-                    try {
-                        await ensureRandomEventSeedsForArea(location);
-                    } catch (seedError) {
-                        console.error('Failed to generate random event seeds for the current area.');
-                        console.error(seedError?.stack || seedError);
-                        throw seedError;
-                    }
-                }
+                let npcIdsSharingPlayerLocationAtTurnStart = [];
 
                 if (!messages) {
                     stream.error({ message: 'Missing messages parameter.' });
@@ -28222,6 +28435,34 @@ module.exports = function registerApiRoutes(scope) {
                             stream.error({ message });
                             stream.complete({ aborted: true });
                             return respond({ error: message }, 400);
+                        }
+                    }
+
+                    const isReadOnlyOrCommentInput = rawTravelFlag !== true
+                        && /^[#?@\\]/u.test(trimmedVisibleContent);
+                    if (!isReadOnlyOrCommentInput) sealQuestOfferDecisions();
+
+                    try {
+                        statusNeedAdjustments = Player.applyStatusEffectNeedBarsToAll() || [];
+                    } catch (error) {
+                        recordTurnContextError(error, requestRuntimeGenerationId);
+                        console.warn('Failed to apply time-based need bar deltas at turn start:', error?.message || error);
+                    }
+
+                    triggerRegionSecretsForCurrentRegion();
+
+                    vehicleArrivalsThisTurn = await processDueVehicleArrivals();
+                    npcIdsSharingPlayerLocationAtTurnStart = Player.getNpcIdsSharingPlayerLocation({
+                        player: currentPlayer
+                    });
+
+                    if (location) {
+                        try {
+                            await ensureRandomEventSeedsForArea(location);
+                        } catch (seedError) {
+                            console.error('Failed to generate random event seeds for the current area.');
+                            console.error(seedError?.stack || seedError);
+                            throw seedError;
                         }
                     }
 
@@ -28831,7 +29072,10 @@ module.exports = function registerApiRoutes(scope) {
                                     isTravelAction: currentActionIsTravel,
                                     travelContext: promptTravelContext
                                 }),
-                                includeAllHistoryEntryTypes: isGenericPromptAction && !isNoContextPromptAction
+                                includeAllHistoryEntryTypes: isGenericPromptAction && !isNoContextPromptAction,
+                                excludeHistoryEntryId: !isQuestionAction && !isGenericPromptAction && !isCreativeModeAction
+                                    ? (storedUserEntry?.id || null)
+                                    : null
                             });
                         const templateName = isNoContextPromptAction
                             ? 'generic-prompt-nocontext.xml.njk'
@@ -29600,6 +29844,12 @@ module.exports = function registerApiRoutes(scope) {
                                     return { conversationMessages: [...messages, message], retainedMessages: [{ key: `technique-details-${checkpoint.index}`, message }] };
                                 }
                                 if (useTinyBrainResolutionPlans && checkpoint.parserName === 'player_action_resolution_plan') {
+                                    let resolutionMessages = [...messages];
+                                    const resolutionRetainedMessages = [];
+                                    const retainResolutionMessage = (key, message) => {
+                                        resolutionMessages.push(message);
+                                        resolutionRetainedMessages.push({ key, message });
+                                    };
                                     let execution;
                                     try {
                                         execution = await executePlayerActionResolutionPlan(parsed.value, {
@@ -29607,7 +29857,31 @@ module.exports = function registerApiRoutes(scope) {
                                             checkpointId: checkpoint.index,
                                             validateAction: validatePlannedResolution,
                                             executeAction: (toolCall, { resultCache }) => {
-                                                if (toolCall.functionName === 'useTechnique') return withNestedPrompt(() => executeTechniqueOperation(toolCall.argumentsObject, { operationId: `${techniqueTurnId}:resolution:${toolCall.id.split(':resolution:')[1]}`, turnId: techniqueTurnId, dieRollOverride: injectedDieRollOverride, forcedSkillCheckRoll: forcedSkillCheckRollResolver, clientId: stream.clientId })).then(result => { playerTechniqueSession.commit(toolCall.techniqueAttemptKey); return result; }).catch(error => { playerTechniqueSession.reject(toolCall.techniqueAttemptKey, error); throw error; });
+                                                if (toolCall.functionName === 'useTechnique') return withNestedPrompt(() => executeTechniqueOperation(toolCall.argumentsObject, {
+                                                    operationId: `${techniqueTurnId}:resolution:${toolCall.id.split(':resolution:')[1]}`,
+                                                    turnId: techniqueTurnId,
+                                                    dieRollOverride: injectedDieRollOverride,
+                                                    forcedSkillCheckRoll: forcedSkillCheckRollResolver,
+                                                    clientId: stream.clientId,
+                                                    assessDamageEffectiveness: options => assessTechniqueDamageEffectiveness({
+                                                        ...options,
+                                                        promptEnv,
+                                                        clientId: stream.clientId,
+                                                        conversation: {
+                                                            messages: resolutionMessages,
+                                                            metadataLabel: promptMetadataLabel,
+                                                            queueReservation,
+                                                            appendLogSection,
+                                                            onAccepted: ({ messages: acceptedMessages, question, answer }) => {
+                                                                resolutionMessages = acceptedMessages;
+                                                                resolutionRetainedMessages.push(
+                                                                    { key: `${toolCall.id}:damage-question`, message: question },
+                                                                    { key: `${toolCall.id}:damage-answer`, message: answer }
+                                                                );
+                                                            }
+                                                        }
+                                                    })
+                                                })).then(result => { playerTechniqueSession.commit(toolCall.techniqueAttemptKey); return result; }).catch(error => { playerTechniqueSession.reject(toolCall.techniqueAttemptKey, error); throw error; });
                                                 const preResolved = resolvePreResolvedPlayerActionHiddenContestToolCall({
                                                     name: toolCall.functionName,
                                                     functionName: toolCall.functionName,
@@ -29629,6 +29903,12 @@ module.exports = function registerApiRoutes(scope) {
                                                     : execute();
                                             },
                                             onAction: async ({ phase, toolCall, invocation, error, result }) => {
+                                                if (phase === 'completed' && invocation) {
+                                                    retainResolutionMessage(`${toolCall.id}:receipt`, {
+                                                        role: 'user',
+                                                        content: `These mechanical results are authoritative. Do not reroll or reapply them.\n${formatPlayerActionResolutionResults([invocation])}`
+                                                    });
+                                                }
                                                 if (resolvePreResolvedPlayerActionHiddenContestToolCall({
                                                     name: toolCall.functionName,
                                                     argumentsObject: toolCall.argumentsObject
@@ -29658,12 +29938,8 @@ module.exports = function registerApiRoutes(scope) {
                                         }
                                         if (error.resolutionPlanPendingOnly) {
                                             refreshLocationAfterTechnique(error.completedResolutionInvocations);
-                                            const retainedReceipt = { role: 'user', content: `Authoritative completed resolutions:\n${formatPlayerActionResolutionResults(error.completedResolutionInvocations)}` };
-                                            error.tinyBrainRetainedMessages = [{ key: 'player-action-resolutions', message: retainedReceipt }];
-                                            error.tinyBrainRetryConversationMessages = [
-                                                ...messages,
-                                                retainedReceipt
-                                            ];
+                                            error.tinyBrainRetainedMessages = resolutionRetainedMessages;
+                                            error.tinyBrainRetryConversationMessages = resolutionMessages;
                                         }
                                         throw error;
                                     }
@@ -29671,10 +29947,9 @@ module.exports = function registerApiRoutes(scope) {
                                     refreshLocationAfterTechnique(execution.invocations);
                                     const results = formatPlayerActionResolutionResults(execution.invocations);
                                     appendLogSection({ title: 'player-action authoritative resolution results', content: results });
-                                    const retainedReceipt = { role: 'user', content: `These mechanical results are authoritative. Do not reroll or reapply them.\n${results}` };
                                     return {
-                                        conversationMessages: [...messages, retainedReceipt],
-                                        retainedMessages: [{ key: 'player-action-resolutions', message: retainedReceipt }],
+                                        conversationMessages: resolutionMessages,
+                                        retainedMessages: resolutionRetainedMessages,
                                         toolInvocations: execution.invocations
                                     };
                                 }
@@ -30517,6 +30792,25 @@ module.exports = function registerApiRoutes(scope) {
                     let destinationEventLocationName = null;
                     let vehicleMovement = null;
                     let userInput = null;
+                    const turnPlayerForMaintenance = currentPlayer;
+                    const skipMaintenanceForQuestError = error =>
+                        PromptFailureReporter.isCancellation(error)
+                        || PromptFailureReporter.isFatalExecution(error)
+                        || shouldPropagatePlayerActionEventCheckError(error);
+                    const runQuestBeforeMaintenance = (checkedEvents, runMaintenance) =>
+                        runPostEventQuestAndMaintenance({
+                            eventResult: checkedEvents,
+                            questChecks: Events,
+                            runMaintenance,
+                            shouldSkipMaintenanceOnError: skipMaintenanceForQuestError,
+                            shouldRunMaintenance: () => Boolean(checkedEvents)
+                                && requestRuntimeGenerationId === getContextRuntimeGeneration()
+                                && currentPlayer === turnPlayerForMaintenance,
+                            onSignaledQuestCheckError: error => {
+                                recordTurnContextError(error, requestRuntimeGenerationId);
+                                console.warn('Failed to run event-signaled quest check this turn:', error?.message || error);
+                            }
+                        });
                     const eventDrivenTravelWillSucceed = (() => {
                         if (!(travelMetadataIsEventDriven && currentActionIsTravel)) {
                             return false;
@@ -30534,6 +30828,15 @@ module.exports = function registerApiRoutes(scope) {
                     })();
                     if (isForcedEventAction) {
                         eventResult = forcedEventResult;
+                        if (Events.eventResultIndicatesAnyQuestObjectivesCompleted(eventResult)) {
+                            try {
+                                questResult = await Events.resolveEventSignaledQuestCheck({ eventResult });
+                            } catch (error) {
+                                if (skipMaintenanceForQuestError(error)) throw error;
+                                recordTurnContextError(error, requestRuntimeGenerationId);
+                                console.warn('Failed to run event-signaled quest check this turn:', error?.message || error);
+                            }
+                        }
                     } else {
                         try {
                             stream.status('player_action:event_checks', 'Evaluating resulting events.');
@@ -30589,7 +30892,8 @@ module.exports = function registerApiRoutes(scope) {
                                     committedTechniqueResults: collectCommittedTechniqueReceipts(toolInvocations),
                                     preResolvedHiddenNpcChecks: playerActionPreResolvedHiddenNpcChecks,
                                     initialTimeProgress: playerActionTimeProgress,
-                                    recoveryContext: { stream, autosaveName: turnStartAutosave?.saveName || null }
+                                    recoveryContext: { stream, autosaveName: turnStartAutosave?.saveName || null },
+                                    deferMaintenance: true
                                 });
                                 eventResult = travelResult.eventResult;
                                 originEventResult = travelResult.originEventResult;
@@ -30618,13 +30922,13 @@ module.exports = function registerApiRoutes(scope) {
                                 }
                                 location = travelResult.location;
                                 traveledToLocationId = travelResult.traveledToLocationId || traveledToLocationId;
-                                questResult = await Events.runQuestChecks();
+                                questResult = await runQuestBeforeMaintenance(eventResult, travelResult.runDeferredMaintenance);
                             } else {
                                 const textToCheck = stripHiddenNotesFromText(aiResponse);
                                 const suppressDirectTravelPromptMutation = Boolean(currentActionIsTravel
                                     && travelMetadata
                                     && !travelMetadataIsEventDriven);
-                                const eventCheckPromise = Events.runEventChecks({
+                                eventResult = await Events.runEventChecks({
                                     textToCheck,
                                     sourceEntryId: aiResponseEntry?.id,
                                     actionText: (includePlayerActionForEventChecks && userInput)
@@ -30638,19 +30942,18 @@ module.exports = function registerApiRoutes(scope) {
                                     committedTechniqueResults: collectCommittedTechniqueReceipts(toolInvocations),
                                     preResolvedHiddenNpcChecks: playerActionPreResolvedHiddenNpcChecks,
                                     initialTimeProgress: playerActionTimeProgress,
-                                    entryCollector: newChatEntries
+                                    entryCollector: newChatEntries,
+                                    suppressHousekeeping: true
                                 });
-                                const promptLaunchStaggerMs = Events.resolvePromptLaunchStaggerMs();
-                                const questCheckPromise = Events.runAfterPromptLaunchDelay(
-                                    promptLaunchStaggerMs * 2,
-                                    () => Events.runQuestChecks()
-                                );
-                                const [eventCheckOutcome, questCheckOutcome] = await Promise.all([
-                                    eventCheckPromise,
-                                    questCheckPromise
-                                ]);
-                                eventResult = eventCheckOutcome;
-                                questResult = questCheckOutcome;
+                                questResult = await runQuestBeforeMaintenance(eventResult, () =>
+                                    runAutomaticMaintenancePrompts({
+                                        textToCheck,
+                                        actionText: (includePlayerActionForEventChecks && userInput) ? userInput : null,
+                                        stream,
+                                        locationOverride: location || null,
+                                        eventResult,
+                                        entryCollector: newChatEntries
+                                    }));
                             }
                         } catch (eventError) {
                             if (TurnEventRecovery.isDecision(eventError)) {
@@ -30673,27 +30976,12 @@ module.exports = function registerApiRoutes(scope) {
                                 stream.complete({ hasNpcTurns: false, eventsSkipped: true });
                                 return respondDirect(200, filterHiddenNotesForAdventurePayload(responseData));
                             }
-                            if (shouldPropagatePlayerActionEventCheckError(eventError)) {
+                            if (skipMaintenanceForQuestError(eventError)) {
                                 throw eventError;
                             }
                             recordTurnContextError(eventError, requestRuntimeGenerationId);
                             console.warn('Failed to run event checks:', eventError.message);
                             console.debug(eventError);
-                        }
-                    }
-
-                    if (Events.eventResultIndicatesAnyQuestObjectivesCompleted(eventResult)) {
-                        try {
-                            questResult = await Events.resolveEventSignaledQuestCheck({
-                                eventResult,
-                                existingQuestResult: questResult
-                            });
-                        } catch (eventSignaledQuestCheckError) {
-                            recordTurnContextError(eventSignaledQuestCheckError, requestRuntimeGenerationId);
-                            console.warn(
-                                'Failed to run event-signaled quest check this turn:',
-                                eventSignaledQuestCheckError?.message || eventSignaledQuestCheckError
-                            );
                         }
                     }
 
@@ -31976,15 +32264,16 @@ module.exports = function registerApiRoutes(scope) {
                 });
             }
 
+            let offerEntry = null;
             try {
-                const pendingRecord = questConfirmationManager.getPendingConfirmation(confirmationId);
+                const pendingRecord = questConfirmationManager.getConfirmation(confirmationId);
                 if (!pendingRecord) {
                     const resolvedError = new Error('Quest confirmation request not found or already resolved.');
                     resolvedError.code = 'QUEST_CONFIRMATION_RESOLVED';
                     throw resolvedError;
                 }
                 const chatEntryId = typeof pendingRecord.chatEntryId === 'string' ? pendingRecord.chatEntryId : '';
-                const offerEntry = chatEntryId
+                offerEntry = chatEntryId
                     ? chatHistory.find(entry => entry?.id === chatEntryId)
                     : chatHistory.find(entry => entry?.type === 'quest-offer' && entry?.confirmationId === confirmationId);
                 if (!offerEntry) {
@@ -31995,9 +32284,11 @@ module.exports = function registerApiRoutes(scope) {
                     clientId,
                     accepted: decisionValue
                 });
-                offerEntry.status = decisionValue ? 'accepted' : 'declined';
-                offerEntry.resolvedAt = new Date().toISOString();
-                offerEntry.resolvedByClientId = clientId;
+                offerEntry.status = result.status;
+                offerEntry.decisionRevisable = true;
+                offerEntry.quest = result.quest;
+                offerEntry.resolvedAt = result.resolvedAt;
+                offerEntry.resolvedByClientId = result.resolvedByClientId;
                 offerEntry.questId = result?.questId || null;
                 Globals.emitToClient(null, 'chat_history_updated', {
                     reason: decisionValue ? 'quest_offer_accepted' : 'quest_offer_declined',
@@ -32007,14 +32298,21 @@ module.exports = function registerApiRoutes(scope) {
                     success: true,
                     accepted: Boolean(result?.accepted),
                     confirmationId,
-                    questId: result?.questId || null
+                    questId: result?.questId || null,
+                    status: result.status,
+                    decisionRevisable: true
                 });
             } catch (error) {
-                const statusCode = error?.code === 'QUEST_CONFIRMATION_RESOLVED' ? 409 : 400;
+                if (error?.code === 'QUEST_CONFIRMATION_CHANGED' && offerEntry) {
+                    offerEntry.decisionRevisable = false;
+                    Globals.emitToClient(null, 'chat_history_updated', { reason: 'quest_offer_decisions_locked', confirmationId });
+                }
+                const statusCode = ['QUEST_CONFIRMATION_RESOLVED', 'QUEST_CONFIRMATION_CHANGED'].includes(error?.code) ? 409 : 400;
                 res.status(statusCode).json({
                     success: false,
                     code: error?.code || null,
-                    error: error?.message || 'Failed to resolve quest confirmation.'
+                    error: error?.message || 'Failed to resolve quest confirmation.',
+                    stack: error?.stack || null
                 });
             }
         }));
@@ -32858,6 +33156,7 @@ module.exports = function registerApiRoutes(scope) {
             const entry = chatHistory[index];
             entry.content = content;
             entry.lastEditedAt = new Date().toISOString();
+            Globals.notifySlopHistoryChanged?.();
 
             if (entry.type === 'event-summary') {
                 entry.summaryItems = [];
@@ -32936,6 +33235,7 @@ module.exports = function registerApiRoutes(scope) {
             }
 
             invalidateSceneSummariesForDeletedHistoryEntries('manually deleting a chat item');
+            Globals.notifySlopHistoryChanged?.();
 
             res.json(filterHiddenNotesForAdventurePayload({
                 success: true,
@@ -33480,6 +33780,7 @@ module.exports = function registerApiRoutes(scope) {
                 });
             }
 
+            if (targetQuest) sealQuestOfferDecisions({ questId });
             const removed = currentPlayer.removeQuest(questId);
             if (!removed) {
                 return res.status(404).json({
@@ -33854,6 +34155,7 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
+                sealQuestOfferDecisions({ questId: quest.id });
                 quest.name = updatedName;
                 quest.description = updatedDescription || '';
                 quest.secretNotes = updatedSecretNotes || '';
@@ -39754,7 +40056,8 @@ module.exports = function registerApiRoutes(scope) {
                 location: getCurrentPlayerLocation(),
                 worldMinute: Globals.getTotalWorldMinutes(),
                 config: Globals.config,
-                deps
+                deps,
+                beforeApply: () => sealQuestOfferDecisions()
             });
         }
 
@@ -44692,39 +44995,6 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
-                if (destinationLocation.isStub && destinationLocation.stubMetadata?.isRegionEntryStub) {
-                    try {
-                        const expanded = await expandRegionEntryStub(destinationLocation);
-                        if (expanded) {
-                            destinationLocation = expanded;
-                        } else {
-                            return res.status(500).json({
-                                success: false,
-                                error: 'Failed to generate destination region.'
-                            });
-                        }
-                    } catch (expansionError) {
-                        console.error('Failed to expand region entry stub:', expansionError);
-                        return res.status(500).json({
-                            success: false,
-                            error: `Failed to expand region: ${expansionError.message}`,
-                            trace: expansionError.stack || String(expansionError)
-                        });
-                    }
-                }
-
-                if (destinationLocation.isStub && !destinationLocation.stubMetadata?.isRegionEntryStub) {
-                    try {
-                        await scheduleStubExpansion(destinationLocation);
-                        destinationLocation = gameLocations.get(destinationLocation.id);
-                    } catch (expansionError) {
-                        return res.status(500).json({
-                            success: false,
-                            error: `Failed to expand destination location: ${expansionError.message}`
-                        });
-                    }
-                }
-
                 try {
                     const transitBlock = resolveVehicleExitTransitBlock({
                         exit: matchedExit,
@@ -44783,6 +45053,41 @@ module.exports = function registerApiRoutes(scope) {
 	                        }
 	                    }
 	                }
+
+                sealQuestOfferDecisions();
+
+                if (destinationLocation.isStub && destinationLocation.stubMetadata?.isRegionEntryStub) {
+                    try {
+                        const expanded = await expandRegionEntryStub(destinationLocation);
+                        if (expanded) {
+                            destinationLocation = expanded;
+                        } else {
+                            return res.status(500).json({
+                                success: false,
+                                error: 'Failed to generate destination region.'
+                            });
+                        }
+                    } catch (expansionError) {
+                        console.error('Failed to expand region entry stub:', expansionError);
+                        return res.status(500).json({
+                            success: false,
+                            error: `Failed to expand region: ${expansionError.message}`,
+                            trace: expansionError.stack || String(expansionError)
+                        });
+                    }
+                }
+
+                if (destinationLocation.isStub && !destinationLocation.stubMetadata?.isRegionEntryStub) {
+                    try {
+                        await scheduleStubExpansion(destinationLocation);
+                        destinationLocation = gameLocations.get(destinationLocation.id);
+                    } catch (expansionError) {
+                        return res.status(500).json({
+                            success: false,
+                            error: `Failed to expand destination location: ${expansionError.message}`
+                        });
+                    }
+                }
 
 	                await maybeBackfillRegionExitTravelTimesForArrival({
 	                    originLocation: currentLocation,
@@ -45483,6 +45788,8 @@ module.exports = function registerApiRoutes(scope) {
                         error: 'No active player available for crafting.'
                     });
                 }
+                const requestCraftActor = currentPlayer;
+                const requestCraftEpoch = getRuntimeGenerationId();
 
                 try {
                     await runAutosaveIfEnabled();
@@ -45718,9 +46025,9 @@ module.exports = function registerApiRoutes(scope) {
 
                 const usesSelectedInputQuantities = !isSalvageAction && !isHarvestAction;
                 const selectedQuantities = new Map(slotItems.map(slot => [slot.thing.id, slot.quantity]));
-                const resolveSelectedConsumption = result => {
+                const resolveSelectedConsumption = (result, resultLevel) => {
                     if (usesSelectedInputQuantities) {
-                        return resolveCraftConsumption({ slotItems, consumedItems: result.consumedItems || [], consumedNames: result.itemsConsumed || [] });
+                        return resolveCraftConsumption({ slotItems, consumedItems: result.consumedItems || [], consumedNames: result.itemsConsumed || [], mode: craftingMode, resultLevel });
                     }
                     if (result.consumedItems?.length) throw new Error('Salvage/harvest itemsConsumed requires itemName fields naming the single selected target, or an empty wrapper.');
                     return resolveCraftConsumedThings({ inputThings: availableThings, consumedNames: result.itemsConsumed || [], mode: craftingMode, allowFallbackConsumeFirst: isSalvageAction });
@@ -45742,6 +46049,7 @@ module.exports = function registerApiRoutes(scope) {
                 const promptPayload = {
                     ...baseContext,
                     promptType: isSalvageAction ? 'plausibility-check-salvage' : 'plausibility-check-craft',
+                    mode: craftingMode,
                     intendedItemName: isSalvageAction
                         ? (salvageTargetThing?.name || salvageItemName || intendedItemName || 'Recovered components')
                         : intendedItemName,
@@ -45839,13 +46147,13 @@ module.exports = function registerApiRoutes(scope) {
                             };
                         }
 
-                        const parsedCraftingResults = await parseCraftingResultsResponse(response);
+                        const parsedCraftingResults = await parseCraftingResultsResponse(response, { outputKind: effectiveCraftTargetType || 'item' });
                         const parsedBaseSuccessResult = parsedCraftingResults.get('success') || null;
                         if (!parsedBaseSuccessResult) {
                             throw new Error('Craft plausibility response missing a usable standard success result.');
                         }
 
-                        resolveSelectedConsumption(parsedBaseSuccessResult);
+                        resolveSelectedConsumption(parsedBaseSuccessResult, 'success');
 
                         return {
                             plausibility: parsedPlausibility,
@@ -45858,7 +46166,9 @@ module.exports = function registerApiRoutes(scope) {
                         'Include the required <plausibility><type> tag. Plausible attempts also require a complete <skillCheck> with <reason>, <skill>, <attribute>, and an allowed <difficulty>, plus a usable standard-success result with <timeTaken>.',
                         'Implausible attempts require a non-empty <reason> and do not require crafting results.',
                         usesSelectedInputQuantities
-                            ? 'Each <itemsConsumed><item> must contain an exact selected <thingId> and a positive <quantity> no greater than its selected quantity. Each thingId may occur once; omit unused inputs.'
+                            ? (craftingMode === 'process'
+                                ? 'A standard-success process result must list every selected source exactly once in <itemsConsumed><item>, with its exact <thingId> and full selected <quantity>. Never consume unselected stock; higher success gives more output instead of preserving selected units.'
+                                : 'Each <itemsConsumed><item> must contain an exact selected <thingId> and a positive <quantity> no greater than its selected quantity. Each thingId may occur once; omit unused inputs.')
                             : 'Each <itemsConsumed><itemName> must exactly match the selected target and may occur at most once.'
                     ].join('\n'),
                     onAttempt: ({ attempt, maxAttempts, response, error, accepted }) => {
@@ -45924,6 +46234,8 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
+                sealQuestOfferDecisions();
+
                 console.log(`🛠️ Crafting plausibility check: success=${actionOutcome.success}, degree=${actionOutcome.degree}, mappedLevel=${mappedLevel}`);
                 // dump craftingResults for debugging
                 //console.log('Raw crafting results from AI response:', craftingResults);
@@ -45962,7 +46274,7 @@ module.exports = function registerApiRoutes(scope) {
                         inputItems: craftingItemsForPrompt,
                         selectedInputQuantities: usesSelectedInputQuantities,
                         validateResults: ({ selectedResult: candidateResult }) => {
-                            resolveSelectedConsumption(candidateResult);
+                            resolveSelectedConsumption(candidateResult, mappedLevel);
                         }
                     });
                     effectiveResults = degreeResult.results;
@@ -45995,7 +46307,7 @@ module.exports = function registerApiRoutes(scope) {
                 console.log(`   - Consumed items: ${consumedNameList.length ? consumedNameList.join(', ') : 'None'}`);
                 console.log(`   - Crafting mode: ${craftingMode}`);
 
-                const selectedConsumption = resolveSelectedConsumption(selectedResult);
+                const selectedConsumption = resolveSelectedConsumption(selectedResult, mappedLevel);
                 const consumedThings = selectedConsumption.consumedThings
                     .filter(thing => !protectedConsumptionThingIds.includes(thing.id));
                 const { unmatchedConsumedNames } = selectedConsumption;
@@ -46007,92 +46319,6 @@ module.exports = function registerApiRoutes(scope) {
                 consumedThings.forEach(match => {
                     console.log(`🗑️ Consuming item for crafting: ${match.name} (ID: ${match.id})`);
                 });
-
-                const instantiateThingFromBlueprint = (itemBlueprint, {
-                    defaultName = 'Crafted Item',
-                    defaultDescription = null
-                } = {}) => {
-                    if (!itemBlueprint) {
-                        return null;
-                    }
-                    const rawType = (itemBlueprint.thingType || itemBlueprint.itemOrScenery || itemBlueprint.thingCategory || 'item').toLowerCase();
-                    const thingType = rawType === 'scenery' ? 'scenery' : 'item';
-                    const levelForBonuses = Number.isFinite(itemBlueprint.level)
-                        ? itemBlueprint.level
-                        : (Number.isFinite(currentPlayer?.level) ? currentPlayer.level : 1);
-                    const rawAttributeBonuses = thingType === 'item'
-                        ? normalizeAttributeBonusesForItem(
-                            Array.isArray(itemBlueprint.attributeBonuses) ? itemBlueprint.attributeBonuses : []
-                        )
-                        : [];
-                    const attributeBonuses = thingType === 'item'
-                        ? scaleAttributeBonusesForItem(
-                            rawAttributeBonuses,
-                            { level: levelForBonuses, rarity: itemBlueprint.rarity }
-                        )
-                        : [];
-                    const targetEffect = itemBlueprint.causeStatusEffectOnTarget
-                        || (itemBlueprint.causeStatusEffect?.applyToTarget ? itemBlueprint.causeStatusEffect : null)
-                        || null;
-                    const equipperEffect = itemBlueprint.causeStatusEffectOnEquipper
-                        || (itemBlueprint.causeStatusEffect?.applyToEquipper ? itemBlueprint.causeStatusEffect : null)
-                        || null;
-                    const combinedCauseEffect = (() => {
-                        const entries = [];
-                        if (targetEffect) {
-                            entries.push({ ...targetEffect, applyToTarget: true });
-                        }
-                        if (equipperEffect) {
-                            entries.push({ ...equipperEffect, applyToEquipper: true });
-                        }
-                        if (!entries.length && itemBlueprint.causeStatusEffect) {
-                            entries.push(itemBlueprint.causeStatusEffect);
-                        }
-                        return entries.length ? entries : null;
-                    })();
-                    const registeredBlueprintFields = extractRegisteredThingBlueprintFields(itemBlueprint);
-
-                    const metadata = sanitizeMetadataObject({
-                        rarity: itemBlueprint.rarity || null,
-                        itemType: itemBlueprint.type || null,
-                        value: itemBlueprint.value ?? null,
-                        weight: itemBlueprint.weight ?? null,
-                        properties: itemBlueprint.properties || null,
-                        attributeBonuses: attributeBonuses.length ? attributeBonuses : undefined,
-                        unscaledAttributeBonuses: rawAttributeBonuses.length ? rawAttributeBonuses : undefined,
-                        causeStatusEffectOnTarget: targetEffect || undefined,
-                        causeStatusEffectOnEquipper: equipperEffect || undefined,
-                        ownerId: currentPlayer.id
-                    });
-
-                    return new Thing({
-                        name: itemBlueprint.name || defaultName,
-                        description: itemBlueprint.description || defaultDescription || `An item crafted at ${stationName}.`,
-                        shortDescription: itemBlueprint.shortDescription ?? null,
-                        thingType,
-                        rarity: itemBlueprint.rarity || null,
-                        itemTypeDetail: itemBlueprint.type || null,
-                        slot: registeredBlueprintFields.shouldClearSlot ? null : (itemBlueprint.slot || null),
-                        attributeBonuses: attributeBonuses.length ? attributeBonuses : null,
-                        unscaledAttributeBonuses: rawAttributeBonuses,
-                        causeStatusEffect: combinedCauseEffect,
-                        chargePool: itemBlueprint.chargePool,
-                        ammoType: itemBlueprint.ammoType,
-                        count: itemBlueprint.count ?? 1,
-                        level: Number.isFinite(itemBlueprint.level) ? itemBlueprint.level : null,
-                        relativeLevel: Number.isFinite(itemBlueprint.relativeLevel) ? itemBlueprint.relativeLevel : null,
-                        containerContents: itemBlueprint.containerContents,
-                        metadata,
-                        isVehicle: itemBlueprint.isVehicle,
-                        isCraftingStation: itemBlueprint.isCraftingStation,
-                        isProcessingStation: itemBlueprint.isProcessingStation,
-                        isHarvestable: itemBlueprint.isHarvestable,
-                        isSalvageable: itemBlueprint.isSalvageable,
-                        isContainer: itemBlueprint.isContainer,
-                        requiresCheckToOpen: itemBlueprint.requiresCheckToOpen,
-                        ...registeredBlueprintFields.values
-                    });
-                };
 
                 // Level formula: ceil(avg(top two ingredients + station + player counted twice)) plus relative delta.
                 const computeCraftedItemLevel = (itemBlueprint) => {
@@ -46124,146 +46350,82 @@ module.exports = function registerApiRoutes(scope) {
                     return finalLevel;
                 };
 
-                const consumedThingIds = [];
-                // Recheck every source together before the first inventory mutation.
-                // Prompt work may have yielded while another action changed a stack.
-                if (usesSelectedInputQuantities) {
-                    resolveCraftConsumption({ slotItems, consumedItems });
-                    if (currentPlayer.currentLocation !== resolvedLocationId) throw new Error('The player changed location while crafting. Select the inputs at the current location and try again.');
-                    const liveAvailableIds = new Set([
-                        ...collectPlayerInventoryCraftingThingIds(currentPlayer),
-                        ...collectLocationCraftingThingIds(locationRecord)
-                    ]);
-                    for (const { thing } of slotItems) {
-                        const liveThing = things.get(thing.id) || Thing.getById(thing.id);
-                        if (liveThing !== thing) throw new Error(`Selected input '${thing.id}' changed while crafting. Select the current source stack and try again.`);
-                        if (!liveAvailableIds.has(thing.id) && thing.metadata?.locationId !== resolvedLocationId) {
-                            throw new Error(`Selected input '${thing.id}' is no longer available in the player's inventory or current location. Select an available input and try again.`);
-                        }
-                        assertThingVisibleToPlayerForInteraction(thing, { action: 'consume for crafting' });
-                        if (isNonEmptyCraftingContainer(thing) || Boolean(thing.isEquipped || thing.equippedSlot)) {
-                            throw new Error(`Selected input '${thing.id}' is now equipped or is a non-empty container. Unequip or empty it before crafting.`);
+                const craftingActor = requestCraftActor;
+                const craftEpoch = requestCraftEpoch;
+                if (currentPlayer !== craftingActor || getRuntimeGenerationId() !== craftEpoch) throw new Error('The game or crafting actor changed while judging the craft; no inputs were consumed.');
+                const observedSources = [...new Map([
+                    ...slotItems.map(entry => entry.thing), ...consumedThings, salvageTargetThing, stationThing
+                ].filter(Boolean).map(thing => [thing.id, thing])).values()];
+                const sourceFingerprint = () => JSON.stringify({
+                    epoch: getRuntimeGenerationId(), actorId: currentPlayer?.id,
+                    actorLevel: currentPlayer?.level, currentLocation: currentPlayer?.currentLocation,
+                    locationLevel: locationRecord?.baseLevel,
+                    sources: observedSources.map(thing => {
+                        if ((things.get(thing.id) || Thing.getById(thing.id)) !== thing) throw new Error(`Craft source ${thing.id} changed while preparing outputs; select the current source again.`);
+                        const holder = resolveItemFamilyMigrationHolder(thing);
+                        return { thingId: thing.id, count: thing.count, checksum: thing.checksum, holder: { type: holder.type, id: holder.id } };
+                    })
+                });
+                const originalFingerprint = sourceFingerprint();
+                const assertCraftInputsCurrent = () => {
+                    if (currentPlayer !== craftingActor || getRuntimeGenerationId() !== craftEpoch
+                        || sourceFingerprint() !== originalFingerprint
+                        || (locationRecord && gameLocations.get(resolvedLocationId) !== locationRecord)) {
+                        throw new Error('The game, crafting actor, source holder/count/mechanics or level reference changed while preparing outputs. No inputs were consumed; start the craft again.');
+                    }
+                    if (usesSelectedInputQuantities) {
+                        resolveCraftConsumption({ slotItems, consumedItems, mode: craftingMode, resultLevel: mappedLevel });
+                        if (currentPlayer.currentLocation !== resolvedLocationId) throw new Error('The player changed location while crafting. Select local inputs again.');
+                        const liveAvailableIds = new Set([
+                            ...collectPlayerInventoryCraftingThingIds(currentPlayer),
+                            ...collectLocationCraftingThingIds(locationRecord)
+                        ]);
+                        for (const { thing } of slotItems) {
+                            if (!liveAvailableIds.has(thing.id)) throw new Error(`Selected input ${thing.id} is no longer available at the current location.`);
+                            assertThingVisibleToPlayerForInteraction(thing, { action: 'consume for crafting' });
+                            if (isNonEmptyCraftingContainer(thing) || thing.isEquipped || thing.equippedSlot) throw new Error(`Selected input ${thing.id} is now equipped or contains items; resolve its state before crafting.`);
                         }
                     }
-                }
+                };
+                const outputRoster = (Array.isArray(selectedResult.itemsRecovered) && selectedResult.itemsRecovered.length
+                    ? selectedResult.itemsRecovered : selectedResult.item ? [selectedResult.item] : []).map(blueprint => {
+                    if (isSalvageAction || isHarvestAction || !effectiveCraftTargetType) return { ...blueprint };
+                    return { ...blueprint, itemOrScenery: effectiveCraftTargetType, thingType: effectiveCraftTargetType,
+                        ...(effectiveCraftTargetType === 'scenery' ? { type: 'scenery', slot: null,
+                            attributeBonuses: [], causeStatusEffects: [], causeStatusEffectOnTarget: null,
+                            causeStatusEffectOnEquipper: null, statusEffects: [] } : {}) };
+                });
+                const outputSession = createItemReuseSession({ owner: craftingActor,
+                    location: locationRecord, region: resolvedRegion, baseContext,
+                    itemContext: `Crafting mode: ${craftingMode}. Intended output: ${intendedItemName || ''}. Player request: ${(isHarvestAction ? harvestNotes : isSalvageAction ? salvageNotes : craftingNotes) || ''}.`,
+                    metadataLabel: 'craft_item_families' });
+                const outputBatch = await LLMClient.withPromptQueueReservation(reservation =>
+                    LLMClient.withPromptQueueReservationNested(reservation, () => CanonicalItemOutputBatch.prepare(outputRoster, {
+                    session: outputSession, mutationService: thingMutationService,
+                    resolveLevel: entry => {
+                        if (isSalvageAction || isHarvestAction) return Number.isFinite(entry.level) ? entry.level
+                            : (Number.isFinite(salvageTargetThing?.level) ? salvageTargetThing.level : craftingActor.level);
+                        return computeCraftedItemLevel(entry);
+                    },
+                    scaleBonuses: scaleAttributeBonusesForItem,
+                    metadataFor: entry => entry.itemOrScenery === 'scenery'
+                        ? { locationId: resolvedLocationId, ownerId: null }
+                        : { ownerId: craftingActor.id, locationId: null }
+                })));
+                assertCraftInputsCurrent();
                 const craftInputSnapshots = new Map([
                     ...slotItems.map(entry => entry.thing), ...consumedThings, salvageTargetThing
                 ].filter(Boolean).map(thing => [thing.id, ItemSummaryPresentation.snapshot(thing)]));
-                consumedThings.forEach(thing => {
-                    if (!thing) {
-                        console.log(`❌ Consumed item is null or undefined.`);
-                        return;
-                    }
-
-                    consumeThingById(thing.id, consumedQuantities.get(thing.id));
-                    consumedThingIds.push(thing.id);
-                });
-
-                const craftedThingInstances = [];
-                let craftedThing = null;
-                const recoveredThingInstances = [];
-                if (isSalvageAction || isHarvestAction) {
-                    const salvageBlueprints = Array.isArray(selectedResult.itemsRecovered) && selectedResult.itemsRecovered.length
-                        ? selectedResult.itemsRecovered
-                        : (selectedResult.item ? [selectedResult.item] : []);
-                    const defaultDescription = salvageTargetThing?.name
-                        ? `Recovered material from ${salvageTargetThing.name}.`
-                        : 'Recovered component.';
-                    salvageBlueprints.forEach(blueprint => {
-                        const recoveredBlueprint = { ...blueprint };
-                        if (!Number.isFinite(recoveredBlueprint.level)) {
-                            recoveredBlueprint.level = Number.isFinite(salvageTargetThing?.level)
-                                ? salvageTargetThing.level
-                                : (Number.isFinite(currentPlayer?.level) ? currentPlayer.level : 1);
-                        }
-                        const recoveredThing = instantiateThingFromBlueprint(recoveredBlueprint, {
-                            defaultName: blueprint?.name || (isHarvestAction ? 'Harvested Material' : 'Recovered Component'),
-                            defaultDescription
-                        });
-                        if (!recoveredThing) {
-                            return;
-                        }
-                        things.set(recoveredThing.id, recoveredThing);
-                        if (typeof currentPlayer.addInventoryItem === 'function') {
-                            currentPlayer.addInventoryItem(recoveredThing, { suppressNpcEquip: true });
-                        }
-                        const recoveredMetadata = recoveredThing.metadata && typeof recoveredThing.metadata === 'object'
-                            ? { ...recoveredThing.metadata }
-                            : {};
-                        recoveredMetadata.ownerId = currentPlayer.id;
-                        recoveredMetadata.locationId = null;
-                        recoveredThing.metadata = recoveredMetadata;
-                        recoveredThingInstances.push(recoveredThing);
-                    });
-                } else {
-                    const craftedBlueprints = Array.isArray(selectedResult.itemsRecovered) && selectedResult.itemsRecovered.length
-                        ? selectedResult.itemsRecovered
-                        : (selectedResult.item ? [selectedResult.item] : []);
-
-                    craftedBlueprints.forEach(blueprint => {
-                        const craftedBlueprint = { ...blueprint };
-                        if (effectiveCraftTargetType) {
-                            craftedBlueprint.itemOrScenery = effectiveCraftTargetType;
-                            craftedBlueprint.thingType = effectiveCraftTargetType;
-                            if (effectiveCraftTargetType === 'scenery') {
-                                craftedBlueprint.type = 'scenery';
-                                craftedBlueprint.slot = null;
-                                craftedBlueprint.attributeBonuses = [];
-                                craftedBlueprint.causeStatusEffectOnTarget = null;
-                                craftedBlueprint.causeStatusEffectOnEquipper = null;
-                            }
-                        }
-                        const resolvedCraftLevel = computeCraftedItemLevel(craftedBlueprint);
-                        if (Number.isFinite(resolvedCraftLevel)) {
-                            craftedBlueprint.level = resolvedCraftLevel;
-                        }
-                        const crafted = instantiateThingFromBlueprint(craftedBlueprint);
-                        if (!crafted) {
-                            return;
-                        }
-                        things.set(crafted.id, crafted);
-                        const craftedMetadata = crafted.metadata && typeof crafted.metadata === 'object'
-                            ? { ...crafted.metadata }
-                            : {};
-
-                        if ((crafted.thingType || craftedBlueprint.itemOrScenery) === 'scenery') {
-                            craftedMetadata.locationId = resolvedLocationId;
-                            craftedMetadata.ownerId = null;
-                            crafted.metadata = craftedMetadata;
-
-                            const locationTarget = locationRecord || (resolvedLocationId ? gameLocations.get(resolvedLocationId) : null);
-                            if (locationTarget && typeof locationTarget.addThingId === 'function') {
-                                try {
-                                    locationTarget.addThingId(crafted.id);
-                                } catch (error) {
-                                    console.warn(`Failed to attach crafted scenery ${crafted.name || crafted.id} to location:`, error?.message || error);
-                                }
-                            }
-                        } else {
-                            if (typeof currentPlayer.addInventoryItem === 'function') {
-                                currentPlayer.addInventoryItem(crafted, { suppressNpcEquip: true });
-                            }
-                            craftedMetadata.ownerId = currentPlayer.id;
-                            craftedMetadata.locationId = null;
-                            crafted.metadata = craftedMetadata;
-                        }
-                        craftedThingInstances.push(crafted);
-                    });
-
-                    craftedThing = craftedThingInstances[0] || null;
-                }
-
-                const createdThings = [...recoveredThingInstances, ...craftedThingInstances].filter(Boolean);
-                if (createdThings.length) {
-                    if (typeof Globals.ensureThingNamesAllowed !== 'function') {
-                        throw new Error('Globals.ensureThingNamesAllowed is unavailable for item name validation.');
-                    }
-                    await Globals.ensureThingNamesAllowed({
-                        things: createdThings,
-                        location: locationRecord || null,
-                        region: resolvedRegion
-                    });
-                }
+                const itemCommit = commitCraftingItems({ player: craftingActor, location: locationRecord,
+                    things, consumedThings, consumedQuantities, batch: outputBatch, session: outputSession,
+                    mutationService: thingMutationService, consume: consumeThingById,
+                    resolveContext: resolveThingContainerContext, assertCurrent: assertCraftInputsCurrent,
+                    markProvenance: markItemReuseProvenance, bindFamilies: bindCommittedItemFamilyReferences });
+                const consumedThingIds = itemCommit.consumedThingIds;
+                const createdThings = itemCommit.things;
+                const recoveredThingInstances = isSalvageAction || isHarvestAction ? createdThings : [];
+                const craftedThingInstances = isSalvageAction || isHarvestAction ? [] : createdThings;
+                const craftedThing = craftedThingInstances[0] || null;
 
                 const preservedIngredientEvents = buildPreservedCraftIngredientEvents({
                     mode: craftingMode,
@@ -47240,6 +47402,8 @@ module.exports = function registerApiRoutes(scope) {
                         }
                     });
                 }
+
+                sealQuestOfferDecisions();
 
                 let effectiveResults = preparedModification.results;
 
@@ -49198,15 +49362,18 @@ module.exports = function registerApiRoutes(scope) {
                 const booleanFlags = extractThingBooleanFlagsFromPayload(req.body || {});
                 const registeredEditFields = getRegisteredThingPayloadFields({ edit: true });
                 const registeredEditFieldPayload = extractRegisteredThingPayloadFieldValues(req.body || {}, registeredEditFields);
-                const thing = things.get(id);
+                const existingThing = things.get(id);
 
-                if (!thing) {
+                if (!existingThing) {
                     return res.status(404).json({
                         success: false,
                         error: 'Thing not found'
                     });
                 }
 
+                // All editor setters run on a detached native candidate. Validation
+                // or canonical-family errors must leave the registered Thing intact.
+                const thing = Thing.fromJSON(existingThing.toJSON(), { register: false });
                 const chargePatch = {};
                 for (const key of ['chargePool', 'ammoType', 'count']) if (req.body[key] !== undefined) chargePatch[key] = req.body[key];
                 let chargeCandidate = null;
@@ -49353,406 +49520,174 @@ module.exports = function registerApiRoutes(scope) {
                     }
                 }
 
-                // Trigger image regeneration if visual properties changed (only when relevant)
-                let imageNeedsUpdate = false;
-                if (shouldRegenerateImage && imageId === undefined) {
-                    if (shouldGenerateThingImage(thing)) {
-                        thing.imageId = null;
-                        imageNeedsUpdate = true;
-                    } else {
-                        console.log(`🎒 Skipping ${thing.thingType} image regeneration for ${thing.name} - not in player inventory`);
+                const canonicalCandidate = CanonicalItemFamilyService.prepareCanonicalUpdate({
+                    thing: existingThing, candidate: thing, catalogue: ItemCatalogue,
+                    scaleBonuses: scaleAttributeBonusesForItem
+                });
+                const originalState = existingThing.toJSON();
+                const editedState = canonicalCandidate.toJSON();
+                for (const field of ['location', 'locationId', 'locationID', 'location_id', 'locationName',
+                    'owner', 'ownerId', 'ownerID', 'owner_id', 'playerId', 'playerID', 'player_id',
+                    'inventoryOwnerId', 'inventory_owner_id', 'containerId', 'containerID', 'container_id']) {
+                    if (JSON.stringify(originalState.metadata?.[field] ?? null) !== JSON.stringify(editedState.metadata?.[field] ?? null)) {
+                        throw new Error(`thing.metadata.${field} is placement state; use an authoritative transfer endpoint rather than editing the holder ledger.`);
                     }
+                }
+                const familyId = canonicalCandidate.thingType === 'item'
+                    ? canonicalCandidate.metadata?.itemFamilyId : null;
+                const canonicalFamily = familyId ? ItemCatalogue.getFamilyById(familyId) : null;
+                if (familyId && (!canonicalFamily || canonicalFamily.name !== canonicalCandidate.name
+                    || !canonicalFamily.rarities.includes(canonicalCandidate.rarity))) {
+                    throw new Error(`thing.metadata.itemFamilyId ${familyId} does not match the edited name/rarity; preserve the canonical family binding.`);
+                }
+                if (imageId !== undefined && imageId !== null && (typeof imageId !== 'string' || !imageId.trim())) {
+                    throw new Error('thing.imageId must be a nonblank image ID or null.');
+                }
+                const familyImageBefore = canonicalFamily?.imageByRarity?.[canonicalCandidate.rarity] || null;
+                let imageNeedsUpdate = false;
+                if (canonicalFamily && imageId === undefined) {
+                    canonicalCandidate.imageId = familyImageBefore;
+                    imageNeedsUpdate = !familyImageBefore && shouldGenerateThingImage(existingThing);
+                } else if (!canonicalFamily && shouldRegenerateImage && imageId === undefined
+                    && (originalState.name !== canonicalCandidate.name || originalState.description !== canonicalCandidate.description
+                        || originalState.rarity !== canonicalCandidate.rarity || originalState.itemTypeDetail !== canonicalCandidate.itemTypeDetail)) {
+                    if (shouldGenerateThingImage(existingThing)) {
+                        canonicalCandidate.imageId = null;
+                        imageNeedsUpdate = true;
+                    }
+                }
+                thingMutationService.validateCandidate(canonicalCandidate, { operation: 'edit', existingThing });
+                CanonicalItemFamilyService.assertCanonicalCandidate({
+                    thing: existingThing, candidate: canonicalCandidate, catalogue: ItemCatalogue,
+                    scaleBonuses: scaleAttributeBonusesForItem
+                });
+                let committed;
+                try {
+                    committed = thingMutationService.commitUpdate(existingThing, {
+                        before: originalState, candidate: canonicalCandidate
+                    }, { operation: 'edit' });
+                    if (canonicalFamily && imageId !== undefined) {
+                        if (typeof assignThingFamilyImage !== 'function') throw new Error('Canonical family art assignment is unavailable.');
+                        assignThingFamilyImage(existingThing, imageId, { expectedImageId: familyImageBefore });
+                    }
+                } catch (error) {
+                    if (committed) {
+                        const rollbackErrors = [];
+                        try { existingThing.replaceStateFrom(Thing.fromJSON(originalState, { register: false })); }
+                        catch (cause) { rollbackErrors.push(cause); }
+                        if (canonicalFamily && imageId !== undefined) {
+                            const artAfter = ItemCatalogue.getFamilyById(canonicalFamily.id)?.imageByRarity?.[canonicalCandidate.rarity] || null;
+                            if (artAfter !== familyImageBefore) {
+                                try { ItemCatalogue.setFamilyImage(canonicalFamily.id, canonicalCandidate.rarity, familyImageBefore,
+                                    { expectedImageId: artAfter }); }
+                                catch (cause) { rollbackErrors.push(cause); }
+                            }
+                        }
+                        if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Thing edit failed and rollback was incomplete.', { cause: error });
+                    }
+                    throw error;
                 }
 
                 res.json({
                     success: true,
-                    thing: thing.toJSON(),
+                    thing: committed.thing.toJSON(),
                     message: 'Thing updated successfully',
                     imageNeedsUpdate
                 });
             } catch (error) {
                 res.status(400).json({
                     success: false,
-                    error: error.message
+                    error: error.message,
+                    stack: error.stack,
+                    field: error.field,
+                    fix: error.fix
                 });
             }
         });
 
         app.post('/api/things/:id/separate', async (req, res) => {
-            const stagedThings = [];
             try {
-                const rawThingId = req.params.id;
-                const thingId = typeof rawThingId === 'string' ? rawThingId.trim() : '';
-                if (!thingId) {
-                    return res.status(400).json({
-                        success: false,
-                        error: 'Thing ID is required'
-                    });
-                }
-
+                const thingId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+                if (!thingId) return res.status(400).json({ success: false, error: 'Thing ID is required.' });
                 const sourceThing = things.get(thingId) || Thing.getById(thingId);
-                if (sourceThing?.chargePool) throw new Error('Charged items cannot be separated; preserve the individual charge pool.');
-                if (!sourceThing) {
-                    return res.status(404).json({
-                        success: false,
-                        error: 'Thing not found'
-                    });
-                }
+                if (!sourceThing) return res.status(404).json({ success: false, error: 'Thing not found.' });
                 assertThingVisibleToPlayerForInteraction(sourceThing, { action: 'separate' });
-
-                const sourceThingType = typeof sourceThing.thingType === 'string'
-                    ? sourceThing.thingType.trim().toLowerCase()
-                    : '';
-                const canSeparateSource = sourceThingType === 'item' || sourceThingType === 'scenery';
-                if (!canSeparateSource) {
-                    return res.status(400).json({
-                        success: false,
-                        error: 'Only item or scenery things can be separated.'
-                    });
-                }
-                if (sourceThing.isContainer && typeof sourceThing.getInventoryItems === 'function' && sourceThing.getInventoryItems().length > 0) {
-                    return res.status(400).json({
-                        success: false,
-                        error: 'Non-empty containers cannot be separated.'
-                    });
-                }
-                if (hasThingModuleRelationships(sourceThing)) {
-                    return res.status(400).json({
-                        success: false,
-                        error: 'Installed modules must be removed before this thing can be separated.'
-                    });
-                }
-
-                if (typeof separateThingByPrompt !== 'function') {
-                    throw new Error('Thing separation prompt helper is unavailable.');
-                }
-
-                const isStackSplitShortcut = Number.isInteger(sourceThing.count) && sourceThing.count > 1;
-                const separatedItems = await separateThingByPrompt({ thing: sourceThing });
-                if (!Array.isArray(separatedItems)) {
-                    throw new Error('Thing separation did not return a thing list.');
-                }
-
-                if (separatedItems.length === 0) {
-                    return res.json({
-                        success: true,
-                        noChanges: true,
-                        things: [],
-                        message: `${sourceThing.name || 'Thing'} could not be separated further.`
-                    });
-                }
-
-                const {
-                    metadata: sourceMetadata,
-                    owner: sourceOwner,
-                    container: sourceContainer,
-                    location: sourceLocation,
-                    region: sourceRegion
-                } = resolveThingContainerContext(sourceThing);
-                const sourceStatusEffects = typeof sourceThing.getStatusEffects === 'function'
-                    ? sourceThing.getStatusEffects()
-                    : [];
-
-                const originalRelativeLevel = Number.isFinite(sourceThing.relativeLevel)
-                    ? sourceThing.relativeLevel
-                    : (Number.isFinite(sourceMetadata.relativeLevel) ? sourceMetadata.relativeLevel : 0);
-                const originalLevel = Number.isFinite(sourceThing.level)
-                    ? sourceThing.level
-                    : (Number.isFinite(sourceMetadata.level) ? sourceMetadata.level : null);
-                const baseReferenceLevel = Number.isFinite(originalLevel) && Number.isFinite(originalRelativeLevel)
-                    ? originalLevel - originalRelativeLevel
-                    : (Number.isFinite(originalLevel)
-                        ? originalLevel
-                        : (Number.isFinite(sourceOwner?.level)
-                            ? sourceOwner.level
-                            : (Number.isFinite(sourceLocation?.baseLevel)
-                                ? sourceLocation.baseLevel
-                                : (Number.isFinite(sourceRegion?.averageLevel) ? sourceRegion.averageLevel : 1))));
-
-                const buildCauseStatusEffects = (itemData) => {
-                    const entries = [];
-                    if (itemData?.causeStatusEffectOnTarget) {
-                        entries.push({ ...itemData.causeStatusEffectOnTarget, applyToTarget: true });
-                    }
-                    if (itemData?.causeStatusEffectOnEquipper) {
-                        entries.push({ ...itemData.causeStatusEffectOnEquipper, applyToEquipper: true });
-                    }
-                    if (!entries.length && itemData?.causeStatusEffect) {
-                        entries.push(itemData.causeStatusEffect);
-                    }
-                    return entries.length ? entries : null;
-                };
-
-                for (const itemData of separatedItems) {
-                    if (!itemData || typeof itemData !== 'object') {
-                        throw new Error('Thing separation returned an invalid thing entry.');
-                    }
-                    if (typeof itemData.name !== 'string' || !itemData.name.trim()) {
-                        throw new Error('Thing separation returned a thing without a valid name.');
-                    }
-
-                    const preserveOriginalStats = Boolean(itemData.__preserveOriginalStats);
-                    const normalizedType = (itemData.itemOrScenery || itemData.thingType || 'item').trim().toLowerCase() === 'scenery'
-                        ? 'scenery'
-                        : 'item';
-                    const effectiveThingType = preserveOriginalStats
-                        ? (sourceThingType === 'scenery' ? 'scenery' : 'item')
-                        : normalizedType;
-
-                    if ((sourceOwner || sourceContainer) && effectiveThingType !== 'item') {
-                        throw new Error(`Thing separation returned scenery "${itemData.name}" for an inventory-bound source thing.`);
-                    }
-
-                    const count = itemData.count ?? 1;
-                    if (!Number.isInteger(count) || count < 1) {
-                        throw new Error(`Thing separation returned invalid count "${count}" for "${itemData.name}".`);
-                    }
-
-                    const relativeLevel = preserveOriginalStats
-                        ? originalRelativeLevel
-                        : (Number.isFinite(itemData.relativeLevel)
-                            ? itemData.relativeLevel
-                            : originalRelativeLevel);
-                    const computedLevel = preserveOriginalStats
-                        ? (Number.isFinite(originalLevel)
-                            ? originalLevel
-                            : (Number.isFinite(baseReferenceLevel + relativeLevel)
-                                ? Math.max(1, Math.round(baseReferenceLevel + relativeLevel))
-                                : 1))
-                        : (Number.isFinite(baseReferenceLevel + relativeLevel)
-                            ? Math.max(1, Math.round(baseReferenceLevel + relativeLevel))
-                            : (Number.isFinite(originalLevel) ? originalLevel : 1));
-
-                    const effectiveRarity = preserveOriginalStats
-                        ? (sourceThing.rarity || sourceMetadata.rarity || null)
-                        : (itemData.rarity || null);
-                    const effectiveItemTypeDetail = preserveOriginalStats
-                        ? (sourceThing.itemTypeDetail || sourceMetadata.itemTypeDetail || sourceMetadata.itemType || null)
-                        : (itemData.type || null);
-                    const effectiveSlot = preserveOriginalStats
-                        ? (sourceThing.slot || sourceMetadata.slot || null)
-                        : (itemData.slot || null);
-                    const effectiveProperties = preserveOriginalStats
-                        ? (sourceMetadata.properties ?? null)
-                        : (itemData.properties ?? null);
-                    const effectiveValue = (preserveOriginalStats || isStackSplitShortcut)
-                        ? (sourceMetadata.value ?? null)
-                        : (itemData.value ?? null);
-                    const effectiveWeight = preserveOriginalStats
-                        ? (sourceMetadata.weight ?? null)
-                        : (itemData.weight ?? null);
-                    const effectiveTargetStatusEffect = preserveOriginalStats
-                        ? (sourceThing.causeStatusEffectOnTarget || sourceMetadata.causeStatusEffectOnTarget || null)
-                        : (itemData.causeStatusEffectOnTarget || null);
-                    const effectiveEquipperStatusEffect = preserveOriginalStats
-                        ? (sourceThing.causeStatusEffectOnEquipper || sourceMetadata.causeStatusEffectOnEquipper || null)
-                        : (itemData.causeStatusEffectOnEquipper || null);
-                    const preservedOrDerivedUnscaledAttributeBonuses = (() => {
-                        const storedUnscaled = Array.isArray(sourceThing.unscaledAttributeBonuses) && sourceThing.unscaledAttributeBonuses.length
-                            ? sourceThing.unscaledAttributeBonuses.map(entry => ({ ...entry }))
-                            : normalizeAttributeBonusesForItem(
-                                Array.isArray(sourceMetadata.unscaledAttributeBonuses) ? sourceMetadata.unscaledAttributeBonuses : []
-                            );
-                        if (storedUnscaled.length) {
-                            return storedUnscaled;
-                        }
-
-                        const scaledBonuses = normalizeAttributeBonusesForItem(
-                            Array.isArray(sourceThing.attributeBonuses) ? sourceThing.attributeBonuses : []
-                        );
-                        if (!scaledBonuses.length) {
-                            return [];
-                        }
-
-                        const maxBonus = Utils.roundAwayFromZero(Thing.getMaxAttributeBonus(effectiveRarity, computedLevel));
-                        if (!Number.isFinite(maxBonus) || maxBonus === 0) {
-                            return [];
-                        }
-
-                        return scaledBonuses.map(({ attribute, bonus }) => ({
-                            attribute,
-                            bonus: bonus / maxBonus * 4
-                        }));
-                    })();
-                    const effectiveUnscaledAttributeBonuses = effectiveThingType === 'item'
-                        ? (preserveOriginalStats
-                            ? preservedOrDerivedUnscaledAttributeBonuses
-                            : normalizeAttributeBonusesForItem(
-                                Array.isArray(itemData.attributeBonuses) ? itemData.attributeBonuses : []
-                            ))
-                        : [];
-                    const effectiveAttributeBonuses = effectiveThingType === 'item'
-                        ? (preserveOriginalStats
-                            ? (Array.isArray(sourceThing.attributeBonuses)
-                                ? sourceThing.attributeBonuses.map(entry => ({ ...entry }))
-                                : [])
-                            : scaleAttributeBonusesForItem(
-                                effectiveUnscaledAttributeBonuses,
-                                { level: computedLevel, rarity: effectiveRarity },
-                            ))
-                        : [];
-                    const effectiveStatusEffects = (preserveOriginalStats || isStackSplitShortcut)
-                        ? sourceStatusEffects.map(effect => ({ ...effect }))
-                        : [];
-
-                    const booleanFlags = preserveOriginalStats
-                        ? {
-                            isVehicle: Boolean(sourceThing.isVehicle),
-                            isCraftingStation: Boolean(sourceThing.isCraftingStation),
-                            isProcessingStation: Boolean(sourceThing.isProcessingStation),
-                            isHarvestable: Boolean(sourceThing.isHarvestable),
-                            isSalvageable: Boolean(sourceThing.isSalvageable),
-                            isContainer: Boolean(sourceThing.isContainer),
-                            requiresCheckToOpen: Boolean(sourceThing.requiresCheckToOpen)
-                        }
-                        : extractThingBooleanFlagsFromPayload(itemData);
-                    const metadata = sanitizeMetadataObject({
-                        rarity: effectiveRarity,
-                        itemType: effectiveItemTypeDetail,
-                        itemTypeDetail: effectiveItemTypeDetail,
-                        value: effectiveValue,
-                        weight: effectiveWeight,
-                        properties: effectiveProperties,
-                        slot: effectiveSlot,
-                        attributeBonuses: effectiveAttributeBonuses.length ? effectiveAttributeBonuses : undefined,
-                        unscaledAttributeBonuses: effectiveUnscaledAttributeBonuses.length ? effectiveUnscaledAttributeBonuses : undefined,
-                        causeStatusEffectOnTarget: effectiveTargetStatusEffect,
-                        causeStatusEffectOnEquipper: effectiveEquipperStatusEffect,
-                        level: computedLevel,
-                        relativeLevel,
-                        ...(sourceOwner
-                            ? { ownerId: sourceOwner.id }
-                            : (sourceContainer
-                                ? { containerId: sourceContainer.id }
-                                : {
-                                locationId: sourceLocation.id,
-                                locationName: sourceLocation.name || sourceLocation.id
-                                })),
-                        ...booleanFlags
-                    });
-
-                    const stagedThing = (preserveOriginalStats || isStackSplitShortcut)
-                        ? sourceThing.copy({
-                            name: itemData.name,
-                            description: itemData.description || `A separated thing recovered from ${sourceThing.name}.`,
-                            shortDescription: itemData.shortDescription ?? sourceThing.shortDescription ?? null,
-                            count,
-                            metadataOverrides: metadata,
+                if (!['item', 'scenery'].includes(sourceThing.thingType)) throw new Error('Only item or scenery things can be separated.');
+                if (sourceThing.chargePool) throw new Error('Charged items cannot be separated; preserve the individual charge pool.');
+                if (sourceThing.isContainer && (sourceThing.containedThingIds.length || sourceThing.containerContents?.length)) throw new Error('Non-empty containers cannot be separated; resolve their contents explicitly first.');
+                if (hasThingModuleRelationships(sourceThing)) throw new Error('Installed modules must be removed before this thing can be separated.');
+                const physicalSplit = Number.isSafeInteger(sourceThing.count) && sourceThing.count > 1;
+                if (!physicalSplit && sourceThing.isEquipped) throw new Error('Unequip this item explicitly before generating separated outputs.');
+                // The native resolver proves one real ledger, including barter,
+                // rather than treating placement metadata as ownership authority.
+                const holder = resolveItemFamilyMigrationHolder(sourceThing);
+                const context = (() => {
+                    if (holder.type !== 'barter') return resolveThingContainerContext(sourceThing);
+                    const owner = Player.getById(holder.id);
+                    if (!owner) throw new Error('separation.holder: The authoritative barter-stock owner disappeared.');
+                    const location = owner.currentLocation ? Location.get(owner.currentLocation) : null;
+                    return { metadata: sourceThing.metadata, owner, container: null, location,
+                        region: location ? findRegionByLocationId(location.id) : null };
+                })();
+                context.holder = holder;
+                const original = sourceThing.toJSON();
+                const expectedEpoch = getContextRuntimeGeneration();
+                let result;
+                if (physicalSplit) {
+                    const preparedEntries = Array.from({ length: sourceThing.count - 1 }, () => thingMutationService.prepareCreate({
+                        ...JSON.parse(JSON.stringify(original)), count: 1,
+                        metadata: { ...(original.metadata || {}), count: 1 }
+                    }));
+                    result = { physicalSplit: true, preparedEntries };
+                } else {
+                    if (typeof separateThingByPrompt !== 'function') throw new Error('Thing separation prompt helper is unavailable.');
+                    const originalRelativeLevel = sourceThing.relativeLevel ?? 0;
+                    // Native separation uses the source's known absolute placement,
+                    // or its actual holder's level when the source is unlevelled.
+                    const baseReferenceLevel = sourceThing.level !== null && sourceThing.level !== undefined
+                        ? sourceThing.level - originalRelativeLevel
+                        : context.owner ? context.owner.level
+                            : context.location ? context.location.baseLevel : context.region?.averageLevel;
+                    if (!Number.isSafeInteger(originalRelativeLevel) || !Number.isSafeInteger(baseReferenceLevel)) throw new Error('separation.level: A native source or holder reference level and relative offset must be known before generating output.');
+                    result = await separateThingByPrompt({ thing: sourceThing,
+                        portableOnly: sourceThing.thingType === 'item' || Boolean(context.owner || context.container),
+                        baseReferenceLevel,
+                        prepareOutputs: (entries, { session }) => CanonicalItemOutputBatch.prepare(entries, {
+                            session, mutationService: thingMutationService,
+                            resolveLevel: entry => entry.level,
+                            scaleBonuses: scaleAttributeBonusesForItem,
+                            metadataFor: entry => ({ relativeLevel: entry.relativeLevel ?? 0,
+                                ...(holder.type === 'barter' ? { barterOwnerId: holder.id }
+                                    : context.owner ? { ownerId: context.owner.id }
+                                        : context.container ? { containerId: context.container.id }
+                                            : { locationId: context.location.id, locationName: context.location.name }) })
                         })
-                        : new Thing({
-                            name: itemData.name,
-                            description: itemData.description || `A separated thing recovered from ${sourceThing.name}.`,
-                            shortDescription: itemData.shortDescription ?? null,
-                            thingType: effectiveThingType,
-                            imageId: null,
-                            rarity: effectiveRarity,
-                            itemTypeDetail: effectiveItemTypeDetail,
-                            slot: effectiveSlot,
-                            attributeBonuses: effectiveThingType === 'item' ? effectiveAttributeBonuses : [],
-                            unscaledAttributeBonuses: effectiveUnscaledAttributeBonuses,
-                            causeStatusEffect: buildCauseStatusEffects({
-                                causeStatusEffectOnTarget: effectiveTargetStatusEffect,
-                                causeStatusEffectOnEquipper: effectiveEquipperStatusEffect
-                            }),
-                            count,
-                            level: computedLevel,
-                            relativeLevel,
-                            chargePool: itemData.chargePool,
-                            ammoType: itemData.ammoType,
-                            statusEffects: effectiveStatusEffects,
-                            containerContents: itemData.containerContents,
-                            metadata,
-                            ...booleanFlags,
-                            enrichStatusEffects: true
-                        });
-                    stagedThings.push(stagedThing);
+                    });
+                    if (!result || !Array.isArray(result.preparedEntries)) throw new Error('Separation did not return a complete detached output batch.');
+                    if (getContextRuntimeGeneration() !== expectedEpoch || Thing.getById(sourceThing.id) !== sourceThing
+                        || JSON.stringify(sourceThing.toJSON()) !== JSON.stringify(original)) throw new Error('separation.source: The original item or active game changed while preparing separation; refresh and try again.');
+                    if (!result.preparedEntries.length) return res.json({ success: true, noChanges: true, things: [],
+                        message: `${sourceThing.name || 'Thing'} could not be separated further.` });
                 }
-
-                if (typeof Globals.ensureThingNamesAllowed !== 'function') {
-                    throw new Error('Globals.ensureThingNamesAllowed is unavailable for item name validation.');
+                const outputs = commitItemSeparation({ source: sourceThing, original, context,
+                    preparedEntries: result.preparedEntries, physicalSplit: result.physicalSplit,
+                    session: result.session, mutationService: thingMutationService, things,
+                    deleteSource: deleteThingById,
+                    bindFamilies: scope.bindCommittedItemFamilyReferences,
+                    getEpoch: getContextRuntimeGeneration, expectedEpoch });
+                const responsePayload = { success: true, noChanges: false, sourceThingId: sourceThing.id,
+                    things: outputs.map(thing => thing.toJSON()), message: `${sourceThing.name || 'Thing'} separated successfully.` };
+                if (context.location && typeof buildLocationResponse === 'function') responsePayload.location = buildLocationResponse(context.location);
+                if (context.owner && typeof serializeNpcForClient === 'function') responsePayload.owner = serializeNpcForClient(context.owner);
+                if (context.container) {
+                    responsePayload.container = context.container.toJSON();
+                    responsePayload.contents = context.container.getInventoryItems().map(thing => thing.toJSON());
                 }
-                await Globals.ensureThingNamesAllowed({
-                    things: stagedThings,
-                    location: sourceLocation || null,
-                    region: sourceRegion || null
-                });
-
-                const separatedOutputContainer = stagedThings.find(entry => Boolean(entry?.isContainer)) || null;
-                const canNestSeparatedThing = (thing) => thing && thing !== separatedOutputContainer && thing.thingType === 'item';
-                const nestedSeparatedThings = separatedOutputContainer
-                    ? stagedThings.filter(canNestSeparatedThing)
-                    : [];
-                const destinationSeparatedThings = separatedOutputContainer
-                    ? stagedThings.filter(entry => entry === separatedOutputContainer || !canNestSeparatedThing(entry))
-                    : stagedThings;
-
-                const deleteResult = deleteThingById(sourceThing.id);
-                if (!deleteResult?.success) {
-                    throw new Error(deleteResult?.error || `Failed to remove original thing "${sourceThing.name}".`);
-                }
-
-                for (const stagedThing of stagedThings) {
-                    things.set(stagedThing.id, stagedThing);
-                }
-
-                if (separatedOutputContainer) {
-                    for (const nestedThing of nestedSeparatedThings) {
-                        separatedOutputContainer.addInventoryItem(nestedThing, { mergeStacks: false });
-                    }
-                }
-
-                for (const stagedThing of destinationSeparatedThings) {
-                    if (sourceOwner) {
-                        const added = sourceOwner.addInventoryItem(stagedThing, { suppressNpcEquip: true, mergeStacks: false });
-                        if (!added) {
-                            throw new Error(`Failed to add separated thing "${stagedThing.name}" to ${sourceOwner.name || sourceOwner.id}.`);
-                        }
-                    } else if (sourceContainer) {
-                        sourceContainer.addInventoryItem(stagedThing, { mergeStacks: false });
-                    } else if (sourceLocation) {
-                        sourceLocation.addThingId(stagedThing.id, { mergeStacks: false });
-                    } else {
-                        throw new Error(`No destination available for separated thing "${stagedThing.name}".`);
-                    }
-                }
-
-                const responsePayload = {
-                    success: true,
-                    noChanges: false,
-                    sourceThingId: sourceThing.id,
-                    things: stagedThings.map(entry => entry.toJSON()),
-                    message: `${sourceThing.name || 'Thing'} separated successfully.`
-                };
-
-                if (sourceLocation && typeof buildLocationResponse === 'function') {
-                    responsePayload.location = buildLocationResponse(sourceLocation);
-                }
-
-                if (sourceOwner && typeof serializeNpcForClient === 'function') {
-                    responsePayload.owner = serializeNpcForClient(sourceOwner);
-                }
-
-                if (sourceContainer && typeof sourceContainer.toJSON === 'function') {
-                    responsePayload.container = sourceContainer.toJSON();
-                    responsePayload.contents = sourceContainer.getInventoryItems().map(item => item.toJSON());
-                }
-
-                res.json(responsePayload);
+                return res.json(responsePayload);
             } catch (error) {
-                for (const stagedThing of stagedThings) {
-                    try {
-                        things.delete(stagedThing.id);
-                        stagedThing.delete({ remember: false });
-                    } catch (cleanupError) {
-                        console.warn('Failed to clean up staged separated thing:', cleanupError?.message || cleanupError);
-                    }
-                }
-
                 console.error('Failed to separate thing:', error);
-                res.status(500).json({
-                    success: false,
-                    error: error?.message || 'Failed to separate thing'
-                });
+                return res.status(error?.statusCode || 400).json({ success: false, error: error.message,
+                    stack: error.stack, field: error.field, fix: error.fix });
             }
         });
 
@@ -50566,6 +50501,7 @@ module.exports = function registerApiRoutes(scope) {
                 const location = currentPlayer.currentLocation
                     ? resolveThingLocationById(currentPlayer.currentLocation)
                     : null;
+                sealQuestOfferDecisions();
                 const baseContext = await prepareBasePromptContext({ locationOverride: location || null });
                 const containerPromptContext = {
                     ...baseContext,
@@ -55477,6 +55413,11 @@ module.exports = function registerApiRoutes(scope) {
             await Utils.writeSerializedGameState(saveDir, serializedBackfill);
         }
 
+        const loadWarningSessionId = `${process.pid}-${Date.now()}`;
+        let loadWarningSequence = 0;
+        let latestSuccessfulLoadWarningReceipt = { runtimeGenerationId: null,
+            loadWarningsId: null, loadWarnings: [] };
+
         async function performGameLoad(requestedSaveName, {
             skipSummary = false,
             saveRoot = null,
@@ -55746,7 +55687,7 @@ module.exports = function registerApiRoutes(scope) {
             reconcilePendingQuestOfferChatEntries();
 
             const partyReconciliation = reconcileCurrentPlayerPartyLocationState(currentPlayer);
-            Player.finalizeNeedBarStateAfterWorldRestore();
+            const loadWarnings = Player.finalizeNeedBarStateAfterWorldRestore(hydrationResult.loadWarnings);
             require('./TechniqueUtilityEffects.js').expireDue();
             if (partyReconciliation.locationEntriesRemoved > 0 || partyReconciliation.membersWithLocationCleared > 0) {
                 console.log(
@@ -56122,13 +56063,22 @@ module.exports = function registerApiRoutes(scope) {
                 currentSetting: currentSetting && typeof currentSetting.toJSON === 'function'
                     ? currentSetting.toJSON()
                     : (currentSetting || null),
-                worldTime: buildWorldTimePayload()
+                worldTime: buildWorldTimePayload(),
+                loadWarnings
+            };
+
+            const loadWarningsId = `load-${loadWarningSessionId}-${++loadWarningSequence}`;
+            loadedData.loadWarningsId = loadWarningsId;
+            latestSuccessfulLoadWarningReceipt = {
+                runtimeGenerationId: getContextRuntimeGeneration(), loadWarningsId, loadWarnings
             };
 
             return {
                 saveName: normalizedName,
                 metadata,
                 loadedData,
+                loadWarnings,
+                loadWarningsId,
                 runtimeCancellation
             };
             } catch (error) {
@@ -56847,7 +56797,11 @@ module.exports = function registerApiRoutes(scope) {
             try {
                 return res.json({
                     success: true,
-                    pendingLoad: readPendingLoadIntent(resolveBaseDirectory())
+                    pendingLoad: readPendingLoadIntent(resolveBaseDirectory()),
+                    ...(latestSuccessfulLoadWarningReceipt.runtimeGenerationId === getContextRuntimeGeneration()
+                        ? { loadWarningsId: latestSuccessfulLoadWarningReceipt.loadWarningsId,
+                            loadWarnings: latestSuccessfulLoadWarningReceipt.loadWarnings }
+                        : { loadWarningsId: null, loadWarnings: [] })
                 });
             } catch (error) {
                 console.error('Error reading pending load intent:', error);
@@ -56985,6 +56939,8 @@ module.exports = function registerApiRoutes(scope) {
                     source: normalizedType,
                     metadata: result.metadata,
                     loadedData: result.loadedData,
+                    loadWarnings: result.loadWarnings,
+                    loadWarningsId: result.loadWarningsId,
                     runtimeCancellation: result.runtimeCancellation,
                     message: `Game loaded successfully from: ${result.saveName}`
                 });
@@ -57035,6 +56991,8 @@ module.exports = function registerApiRoutes(scope) {
                     source: 'autosaves',
                     metadata: result.metadata,
                     loadedData: result.loadedData,
+                    loadWarnings: result.loadWarnings,
+                    loadWarningsId: result.loadWarningsId,
                     runtimeCancellation: result.runtimeCancellation,
                     message: `Stopped active work and restored autosave: ${result.saveName}`
                 });
@@ -57706,6 +57664,11 @@ module.exports = function registerApiRoutes(scope) {
             let vehicleArrivals = [];
             let scheduledEvents = [];
             let statusNeedAdjustments = [];
+
+            if (deltaMinutes < 0 && Globals.getTotalWorldMinutes() + deltaMinutes < 0) {
+                throw new Error('Cannot rewind time before day 0, 12:00 AM.');
+            }
+            if (deltaMinutes !== 0) sealQuestOfferDecisions();
 
             if (deltaMinutes >= 0) {
                 timeProgress = Globals.advanceTime(deltaMinutes, { source });
@@ -59309,7 +59272,12 @@ module.exports = function registerApiRoutes(scope) {
                     entityId: entity.id
                 });
 
-                entity.imageId = savedImage.imageId;
+                if (responseKey === 'thing' && entity.thingType === 'item' && entity.metadata?.itemFamilyId) {
+                    if (typeof assignThingFamilyImage !== 'function') throw new Error('Canonical family art assignment is unavailable; preserve the uploaded file and retry after the backend is ready.');
+                    assignThingFamilyImage(entity, savedImage.imageId);
+                } else {
+                    entity.imageId = savedImage.imageId;
+                }
 
                 if (entityType === 'location') {
                     if (pendingLocationImages && typeof pendingLocationImages.delete === 'function') {

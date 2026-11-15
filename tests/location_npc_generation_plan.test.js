@@ -122,6 +122,9 @@ test('native TinyBrain NPC program retries only invalid checkpoints and assemble
             }
         });
         assert.equal(responses.length, 0);
+        const retainedTranscript = result.conversationMessages.map(message => message.content || '').join('\n');
+        assert.match(retainedTranscript, /<shortDescription>Moth\.<\/shortDescription>/, 'the final accepted profile is retained');
+        assert.equal(result.conversationMessages.at(-1).role, 'assistant');
         for (const call of calls) {
             const transcript = call.messages.map(message => message.content || '').join('\n');
             assert.equal((transcript.match(/Fixed context\./g) || []).length, 1, 'the existing base context is not duplicated');

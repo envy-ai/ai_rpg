@@ -9,7 +9,11 @@ Guidelines:
 - If no input things are selected, judge plausibility from the station, current location, player abilities, and stated intent. Do not invent consumed inputs; <itemsConsumed> should remain empty unless an exact selected input thing exists.
 - Check the player's abilities and account for any that might change the outcome of the crafting attempt.
 {% if selectedInputQuantities %}
+{% if mode == 'process' %}
+- On a successful processing attempt, process every selected unit of every source stack. Include each exact selected thingId in <itemsConsumed> with its full selected quantity. Never consume unselected stock. Higher success should give more output rather than leave selected inputs unprocessed; output quality may improve too.
+{% else %}
 - Only the explicitly selected quantity of each source stack is available. Consume any integer number of those units up to its selected quantity, or none. Never consume unselected units. Identify consumed sources by exact thingId, including when two stacks have the same name.
+{% endif %}
 {% endif %}
 {% if craftTargetType == 'scenery' %}
 - The player is explicitly crafting scenery (a non-portable fixture). Every crafted output must set <itemOrScenery>scenery</itemOrScenery>. It should not be equippable or consumable, should not grant attribute bonuses, and should not apply status effects. Slot should be N/A.
@@ -91,10 +95,14 @@ Step 3: If the action is plausible, determine the outputted item(s) for a normal
     <level>success</level>
     <itemsConsumed>
 {% if selectedInputQuantities %}
+{% if mode == 'process' %}
+      <!-- Include every selected source once with its exact thingId and full selected quantity. A successful processing attempt leaves no selected units unprocessed. If no inputs were selected, leave this wrapper empty. -->
+{% else %}
       <!-- Include one item per consumed source. Omit sources that are not consumed; leave this wrapper empty when nothing is consumed. -->
+{% endif %}
       <item>
         <thingId><!-- exact selected source ID --></thingId>
-        <quantity><!-- positive whole number no greater than that source's selected quantity --></quantity>
+        <quantity><!-- {% if mode == 'process' %}full selected quantity for this source{% else %}positive whole number no greater than that source's selected quantity{% endif %} --></quantity>
       </item>
       <!-- more item records for other consumed sources, without repeating thingId -->
 {% else %}
@@ -105,7 +113,7 @@ Step 3: If the action is plausible, determine the outputted item(s) for a normal
     </itemsConsumed>
     <itemsCrafted>
     <!-- XML describing the physical crafted item. A success would produce an item the same quality/rarity/level as the highest level ingredient and be just fine for its intended use. If two or more items are the same level, the resulting item should be the highest quality/rarity among them. -->
-    {% include "_includes/item.njk" %}
+    {% if canonicalItemFamiliesV3 and craftTargetType != 'scenery' %}{% include "_includes/craft-portable-output-v3.njk" %}{% else %}{% include "_includes/item.njk" %}{% endif %}
     <item> ... additional item XML, if applicable ... </item>
     </itemsCrafted>
     <timeTaken><!-- Estimate how long the crafting attempt takes. Use one of: HH:MM (duration), integer minutes (e.g., 15), or explicit units like "2 hours", "2.5 hours", "45 minutes", "1 day, 2 hours". If no time has passed, answer 0. --></timeTaken>

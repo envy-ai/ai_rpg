@@ -2,6 +2,14 @@
     const exported = factory();
     if (typeof module === 'object' && module.exports) module.exports = exported;
     else if (root.SEQUENTIAL_IDS_ENABLED === true) {
+        if (root.SequentialIds !== undefined) {
+            const existing = root.SequentialIds;
+            if (!existing || typeof existing !== 'object' || typeof existing.next !== 'function'
+                || typeof existing.reserve !== 'function' || !(existing.ranges instanceof Map)) {
+                throw new Error('The existing sequential ID allocator is invalid; reload the page after resolving the bootstrap error.');
+            }
+            return;
+        }
         if (!root.SEQUENTIAL_ID_BOOTSTRAP) throw new Error('Sequential ID capability requires server-owned bootstrap ranges.');
         root.SequentialIds = new exported.SequentialIdClient({
             ranges: root.SEQUENTIAL_ID_BOOTSTRAP.ranges,

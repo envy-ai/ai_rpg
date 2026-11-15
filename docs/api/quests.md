@@ -13,7 +13,7 @@ Returns `{ success: true, pendingQuestConfirmations }`, ordered oldest first. Ea
 Quest payloads and offer previews include recorded `originLocationLevel`, signed `relativeLevel`, derived positive `level`, and authored base `rewardXp`. On load, older quests/offers without level metadata become level 1 (origin 1, offset 0); positive XP is retained, otherwise base XP is 25 per required objective with a minimum of one objective. Existing pending chat rows are refreshed from the migrated authoritative preview during reconciliation.
 
 ## POST /api/quests/confirm
-Resolve a durable pending quest offer. Any connected client may decide; the first valid accept or decline wins.
+Accept, decline, or revise a durable quest offer. Any connected client may change the choice until the next gameplay action starts; repeated identical choices are idempotent.
 
 Request:
 - Body:
@@ -25,17 +25,17 @@ Request:
     - `accept` (string: `true`, `1`, `yes`, `accept`, `false`, `0`, `no`, or `decline`)
 
 Response:
-- 200: `{ success: true, accepted: boolean, confirmationId, questId }`
+- 200: `{ success: true, accepted: boolean, confirmationId, questId, status, decisionRevisable: true }`
 - 400: `{ success: false, error }` for missing fields, invalid decisions, or an invalid/unavailable offer record
-- 409: `{ success: false, code: "QUEST_CONFIRMATION_RESOLVED", error }` when another client already resolved the offer
+- 409: `QUEST_CONFIRMATION_RESOLVED` when the decision window has closed; `QUEST_CONFIRMATION_CHANGED` with the original error/stack when accepted quest state was changed outside the normal sealing boundaries. The latter locks the row and surfaces the failure.
 - 503: `{ success: false, error }` (confirmation service unavailable)
 
 Behavior:
 - `QuestConfirmationManager` owns pending confirmations, keyed by `confirmationId`; records are not tied to the originating browser.
-- Accepting constructs the canonical `Quest` and adds it to the saved target player. Declining discards the candidate. Both decisions update the inline chat row and broadcast `chat_history_updated` to every client.
+- First acceptance constructs the canonical `Quest`; decline removes its exact player ownership/static indexes, and reacceptance preserves the first quest/objective IDs. Both decisions retain a private complete candidate, update the same inline chat row, and broadcast `chat_history_updated` to every client. New decisions remain reversible through save/load until gameplay starts; older finalized chat-only offers stay final.
 - Pending offers never time out. They remain pending until explicitly resolved.
 - The confirmation request payload contains a safe quest preview: `id`, `name`, `summary`, `description`, `giver`, `objectives`, `rewardItems`, `rewardCurrency`, `rewardXp`, `rewardNpcDispositions`, typed `rewardBenefits`, and narrative `rewardNotes`. Each physical `rewardItems` entry carries its item `name` separately from its `description`. Generated quest previews also include display-ready faction reward entries.
-- Each `rewardNpcDispositions[].dispositions[]` entry carries both the authored `intensity` and a resolved `delta` (the actual disposition change, `intensity` scaled by the disposition definitions' `typicalStep`/`typicalBigStep`). The inline offer displays `delta`, falling back to `intensity` only if no delta is available. Faction reputation rewards are applied as authored (no multiplier), so their displayed value already equals the applied change. The first-impression multiplier is intentionally excluded because it depends on runtime disposition state known only at award time.
+- Each `rewardNpcDispositions[].dispositions[]` entry carries both the authored `intensity` and a resolved `delta` (the actual disposition change, `intensity` scaled by the disposition definitions' `typicalStep`/`typicalBigStep`). The inline offer displays `delta`, falling back to `intensity` only if no delta is available. Generated faction reputation tiers are resolved to configured numeric amounts before creating the offer, and those stored amounts are applied without a multiplier. Only numeric faction changes appear in previews and ordinary quest UI; changing config does not change pending or saved rewards. The first-impression multiplier is intentionally excluded because it depends on runtime disposition state known only at award time.
 
 ## Pending-offer chat gate
 
@@ -181,3 +181,9 @@ Completion rewards:
 - `completed`
 
 The current player serializer exposes active quests as `player.quests` and completed quests as `player.completedQuests`. Player payloads also include `dispositionDefinitions`, which the quest editor uses to populate NPC disposition reward controls and preview disposition reward deltas.
+
+## Revising decisions before the next turn
+
+Decided inline offers carry `decisionRevisable: true` until a valid gameplay action starts. Both choices remain visible, with the current choice disabled. The next ordinary gameplay turn, direct travel, plausible craft/location modification, checked container action, or nonzero manual clock change sets this flag false and retires the private revision record. Invalid/blocked preflight requests, information/meta prompts, comments, and save/load do not themselves close the window. A later failure after action execution begins does not reopen it.
+
+Editing, abandoning, progressing, or claiming rewards for one accepted quest seals only that quest's decision before mutation. This also applies to quest/objective mutation tools inside meta prompts. Granted rewards are never undone. A defensive changed-snapshot rejection locks the offer and returns an explicit stack-bearing error. Existing finalized offers without retained complete candidates remain final; they cannot be recovered from their public preview.

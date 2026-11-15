@@ -34,15 +34,16 @@ function loadGenerateItemsByNames({ responses, retryAttempts = 2, parseThingsXml
         Promise,
         String,
         TypeError,
-        Utils,
-        createItemReuseSession: () => ({ resolve: async () => null, assertCurrent() {}, commit() {} }),
+        Utils, ItemCatalogue: require('../ItemCatalogue.js'), PromptFailureReporter: require('../PromptFailureReporter.js'),
+        runtimeGenerationId: 1, players: new Map(), bindCommittedItemFamilyReferences() {},
+        createItemReuseSession: () => ({ getPromptFamilies: () => [], resolve: async () => null, assertCurrent() {}, commit() { return []; } }),
         markItemReuseProvenance: () => {},
         getThingGenerationSchemaExtensions: () => [],
         config: { ai: { retryAttempts } },
         currentPlayer: { level: 1 },
         Things: new Map(),
         Location: { get: id => { throw new Error(`Unexpected location lookup: ${id}`); } },
-        Thing: { getRarityDefinition: () => null },
+        Thing: { getRarityDefinition: () => null, getById: id => context.things.get(id) || null },
         LLMClient: { logPrompt: entry => { promptLogs.push(entry); return '/test/logs/single-thing.log'; } },
         promptEnv: {
             render: () => '<template><systemPrompt>system</systemPrompt><generationPrompt>Generate one thing.</generationPrompt></template>'
@@ -96,15 +97,16 @@ function loadGenerateItemsByNames({ responses, retryAttempts = 2, parseThingsXml
         },
         thingMutationService: {
             prepareCreate: data => data,
-            commitCreate(data) {
+            commitCreateBatch(entries) { return entries.map(data => {
                 const thing = {
                     ...data,
                     id: `single-thing-${persistedThings.length + 1}`,
                     toJSON() { return { id: this.id, name: this.name }; }
                 };
                 persistedThings.push(thing);
+                context.things.set(thing.id, thing);
                 return { thing };
-            }
+            }); }
         },
         things: new Map(),
         console: { log() {}, warn() {}, error() {} },
@@ -118,7 +120,8 @@ function loadGenerateItemsByNames({ responses, retryAttempts = 2, parseThingsXml
     );
 
     return {
-        generate: () => context.generateItemsByNames({ itemNames: ['Copper Seal'] }),
+        generate: (options = {}) => context.generateItemsByNames({ itemNames: ['Copper Seal'], ...options, options: { treatAsScenery: true, ...(options.options || {}) } }),
+        context,
         completionCalls,
         promptLogs,
         persistedThings,
@@ -127,7 +130,7 @@ function loadGenerateItemsByNames({ responses, retryAttempts = 2, parseThingsXml
     };
 }
 
-test('single Thing generation sends malformed-root and schema errors back, then persists only the valid response', async () => {
+test('single scenery generation sends malformed-root and schema errors back, then persists only the valid response', async () => {
     const malformedXml = '<items><item><name>Copper Seal</name>';
     const rootError = (() => {
         try {
@@ -179,7 +182,7 @@ test('single Thing generation sends malformed-root and schema errors back, then 
     assert.equal(harness.promptLogs.filter(entry => /^(?:accepted|rejected) \(/.test(entry.sections?.[0]?.content || '')).length, 3);
 });
 
-test('single Thing generation preserves cancellation without retry or persistence', async () => {
+test('single scenery generation preserves cancellation without retry or persistence', async () => {
     const abortError = new Error('Prompt cancelled by client.');
     abortError.name = 'AbortError';
     const cancelledHarness = loadGenerateItemsByNames({ responses: [abortError], retryAttempts: 3 });
@@ -188,7 +191,7 @@ test('single Thing generation preserves cancellation without retry or persistenc
     assert.equal(cancelledHarness.persistedThings.length, 0);
 });
 
-test('single Thing generation propagates exhausted completion transport errors without semantic retries', async () => {
+test('single scenery generation propagates exhausted completion transport errors without semantic retries', async () => {
     const transportError = new Error('Provider unavailable after transport retries.');
     const harness = loadGenerateItemsByNames({
         responses: [transportError],
@@ -200,7 +203,7 @@ test('single Thing generation propagates exhausted completion transport errors w
     assert.equal(harness.persistedThings.length, 0);
 });
 
-test('single Thing generation exhausts the configured parse budget and propagates the final parser error', async () => {
+test('single scenery generation exhausts the configured parse budget and propagates the final parser error', async () => {
     const harness = loadGenerateItemsByNames({
         responses: ['<item><name>Wrong root</name></item>', '<item><name>Still wrong</name></item>'],
         retryAttempts: 1
@@ -215,7 +218,7 @@ test('single Thing generation exhausts the configured parse budget and propagate
     assert.equal(harness.persistedThings.length, 0);
 });
 
-test('single Thing generation prompt explicitly requires one item inside an items root', () => {
+test('single scenery generation prompt explicitly requires one item inside an items root', () => {
     const originalConfig = Globals.config;
     Globals.config = { strictXMLParsing: true };
     try {
@@ -247,7 +250,7 @@ test('single Thing generation prompt explicitly requires one item inside an item
 });
 
 
-test('named single-item generation passes its requested name to mod guidance', async () => {
+test('named scenery generation passes its requested name to mod guidance', async () => {
     const harness = loadGenerateItemsByNames({ responses: ['<items><item><name>Copper Seal</name><description>A seal.</description></item></items>'] });
     await harness.generate();
     assert.equal(harness.instructionContexts.length, 1);

@@ -1048,8 +1048,10 @@ test('a failed prompt keeps retry priority at the all-model queue', { concurrenc
 test('TinyBrain technique action retains its reservation for nested destination expansion', { concurrency: false, timeout: 5000 }, async () => {
     const fs = require('node:fs');
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
-    const line = source.split('\n').find(value => value.includes("if (toolCall.functionName === 'useTechnique') return withNestedPrompt"));
-    assert.ok(line, 'TinyBrain technique execution must retain its reservation');
+    const start = source.indexOf("if (toolCall.functionName === 'useTechnique') return withNestedPrompt");
+    const end = source.indexOf('const preResolved = resolvePreResolvedPlayerActionHiddenContestToolCall', start);
+    assert.ok(start >= 0 && end > start, 'TinyBrain technique execution must retain its reservation');
+    const line = source.slice(start, end);
     const priorConfig = Globals.config, priorPost = axios.post;
     const model = `technique-yield-${Date.now()}`;
     Globals.config = { max_concurrent_requests_all_models: 1, ai: { backend: 'openai_compatible', endpoint: 'https://example.invalid/v1/chat/completions', apiKey: 'test-key', model, stream: false, retryAttempts: 0, max_concurrent_requests: 1 } };
@@ -1213,4 +1215,69 @@ test('parallel nested failure preserves its error, drains siblings, and releases
         assert.equal(await outsider, 'outsider');
         assert.equal(calls.at(-1), 'outsider');
     } finally { failFirst.resolve(); siblingGate.resolve(); Globals.config = oldConfig; axios.post = oldPost; }
+});
+
+test('detached deferred prompts wait for the complete reserved program, including awaited nested work', { concurrency: false, timeout: 10000 }, async () => {
+    const oldConfig = Globals.config, oldPost = axios.post;
+    const started = [], deferredReady = createDeferred(), deferredDone = createDeferred();
+    Globals.config = { max_concurrent_requests_all_models: 1, ai: { backend: 'openai_compatible', endpoint: 'https://example.invalid/v1/chat/completions', apiKey: 'test', model: `detached-${Date.now()}`, stream: false, retryAttempts: 0, max_concurrent_requests: 1 } };
+    axios.post = async (_url, payload) => {
+        const label = payload.messages[0].content;
+        started.push(label);
+        return { status: 200, data: { model: payload.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: label } }] } };
+    };
+    const request = label => LLMClient.chatCompletion({ messages: [{ role: 'user', content: label }], metadataLabel: 'detached_fixture', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+    try {
+        await LLMClient.withPromptQueueReservation(reservation => LLMClient.withPromptQueueReservationNested(reservation, async () => {
+            await request('parent one');
+            LLMClient.withDetachedPromptScope(() => setImmediate(async () => {
+                deferredReady.resolve();
+                try { await request('independent deferred'); deferredDone.resolve(); } catch (error) { deferredDone.reject(error); }
+            }));
+            await deferredReady.promise;
+            await flushTurn();
+            assert.deepEqual(started, ['parent one']);
+            await LLMClient.withPromptQueueReservationNested(reservation, () => request('required child'));
+            await request('parent two');
+            assert.deepEqual(started, ['parent one', 'required child', 'parent two']);
+        }));
+        await deferredDone.promise;
+        assert.deepEqual(started, ['parent one', 'required child', 'parent two', 'independent deferred']);
+    } finally { Globals.config = oldConfig; axios.post = oldPost; }
+});
+
+test('detached callback executed after its parent releases does not inherit a stale reservation', { concurrency: false, timeout: 10000 }, async () => {
+    const oldConfig = Globals.config, oldPost = axios.post;
+    Globals.config = { ai: { backend: 'openai_compatible', endpoint: 'https://example.invalid/v1/chat/completions', apiKey: 'test', model: `detached-late-${Date.now()}`, stream: false, retryAttempts: 0, max_concurrent_requests: 1 } };
+    axios.post = async (_url, payload) => ({ status: 200, data: { model: payload.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] } });
+    let callback;
+    try {
+        await LLMClient.withPromptQueueReservation(reservation => LLMClient.withPromptQueueReservationNested(reservation, async () => {
+            await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'parent' }], metadataLabel: 'detached_late', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+            callback = LLMClient.withDetachedPromptScope(() => new Promise((resolve, reject) => setTimeout(() => LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'late' }], metadataLabel: 'detached_late', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true }).then(resolve, reject), 30)));
+        }));
+        assert.equal(await callback, 'ok');
+    } finally { Globals.config = oldConfig; axios.post = oldPost; }
+});
+
+test('detaching clears the inherited progress group without altering its parent scope', async () => {
+    await LLMClient.withPromptProgressGroup({ progressGroupId: 'detached-parent-group', progressGroupTargetLabel: 'detached_parent' }, async () => {
+        assert.equal(LLMClient.hasActivePromptProgressGroup(), true);
+        assert.equal(LLMClient.withDetachedPromptScope(() => LLMClient.hasActivePromptProgressGroup()), false);
+        assert.equal(LLMClient.hasActivePromptProgressGroup(), true);
+    });
+    LLMClient.clearPromptProgressGroup('detached-parent-group');
+});
+
+test('captured execution scopes preserve compatible ownership and reject a released owner', async () => {
+    const detached = LLMClient.capturePromptExecutionScope();
+    let owned;
+    await LLMClient.withPromptQueueReservation(reservation => LLMClient.withPromptQueueReservationNested(reservation, async () => {
+        owned = LLMClient.capturePromptExecutionScope();
+        assert.equal(owned.isCompatibleWith(LLMClient.capturePromptExecutionScope()), true);
+        assert.equal(owned.isCompatibleWith(detached), false);
+        assert.equal(owned.run(() => LLMClient.hasPromptQueueReservation()), true);
+    }));
+    assert.throws(() => owned.run(() => {}), /released|expired/i);
+    assert.throws(() => detached.isCompatibleWith({}), /scope/i);
 });

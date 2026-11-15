@@ -2904,7 +2904,7 @@ test(`TinyBrain nested family ${outcome} preserves queue ownership with a ${comp
             nestedAbort.abort(error);
             throw error;
         }
-        const responses = { plan: 'PLAN', family: 'MALFORMED', 'family-retry': 'NONREUSABLE', followup: 'FOLLOWUP', unrelated: 'UNRELATED' };
+        const responses = { plan: 'PLAN', family: 'MALFORMED', 'family-retry': 'VALID_FAMILY', followup: 'FOLLOWUP', unrelated: 'UNRELATED' };
         return completionResponse({ content: responses[kind] });
     };
     const catalogue = { generation: 1, getFamiliesByName: () => [], getFamilies: () => [], validateFamilyCommit: () => {} };
@@ -2915,8 +2915,8 @@ test(`TinyBrain nested family ${outcome} preserves queue ownership with a ${comp
             throw error;
         }
         if (response === 'MALFORMED') response = await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'family correction' }], model: competingModel === 'same' ? Globals.config.ai.model : 'nested-model', metadataLabel: 'nested_family', runInBackground: background, validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true, signal: nestedAbort.signal });
-        assert.equal(response, 'NONREUSABLE');
-        return null;
+        assert.equal(response, 'VALID_FAMILY');
+        return { name: 'Test item', minimumRarity: 'common', maximumRarity: 'common', rarities: ['common'], variants: [{ name: 'Test item', rarity: 'common', itemOrScenery: 'item', description: 'A test item.' }] };
     } });
     const session = service.createSession();
     let planParses = 0;

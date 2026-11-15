@@ -214,15 +214,20 @@ need_bars:
         try {
             const serialized = createSerializedSave(1);
             delete serialized.players['legacy-save-npc'];
-            Object.assign(serialized.players['legacy-save-player'], { health: 10, maxHealth: 20,
+            Object.assign(serialized.players['legacy-save-player'], { health: 30, maxHealth: 20,
                 needBars: [{ id: 'rest', value: 100, min: 0, max: 100, baseMin: 0, baseMax: 100, baseCapacity: 100 },
                     { id: 'stamina', value: 50, min: 0, max: 100, baseMin: 0, baseMax: 100, baseCapacity: 100 }],
                 needBarApplicability: { rest: true, stamina: true } });
             const context = createHydrationContext();
-            Utils.hydrateGameState(serialized, context);
+            const loaded = Utils.hydrateGameState(serialized, context);
             const player = [...context.players.values()][0];
             Globals.currentPlayer = player;
-            Player.finalizeNeedBarStateAfterWorldRestore();
+            assert.deepEqual(loaded.loadWarnings, []);
+            Player.finalizeNeedBarStateAfterWorldRestore(loaded.loadWarnings);
+            assert.equal(loaded.loadWarnings.length, 1);
+            assert.equal(loaded.loadWarnings[0].actorId, player.id);
+            assert.equal(loaded.loadWarnings[0].savedHealth, 30);
+            assert.equal(player.health, 30 / 20 * player.maxHealth);
             const stamina = player.getNeedBars().find(bar => bar.id === 'stamina');
             assert.equal(stamina.max, 1050);
             assert.equal(stamina.value, 525);

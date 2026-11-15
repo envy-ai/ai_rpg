@@ -11,7 +11,7 @@ const TINY_BRAIN_PROMPT_FAMILIES = Object.freeze({
     npc_action: '_includes/npc-action.tinybrain.njk',
     craft_player_action: '_includes/player-action-craft.tinybrain.njk',
     location_modify_player_action: '_includes/player-action-modify-location.tinybrain.njk',
-    location_things_generation: '_includes/location-generator-things.tinybrain.njk',
+    location_things_generation: '_includes/location-generator-things-v3.tinybrain.njk',
     location_npc_generation: '_includes/location-generator-npcs.tinybrain.njk',
     starting_techniques: '_includes/starting-techniques.tinybrain.njk',
     ability_attachments: '_includes/ability-attachments.tinybrain.njk',

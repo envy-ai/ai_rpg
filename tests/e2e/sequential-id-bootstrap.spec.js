@@ -34,6 +34,11 @@ test('real bootstrap initializes browser IDs in separate tabs, refills and fails
     expect(await first.evaluate(() => window.initialClientId)).toBe('client_1');
     expect(await first.evaluate(() => window.firstActionId)).toBe('action_1');
     expect(await second.evaluate(() => window.firstActionId)).toBe('action_1025');
+    const allocator = await first.evaluateHandle(() => window.SequentialIds);
+    await first.addScriptTag({ content: sequentialScript });
+    expect(await first.evaluate(original => window.SequentialIds === original, allocator)).toBe(true);
+    expect(await first.evaluate(() => window.SequentialIds.next('action'))).toBe('action_2');
+    await allocator.dispose();
     await expect.poll(() => refills).toBeGreaterThanOrEqual(2);
     await expect.poll(() => first.evaluate(() => window.SequentialIds.ranges.get('action').length)).toBe(2);
     const missing = await context.newPage();

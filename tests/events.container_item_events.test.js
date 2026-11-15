@@ -383,8 +383,8 @@ test('consume_item snapshots each deleted same-name stack and rarity before muta
     assert.equal(Thing.getById(first.id), null);
     assert.equal(Thing.getById(second.id), null);
     assert.deepEqual(JSON.parse(JSON.stringify(entry.itemSnapshots)), [
-        { itemId: 'rare-ingot', name: 'Iron Ingot', rarity: 'rare', quantity: 2 },
-        { itemId: 'common-ingot', name: 'Iron Ingot', rarity: 'common', quantity: 1 }
+        { itemId: 'common-ingot', name: 'Iron Ingot', rarity: 'common', quantity: 1 },
+        { itemId: 'rare-ingot', name: 'Iron Ingot', rarity: 'rare', quantity: 2 }
     ]);
     const fs = require('node:fs'), vm = require('node:vm');
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
@@ -402,9 +402,9 @@ test('consume_item snapshots each deleted same-name stack and rarity before muta
     const saved = JSON.parse(JSON.stringify(history));
     const rows = saved.flatMap(item => item.summaryItems);
     assert.equal(rows.length, 2);
-    assert.deepEqual(rows.map(item => item.metadata.itemMentions[0].rarity), ['rare', 'common']);
-    assert.deepEqual(rows.map(item => item.metadata.itemMentions[0].itemId), ['rare-ingot', 'common-ingot']);
-    assert.match(rows[0].text, /\*\*2x\*\* Iron Ingot/);
+    assert.deepEqual(rows.map(item => item.metadata.itemMentions[0].rarity), ['common', 'rare']);
+    assert.deepEqual(rows.map(item => item.metadata.itemMentions[0].itemId), ['common-ingot', 'rare-ingot']);
+    assert.match(rows[1].text, /\*\*2x\*\* Iron Ingot/);
     for (const row of rows) {
         const mention = row.metadata.itemMentions[0];
         assert.equal(row.text.slice(mention.start, mention.end), 'Iron Ingot');

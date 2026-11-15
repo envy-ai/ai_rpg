@@ -24,6 +24,34 @@ test('craft consumption uses selected quantities and exact IDs for same-named st
     assert.deepEqual(JSON.parse(JSON.stringify(resolve({ slotItems, consumedItems: [] }).consumedThings)), []);
 });
 
+test('successful processing consumes every selected unit, leaving unselected stock untouched', () => {
+    const resolve = loadQuantityConsumption();
+    const iron = { id: 'iron_1', name: 'Iron', count: 8 };
+    const coal = { id: 'coal_1', name: 'Coal', count: 5 };
+    const slotItems = [{ thing: iron, quantity: 3 }, { thing: coal, quantity: 2 }];
+    const full = [{ thingId: iron.id, quantity: 3 }, { thingId: coal.id, quantity: 2 }];
+    for (const resultLevel of ['barely_succeeded', 'success', 'major_success', 'critical_success']) {
+        const options = { slotItems, mode: 'process', resultLevel };
+        assert.deepEqual(JSON.parse(JSON.stringify(resolve({ ...options, consumedItems: full }).consumedItems)), full);
+        assert.throws(() => resolve({ ...options, consumedItems: [{ thingId: iron.id, quantity: 2 }, full[1]] }), /itemsConsumed.*iron_1.*quantity/i);
+        assert.throws(() => resolve({ ...options, consumedItems: [full[0]] }), /itemsConsumed.*coal_1.*quantity/i);
+        assert.throws(() => resolve({ ...options, consumedItems: [{ thingId: iron.id, quantity: 8 }, full[1]] }), /quantity/i);
+    }
+    assert.equal(iron.count, 8);
+    assert.equal(coal.count, 5);
+    assert.deepEqual(JSON.parse(JSON.stringify(resolve({ slotItems: [], consumedItems: [], mode: 'process', resultLevel: 'success' }).consumedItems)), []);
+});
+
+test('craft and unsuccessful processing may still spare selected units', () => {
+    const resolve = loadQuantityConsumption();
+    const slotItems = [{ thing: { id: 'ore', name: 'Ore', count: 10 }, quantity: 4 }];
+    for (const [mode, resultLevel] of [['craft', 'success'], ['craft', 'critical_success'], ['process', 'barely_failed'], ['process', 'failure'], ['process', 'major_failure'], ['process', 'critical_failure']]) {
+        const options = { slotItems, mode, resultLevel };
+        assert.equal(resolve({ ...options, consumedItems: [] }).consumedItems.length, 0);
+        assert.equal(resolve({ ...options, consumedItems: [{ thingId: 'ore', quantity: 2 }] }).consumedItems[0].quantity, 2);
+    }
+});
+
 test('a real unique Thing without count is a valid single-unit crafting source', () => {
     const Thing = require('../Thing.js');
     const thing = new Thing({ id: 'unique_tool_test', name: 'Unique tool', description: 'A tool.', thingType: 'item' });

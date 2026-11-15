@@ -103,6 +103,7 @@ test('adding a matching item stack to player inventory merges into the existing 
     name: 'Copper Coin',
     description: 'A plain copper coin.',
     thingType: 'item',
+    imageId: 'copper-existing',
     count: 2
   });
   const secondStack = new Thing({
@@ -110,6 +111,7 @@ test('adding a matching item stack to player inventory merges into the existing 
     name: 'Copper Coin',
     description: 'A plain copper coin.',
     thingType: 'item',
+    imageId: 'copper-incoming',
     count: 3
   });
 
@@ -118,6 +120,7 @@ test('adding a matching item stack to player inventory merges into the existing 
 
   assert.deepEqual(player.getInventoryItems().map(item => item.id), [firstStack.id]);
   assert.equal(firstStack.count, 5);
+  assert.equal(firstStack.imageId, 'copper-existing');
   assert.equal(Thing.getById(secondStack.id), null);
 });
 
@@ -134,6 +137,7 @@ test('adding a matching item stack to a container merges into the existing stack
     name: 'Silver Coin',
     description: 'A plain silver coin.',
     thingType: 'item',
+    imageId: 'silver-existing',
     count: 4
   });
   const secondStack = new Thing({
@@ -141,6 +145,7 @@ test('adding a matching item stack to a container merges into the existing stack
     name: 'Silver Coin',
     description: 'A plain silver coin.',
     thingType: 'item',
+    imageId: null,
     count: 6
   });
 
@@ -149,6 +154,7 @@ test('adding a matching item stack to a container merges into the existing stack
 
   assert.deepEqual(pouch.getInventoryItems().map(item => item.id), [firstStack.id]);
   assert.equal(firstStack.count, 10);
+  assert.equal(firstStack.imageId, 'silver-existing');
   assert.equal(Thing.getById(secondStack.id), null);
 });
 
@@ -172,6 +178,7 @@ test('adding a matching loose item stack to a location merges into the existing 
       name: 'Iron Spike',
       description: 'A plain iron spike.',
       thingType: 'item',
+      imageId: 'iron-existing',
       count: 5
     });
     const secondStack = new Thing({
@@ -179,6 +186,7 @@ test('adding a matching loose item stack to a location merges into the existing 
       name: 'Iron Spike',
       description: 'A plain iron spike.',
       thingType: 'item',
+      imageId: 'iron-incoming',
       count: 7
     });
     runtimeThings.set(firstStack.id, firstStack);
@@ -189,11 +197,30 @@ test('adding a matching loose item stack to a location merges into the existing 
 
     assert.deepEqual(location.thingIds, [firstStack.id]);
     assert.equal(firstStack.count, 12);
+    assert.equal(firstStack.imageId, 'iron-existing');
     assert.equal(Thing.getById(secondStack.id), null);
     assert.equal(runtimeThings.has(secondStack.id), false);
   } finally {
     Thing.unregisterRuntimeRegistry(runtimeThings);
   }
+});
+
+test('stack comparison retains level and rarity distinctions and explicit split opt-out', () => {
+  const holder = new Thing({ id: 'stack-optout-holder', name: 'Bag', description: 'A bag.', thingType: 'item', isContainer: true });
+  const base = { name: 'Copper Token', description: 'A plain copper token.', thingType: 'item', level: 1, rarity: 'common', count: 2 };
+  const first = new Thing({ ...base, id: 'stack-base', imageId: 'first-image' });
+  const separate = new Thing({ ...base, id: 'stack-split', imageId: 'second-image' });
+  const differentLevel = new Thing({ ...base, id: 'stack-other-level', level: 2 });
+  const differentRarity = new Thing({ ...base, id: 'stack-other-rarity', rarity: 'rare' });
+  assert.equal(Thing.canMergeStacks(first, differentLevel), false);
+  assert.equal(Thing.canMergeStacks(first, differentRarity), false);
+  holder.addInventoryItem(first);
+  holder.addInventoryItem(separate, { mergeStacks: false });
+  holder.addInventoryItem(differentLevel);
+  holder.addInventoryItem(differentRarity);
+  assert.deepEqual(holder.getInventoryItems().map(item => item.id), [first.id, separate.id, differentLevel.id, differentRarity.id]);
+  assert.equal(first.count, 2);
+  assert.equal(separate.count, 2);
 });
 
 test('container flag and inventory ids persist through JSON and saves', async () => {
@@ -489,4 +516,19 @@ test('deleting non-empty containers is rejected, but contained non-container del
   assert.deepEqual(crate.containedThingIds, []);
 
   assert.doesNotThrow(() => crate.delete());
+});
+
+test('inventory order rollback preserves dangling IDs and the original unparsed saved timestamp', () => {
+    Thing.clear();
+    try {
+        const first = new Thing({ id: 'rollback_order_first', name: 'First', description: 'First.', thingType: 'item' });
+        const second = new Thing({ id: 'rollback_order_second', name: 'Second', description: 'Second.', thingType: 'item' });
+        const container = Thing.fromJSON({ id: 'rollback_order_holder', name: 'Holder', description: 'A holder.', thingType: 'item', isContainer: true,
+            containedThingIds: [first.id, 'missing_saved_child', second.id], lastUpdated: 'legacy-unparsed-timestamp' });
+        const restore = container.captureInventoryOrderRollback();
+        container.removeInventoryItem(first); container.addInventoryItem(first, { mergeStacks: false });
+        restore();
+        assert.deepEqual(container.containedThingIds, [first.id, 'missing_saved_child', second.id]);
+        assert.equal(container.toJSON().lastUpdated, 'legacy-unparsed-timestamp');
+    } finally { Thing.clear(); }
 });

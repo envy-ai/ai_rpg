@@ -186,3 +186,43 @@ test('saved effective bounds round-trip exactly; missing new-format bounds fail 
     delete stamina.min; delete stamina.max;
     assert.throws(() => Player.fromJSON(malformed), error => error.code === 'NEED_BAR_STATE_INVALID' && /stamina.*min\/max/i.test(error.message));
 }));
+
+test('saved finite out-of-reference health warns and preserves its ratio on direct and deferred restore', () => fixture(() => {
+    const actor = new Player({ id: 'warning_source', name: 'Warning Source', attributes: { strength: 10 } });
+    const saved = actor.toJSON();
+    Player.clearRuntimeRegistries();
+    const warnings = [];
+    const above = Player.fromJSON({ ...saved, id: 'above_reference', name: 'Above Reference', health: 30, maxHealth: 20 }, { loadWarnings: warnings });
+    near(above.health, 30 / 20 * above.maxHealth);
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].code, 'HEALTH_OUTSIDE_SAVED_REFERENCE');
+    assert.equal(warnings[0].field, 'players.above_reference.health');
+    assert.equal(warnings[0].savedHealth, 30);
+    assert.equal(warnings[0].savedMaxHealth, 20);
+    near(warnings[0].loadedHealth, above.health);
+    const deferredWarnings = [];
+    const negative = Player.fromJSON({ ...saved, id: 'negative_reference', name: 'Negative Reference', health: -4, maxHealth: 20 }, { deferNeedBarFinalization: true });
+    const valid = Player.fromJSON({ ...saved, id: 'normal_reference', name: 'Normal Reference', health: 10, maxHealth: 20 }, { deferNeedBarFinalization: true });
+    assert.strictEqual(Player.finalizeNeedBarStateAfterWorldRestore(deferredWarnings), deferredWarnings);
+    near(negative.health, -4 / 20 * negative.maxHealth);
+    near(valid.health, 10 / 20 * valid.maxHealth);
+    assert.deepEqual(deferredWarnings.map(w => w.actorId), ['negative_reference']);
+    assert.equal(deferredWarnings[0].savedHealth, -4);
+    for (const health of [NaN, Infinity, -Infinity]) {
+        assert.throws(() => Player.fromJSON({ ...saved, id: `bad_${String(health)}`, health, maxHealth: 20 }), /health.*finite|finite.*health/i);
+    }
+    assert.throws(() => Player.fromJSON({ ...saved, id: 'bad_saved_max', health: 1, maxHealth: 0 }), /maxHealth.*invalid/i);
+}));
+
+test('world finalization rolls back all actors and publishes no warnings on a fatal saved reference', () => fixture(() => {
+    const actor = new Player({ id: 'atomic_source', name: 'Atomic Source', attributes: { strength: 10 } });
+    const saved = actor.toJSON();
+    Player.clearRuntimeRegistries();
+    const first = Player.fromJSON({ ...saved, id: 'atomic_warning', health: 30, maxHealth: 20 }, { deferNeedBarFinalization: true });
+    const second = Player.fromJSON({ ...saved, id: 'atomic_invalid', health: 10, maxHealth: 0 }, { deferNeedBarFinalization: true });
+    const before = [first, second].map(value => value.toJSON());
+    const warnings = [{ code: 'EXISTING' }];
+    assert.throws(() => Player.finalizeNeedBarStateAfterWorldRestore(warnings), /maxHealth.*invalid/i);
+    assert.deepEqual(warnings, [{ code: 'EXISTING' }]);
+    assert.deepEqual([first, second].map(value => value.toJSON()), before);
+}));
