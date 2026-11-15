@@ -158,8 +158,10 @@ const {
     collectPlayerActionAccompanyingCharacters,
     collectPlayerActionAutomaticPartyMembers,
     collectPlayerActionHiddenContestContext,
+    formatPlayerMovementSummary,
     movePlayerActionAccompanyingCharacters,
-    resolvePreResolvedPlayerActionHiddenContestToolCall
+    resolvePreResolvedPlayerActionHiddenContestToolCall,
+    snapshotPlayerMovementParticipants
 } = require('./PlayerActionCompanions.js');
 const {
     LiveDeslopController,
@@ -16522,7 +16524,8 @@ module.exports = function registerApiRoutes(scope) {
             needBarChanges = [],
             dispositionChanges = [],
             factionReputationChanges = [],
-            timeProgress = null
+            timeProgress = null,
+            movementSummary = null
         } = {}) {
             const bundle = [];
             let shouldRefresh = false;
@@ -16597,6 +16600,10 @@ module.exports = function registerApiRoutes(scope) {
                 : null;
 
             let movedTo = new SanitizedStringSet();
+            let movementSummaryRecorded = false;
+            const authoritativeMovementText = movementSummary
+                ? formatPlayerMovementSummary(movementSummary)
+                : null;
             const resolveCurrentLocationSummaryContext = () => {
                 const currentPlayer = Globals.currentPlayer || null;
                 const currentLocationId = normalizeNewExitSummaryText(
@@ -16789,6 +16796,21 @@ module.exports = function registerApiRoutes(scope) {
                             break;
                         case 'move_location':
                         case 'move_new_location': {
+                            if (authoritativeMovementText) {
+                                if (!movementSummaryRecorded) {
+                                    add({
+                                        icon: '🚶',
+                                        text: authoritativeMovementText,
+                                        category: 'travel',
+                                        severity: 'important',
+                                        sourceType: eventType,
+                                        entityRefs: summaryEntityRef('location', { name: movementSummary.destinationName })
+                                    });
+                                    movementSummaryRecorded = true;
+                                }
+                                shouldRefresh = true;
+                                break;
+                            }
                             const destinations = (Array.isArray(entries) ? entries : [entries])
                                 .map(entry => {
                                     if (entry && typeof entry === 'object') {
@@ -17255,6 +17277,18 @@ module.exports = function registerApiRoutes(scope) {
                 });
             }
 
+            if (authoritativeMovementText && !movementSummaryRecorded) {
+                add({
+                    icon: '🚶',
+                    text: authoritativeMovementText,
+                    category: 'travel',
+                    severity: 'important',
+                    sourceType: 'travel_move',
+                    entityRefs: summaryEntityRef('location', { name: movementSummary.destinationName })
+                });
+                shouldRefresh = true;
+            }
+
             if (Array.isArray(experienceAwards)) {
                 experienceAwards.forEach(entry => {
                     if (!entry) {
@@ -17621,6 +17655,7 @@ module.exports = function registerApiRoutes(scope) {
             dispositionChanges = null,
             factionReputationChanges = null,
             timeProgress = null,
+            movementSummary = null,
             timestamp = null,
             parentId = null,
             locationId = null
@@ -17637,7 +17672,8 @@ module.exports = function registerApiRoutes(scope) {
                 needBarChanges,
                 dispositionChanges,
                 factionReputationChanges,
-                timeProgress
+                timeProgress,
+                movementSummary
             });
 
             if (!bundle.items.length) {
@@ -17871,6 +17907,7 @@ module.exports = function registerApiRoutes(scope) {
             dispositionChanges = null,
             factionReputationChanges = null,
             timeProgress = null,
+            movementSummary = null,
             plausibility = null,
             timestamp = null,
             parentId = null,
@@ -17886,6 +17923,7 @@ module.exports = function registerApiRoutes(scope) {
                 dispositionChanges,
                 factionReputationChanges,
                 timeProgress,
+                movementSummary,
                 timestamp,
                 parentId,
                 locationId
@@ -19630,6 +19668,7 @@ module.exports = function registerApiRoutes(scope) {
             let vehicleStartedTimedTrip = false;
             let vehicleMoved = false;
             let playerMoved = false;
+            let playerMovementParticipants = null;
             let playerMoveTimeAdjustment = null;
             let acceptedTimeSkip = false;
 
@@ -19777,7 +19816,7 @@ module.exports = function registerApiRoutes(scope) {
                         if (currentPlayer.currentLocation !== destinationLocation.id) {
                             throw new Error(`Player did not reach travel destination "${destinationLocation.id}".`);
                         }
-                        movePlayerActionAccompanyingCharacters({
+                        const movedNames = movePlayerActionAccompanyingCharacters({
                             characterNames: Array.isArray(moveTurnResultPayload.accompanyingCharacters)
                                 ? moveTurnResultPayload.accompanyingCharacters
                                 : [],
@@ -19786,6 +19825,11 @@ module.exports = function registerApiRoutes(scope) {
                             destinationLocation,
                             players,
                             gameLocations
+                        });
+                        playerMovementParticipants = snapshotPlayerMovementParticipants({
+                            currentPlayer,
+                            players,
+                            movedNames
                         });
                         location = destinationLocation;
                         playerMoved = true;
@@ -19983,6 +20027,9 @@ module.exports = function registerApiRoutes(scope) {
                     timeAdjustment: playerMoveTimeAdjustment,
                     location,
                     destinationLocation,
+                    movementSummary: playerMovementParticipants
+                        ? { ...playerMovementParticipants, destinationName: destinationLocation?.name }
+                        : null,
                     traveledToLocationId: destinationLocation?.id || traveledToLocationId
                 };
             }
@@ -20098,6 +20145,9 @@ module.exports = function registerApiRoutes(scope) {
                 timeAdjustment: playerMoveTimeAdjustment,
                 location,
                 destinationLocation,
+                movementSummary: playerMovementParticipants
+                    ? { ...playerMovementParticipants, destinationName: destinationLocation?.name }
+                    : null,
                 traveledToLocationId: destinationLocation?.id || traveledToLocationId
             };
         }
@@ -30791,6 +30841,7 @@ module.exports = function registerApiRoutes(scope) {
                     let originEventLocationName = null;
                     let destinationEventLocationName = null;
                     let vehicleMovement = null;
+                    let playerMovementSummary = null;
                     let userInput = null;
                     const turnPlayerForMaintenance = currentPlayer;
                     const skipMaintenanceForQuestError = error =>
@@ -30901,6 +30952,7 @@ module.exports = function registerApiRoutes(scope) {
                                 originEventLocationName = travelResult.originEventLocationName;
                                 destinationEventLocationName = travelResult.destinationEventLocationName;
                                 vehicleMovement = travelResult.vehicleMovement || null;
+                                playerMovementSummary = travelResult.movementSummary || null;
                                 if (travelResult.acceptedTimeSkip) {
                                     responseData.travelTimeSkipped = true;
                                     responseData.locationRefreshRequested = true;
@@ -30982,6 +31034,12 @@ module.exports = function registerApiRoutes(scope) {
                             recordTurnContextError(eventError, requestRuntimeGenerationId);
                             console.warn('Failed to run event checks:', eventError.message);
                             console.debug(eventError);
+                        }
+                        if (!playerMovementSummary && eventResult?.playerMovementParticipants) {
+                            playerMovementSummary = {
+                                ...eventResult.playerMovementParticipants,
+                                destinationName: eventResult.playerMovementDestinationName
+                            };
                         }
                     }
 
@@ -31314,7 +31372,7 @@ module.exports = function registerApiRoutes(scope) {
                                             if (currentPlayer.currentLocation !== destinationLocation.id) {
                                                 throw new Error(`Player did not reach event-driven travel destination "${destinationLocation.id}".`);
                                             }
-                                            movePlayerActionAccompanyingCharacters({
+                                            const movedNames = movePlayerActionAccompanyingCharacters({
                                                 characterNames: Array.isArray(moveTurnResultPayload?.accompanyingCharacters)
                                                     ? moveTurnResultPayload.accompanyingCharacters
                                                     : [],
@@ -31324,6 +31382,14 @@ module.exports = function registerApiRoutes(scope) {
                                                 players,
                                                 gameLocations
                                             });
+                                            playerMovementSummary = {
+                                                ...snapshotPlayerMovementParticipants({
+                                                    currentPlayer,
+                                                    players,
+                                                    movedNames
+                                                }),
+                                                destinationName
+                                            };
                                         }
                                         traveledToLocationId = destinationLocation?.id || traveledToLocationId;
                                     }
@@ -31454,6 +31520,7 @@ module.exports = function registerApiRoutes(scope) {
                                 summaryLabel: `📋 Events – ${destinationEventLocationName}`,
                                 statusLabel: `🌀 Status Changes – ${destinationEventLocationName}`,
                                 events: destinationEventResult.structured || null,
+                                movementSummary: playerMovementSummary,
                                 experienceAwards: destinationEventResult.experienceAwards || [],
                                 currencyChanges: destinationEventResult.currencyChanges || [],
                                 environmentalDamageEvents: destinationEventResult.environmentalDamageEvents || [],
@@ -31467,11 +31534,21 @@ module.exports = function registerApiRoutes(scope) {
                                 locationId: aiResponseLocationId
                             }, newChatEntries);
                         }
+                        if (playerMovementSummary && !destinationEventResult) {
+                            recordEventSummaryEntry({
+                                label: '📋 Events – Player Turn',
+                                movementSummary: playerMovementSummary,
+                                timestamp: aiResponseEntry?.timestamp || new Date().toISOString(),
+                                parentId: aiResponseEntry?.id || null,
+                                locationId: aiResponseLocationId
+                            }, newChatEntries);
+                        }
                     } else {
                         appendEventSummariesToChat({
                             summaryLabel: '📋 Events – Player Turn',
                             statusLabel: '🌀 Status Changes – Player Turn',
                             events: responseData.events,
+                            movementSummary: playerMovementSummary,
                             experienceAwards: responseData.experienceAwards,
                             currencyChanges: responseData.currencyChanges,
                             environmentalDamageEvents: responseData.environmentalDamageEvents,
@@ -37992,17 +38069,23 @@ module.exports = function registerApiRoutes(scope) {
                     Globals.recordPlayerArrivalVisitState(destinationLocation);
                 }
                 npc.setLocation(destinationLocation.id);
+                let fastTravelMovementParticipants = null;
                 if (!isNpc) {
                     if (npc.currentLocation !== destinationLocation.id) {
                         throw new Error(`Player did not reach fast-travel destination "${destinationLocation.id}".`);
                     }
-                    movePlayerActionAccompanyingCharacters({
+                    const movedNames = movePlayerActionAccompanyingCharacters({
                         characterNames: accompanyingCharacters,
                         currentPlayer: npc,
                         originLocation,
                         destinationLocation,
                         players,
                         gameLocations
+                    });
+                    fastTravelMovementParticipants = snapshotPlayerMovementParticipants({
+                        currentPlayer: npc,
+                        players,
+                        movedNames
                     });
                 }
 
@@ -38013,14 +38096,15 @@ module.exports = function registerApiRoutes(scope) {
                         emitClientRefresh: false
                     });
 
-                    if (!isNpc) {
-                        fastTravelSummaryItem = buildFastTravelSummaryItem({
-                            originLocation,
-                            destinationLocation,
-                            travelTimeMinutes: fastTravelTimeMinutes,
-                            includeDuration: false
-                        });
-                    }
+                }
+                if (!isNpc && originLocation?.id !== destinationLocation.id) {
+                    fastTravelSummaryItem = buildFastTravelSummaryItem({
+                        originLocation,
+                        destinationLocation,
+                        travelTimeMinutes: fastTravelTimeMinutes,
+                        includeDuration: false,
+                        movementParticipants: fastTravelMovementParticipants
+                    });
                 }
 
                 if (players instanceof Map) {
@@ -45111,13 +45195,18 @@ module.exports = function registerApiRoutes(scope) {
                 if (currentPlayer.currentLocation !== destinationLocation.id) {
                     throw new Error(`Player did not reach direct-move destination "${destinationLocation.id}".`);
                 }
-                movePlayerActionAccompanyingCharacters({
+                const movedNames = movePlayerActionAccompanyingCharacters({
                     characterNames: accompanyingCharacters,
                     currentPlayer,
                     originLocation: currentLocation,
                     destinationLocation,
                     players,
                     gameLocations
+                });
+                const directMovementParticipants = snapshotPlayerMovementParticipants({
+                    currentPlayer,
+                    players,
+                    movedNames
                 });
 
                 if (currentPlayer?.lastActionWasTravel) {
@@ -45240,7 +45329,8 @@ module.exports = function registerApiRoutes(scope) {
                     originLocation: currentLocation,
                     destinationLocation,
                     travelTimeMinutes: exitTravelTimeMinutes,
-                    includeDuration: false
+                    includeDuration: false,
+                    movementParticipants: directMovementParticipants
                 });
                 if (directTravelSummaryItem) {
                     recordEventSummaryEntry({
@@ -57612,7 +57702,8 @@ module.exports = function registerApiRoutes(scope) {
             originLocation,
             destinationLocation,
             travelTimeMinutes,
-            includeDuration = true
+            includeDuration = true,
+            movementParticipants
         } = {}) {
             const advancedMinutes = Number(travelTimeMinutes);
             const hasPositiveDuration = Number.isFinite(advancedMinutes) && advancedMinutes > 0;
@@ -57637,7 +57728,13 @@ module.exports = function registerApiRoutes(scope) {
                 return null;
             }
 
-            const baseDescription = `Traveled from ${originName} to ${destinationName}.`;
+            if (!movementParticipants) {
+                throw new Error('Player travel summary requires the successful movement participant snapshot.');
+            }
+            const baseDescription = formatPlayerMovementSummary({
+                ...movementParticipants,
+                destinationName
+            });
             return {
                 icon: '🚶',
                 description: includeDuration && durationText

@@ -5,6 +5,8 @@ const path = require('node:path');
 const nunjucks = require('nunjucks');
 
 const {
+    formatPlayerMovementSummary,
+    snapshotPlayerMovementParticipants,
     collectPlayerActionAccompanyingCharacters,
     collectPlayerActionAutomaticPartyMembers,
     collectPlayerActionHiddenContestContext,
@@ -312,6 +314,13 @@ test('player-action companion movement relocates party and non-party characters 
     });
 
     assert.deepEqual(moved, ['Mira Vale', 'Tal Stone']);
+    const snapshot = snapshotPlayerMovementParticipants({
+        currentPlayer: { ...currentPlayer, name: 'Hero' }, players, movedNames: moved
+    });
+    assert.equal(formatPlayerMovementSummary({ ...snapshot, destinationName: 'Garden' }),
+        'Hero, Tal Stone, and the party moved to Garden.');
+    assert.equal(snapshot.partyMoved, true);
+    assert.deepEqual(snapshot.nonPartyNames, ['Tal Stone']);
     assert.equal(party.currentLocation, null);
     assert.equal(local.currentLocation, destination.id);
     assert.deepEqual(origin.npcIds, []);
@@ -477,4 +486,30 @@ test('deferred direct and fast-travel paths carry companion selections into move
         apiSource,
         /app\.post\('\/api\/player\/move'[\s\S]*?const arrivalProseAlreadyProvided = req\.body\?\.arrivalProseAlreadyProvided[\s\S]*?runWhileYouWereAwayPrompt\(\{[\s\S]*?arrivalProseAlreadyProvided/
     );
+});
+
+
+test('movement summaries name actual non-party movers before the party with natural grammar', () => {
+    const format = (nonPartyNames, partyMoved) => formatPlayerMovementSummary({
+        playerName: 'Exis', destinationName: 'Garden', nonPartyNames, partyMoved
+    });
+    assert.equal(format([], false), 'Exis moved to Garden.');
+    assert.equal(format(['Jake'], false), 'Exis and Jake moved to Garden.');
+    assert.equal(format([], true), 'Exis and the party moved to Garden.');
+    assert.equal(format(['Bob'], true), 'Exis, Bob, and the party moved to Garden.');
+    assert.equal(format(['Bob', 'Jake'], true), 'Exis, Bob, Jake, and the party moved to Garden.');
+    assert.equal(format(['EXIS', 'Bob', 'bob'], false), 'Exis and Bob moved to Garden.');
+});
+
+
+test('movement participants do not infer the party or bystanders when they did not move', () => {
+    const currentPlayer = { id: 'player', name: 'Exis', getPartyMembers: () => ['party'] };
+    const players = new Map([
+        ['party', makeNpc('party', 'Party Scout', 'elsewhere')],
+        ['local', makeNpc('local', 'Bob', 'origin')],
+        ['bystander', makeNpc('bystander', 'Jane', 'origin')]
+    ]);
+    const participants = snapshotPlayerMovementParticipants({ currentPlayer, players, movedNames: ['Bob'] });
+    assert.equal(participants.partyMoved, false);
+    assert.equal(formatPlayerMovementSummary({ ...participants, destinationName: 'Garden' }), 'Exis and Bob moved to Garden.');
 });

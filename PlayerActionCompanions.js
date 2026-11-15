@@ -21,6 +21,40 @@ function normalizeIdentifier(value, label) {
     return value.trim();
 }
 
+function formatPlayerMovementSummary({
+    playerName,
+    destinationName,
+    nonPartyNames = [],
+    partyMoved = false
+} = {}) {
+    const player = normalizeIdentifier(playerName, 'Movement summary player name');
+    const destination = normalizeIdentifier(destinationName, 'Movement summary destination name');
+    if (!Array.isArray(nonPartyNames)) {
+        throw new TypeError('Movement summary non-party names must be an array.');
+    }
+    if (typeof partyMoved !== 'boolean') {
+        throw new TypeError('Movement summary partyMoved must be a boolean.');
+    }
+
+    const seen = new Set([player.normalize('NFC').toLowerCase()]);
+    const actors = [player];
+    for (const [index, rawName] of nonPartyNames.entries()) {
+        const name = normalizeIdentifier(rawName, `Movement summary non-party name ${index + 1}`);
+        const key = name.normalize('NFC').toLowerCase();
+        if (!seen.has(key)) {
+            actors.push(name);
+            seen.add(key);
+        }
+    }
+    if (partyMoved) actors.push('the party');
+    const subject = actors.length === 1
+        ? actors[0]
+        : actors.length === 2
+            ? `${actors[0]} and ${actors[1]}`
+            : `${actors.slice(0, -1).join(', ')}, and ${actors.at(-1)}`;
+    return `${subject} moved to ${destination}.`;
+}
+
 function getActorAliases(actor) {
     let aliases = [];
     if (typeof actor?.getAliases === 'function') {
@@ -184,6 +218,32 @@ function collectPlayerActionAutomaticPartyMembers({ currentPlayer, players } = {
     }
     buildIdentifierIndex(descriptors);
     return descriptors;
+}
+
+function snapshotPlayerMovementParticipants({ currentPlayer, players, movedNames = [] } = {}) {
+    requireMap(players, 'Movement summary players');
+    if (!Array.isArray(movedNames)) {
+        throw new TypeError('Movement summary movedNames must be an array.');
+    }
+    const playerName = normalizeIdentifier(currentPlayer?.name, 'Movement summary player name');
+    const partyNames = collectPlayerActionAutomaticPartyMembers({ currentPlayer, players })
+        .map(member => member.name);
+    const partyKeys = new Set(partyNames.map(name => name.normalize('NFC').toLowerCase()));
+    const nonPartyNames = [];
+    let partyMoved = false;
+    for (const [index, rawName] of movedNames.entries()) {
+        const name = normalizeIdentifier(rawName, `Movement summary moved name ${index + 1}`);
+        if (partyKeys.has(name.normalize('NFC').toLowerCase())) {
+            partyMoved = true;
+        } else {
+            nonPartyNames.push(name);
+        }
+    }
+    return Object.freeze({
+        playerName,
+        nonPartyNames: Object.freeze(nonPartyNames),
+        partyMoved
+    });
 }
 
 function collectPlayerActionHiddenContestContext({ currentPlayer, location, players } = {}) {
@@ -453,7 +513,9 @@ module.exports = {
     collectPlayerActionAccompanyingCharacters,
     collectPlayerActionAutomaticPartyMembers,
     collectPlayerActionHiddenContestContext,
+    formatPlayerMovementSummary,
     movePlayerActionAccompanyingCharacters,
     normalizePlayerActionAccompanyingCharacterSelection,
+    snapshotPlayerMovementParticipants,
     resolvePreResolvedPlayerActionHiddenContestToolCall
 };

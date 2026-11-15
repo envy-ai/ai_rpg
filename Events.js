@@ -8,6 +8,10 @@ const ItemChargeEvents = require("./ItemChargeEvents.js");
 const { extractTinyBrainXmlResponse } = require("./TinyBrainXmlResponse.js");
 const Thing = require("./Thing.js");
 const ItemSelectionService = require('./ItemSelectionService.js');
+const {
+    collectPlayerActionAutomaticPartyMembers,
+    snapshotPlayerMovementParticipants
+} = require('./PlayerActionCompanions.js');
 const { snapshot: snapshotItemForSummary, compose: composeItemSummary } = require("./public/js/item-summary-presentation.js");
 const { assertThingVisibleToPlayerForInteraction, revealHiddenExit } = require("./HiddenDiscovery.js");
 const Globals = require("./Globals.js");
@@ -1656,6 +1660,11 @@ async function movePlayerToDestination(
         context,
         label,
     });
+    const movedFromLocationId = originLocation?.id || player.currentLocation || null;
+    const automaticPartyNames = !player.isNPC && movedFromLocationId !== destinationId
+        ? collectPlayerActionAutomaticPartyMembers({ currentPlayer: player, players: eventsInstance.players })
+            .map(member => member.name)
+        : [];
     if (
         eventMoveTargetsActiveVehicleDestination({
             eventsInstance,
@@ -1690,6 +1699,14 @@ async function movePlayerToDestination(
         throw new Error(
             `[${label}] Player location did not resolve to destination id "${destinationId}".`,
         );
+    }
+    if (!player.isNPC && movedFromLocationId !== destinationId) {
+        context.playerMovementParticipants = snapshotPlayerMovementParticipants({
+            currentPlayer: player,
+            players: eventsInstance.players,
+            movedNames: automaticPartyNames
+        });
+        context.playerMovementDestinationName = trackingName;
     }
     context.location = destinationObject;
     // Track destination only after successful location application.
@@ -4057,6 +4074,8 @@ class Events {
             postProcessingErrors: [],
             locationRefreshRequested: false,
             timeProgress: null,
+            playerMovementParticipants: null,
+            playerMovementDestinationName: null,
         };
     }
 
@@ -4114,6 +4133,10 @@ class Events {
         }
         if (outcomeContext.locationRefreshRequested) {
             accumulator.locationRefreshRequested = true;
+        }
+        if (outcomeContext.playerMovementParticipants) {
+            accumulator.playerMovementParticipants = outcomeContext.playerMovementParticipants;
+            accumulator.playerMovementDestinationName = outcomeContext.playerMovementDestinationName;
         }
     }
 
@@ -4837,6 +4860,8 @@ class Events {
             hiddenNpcChecks: accumulator.hiddenNpcChecks,
             timeProgress: accumulator.timeProgress,
             postProcessingErrors: accumulator.postProcessingErrors,
+            playerMovementParticipants: accumulator.playerMovementParticipants,
+            playerMovementDestinationName: accumulator.playerMovementDestinationName,
         };
 
         await this._runHousekeepingAfterEventChecks({
@@ -5295,6 +5320,8 @@ class Events {
         let itemTriggeredStatusChanges = [];
         let hiddenNpcChecks = [];
         let postProcessingErrors = [];
+        let playerMovementParticipants = null;
+        let playerMovementDestinationName = null;
         let outcomeLocationRefreshRequested = false;
         let timeProgress = normalizedInitialTimeProgress;
 
@@ -5328,6 +5355,8 @@ class Events {
             });
 
             techniqueChanges = outcomeContext.techniqueChanges || [];
+            playerMovementParticipants = outcomeContext.playerMovementParticipants || null;
+            playerMovementDestinationName = outcomeContext.playerMovementDestinationName || null;
             itemChargeChanges = outcomeContext.itemChargeChanges || [];
             if (
                 Array.isArray(outcomeContext?.experienceAwards) &&
@@ -5672,6 +5701,8 @@ class Events {
             hiddenNpcChecks,
             timeProgress,
             postProcessingErrors,
+            playerMovementParticipants,
+            playerMovementDestinationName,
         };
 
         await this._runHousekeepingAfterEventChecks({

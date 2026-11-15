@@ -71,6 +71,15 @@ test('shared route inspector renders desktop, mobile, and unavailable routes wit
     await expect(modal).toContainText('Vehicle: ferry');
     await expect(modal).not.toContainText('orchard_gate_side');
     await expect(page.locator('#mapFastTravelConfirmBtn')).toBeEnabled();
+    const action = page.locator('#mapFastTravelActionText');
+    await expect(action).toBeVisible();
+    await expect(action).toHaveAttribute('placeholder', 'leave blank if taking no special action while moving');
+    await expect(action).toHaveValue('');
+    const placeholderColor = await action.evaluate(element => getComputedStyle(element, '::placeholder').color);
+    const channels = placeholderColor.match(/rgba?\(\s*(\d+)[, ]+\s*(\d+)[, ]+\s*(\d+)/);
+    expect(channels, `Expected a gray placeholder, got ${placeholderColor}`).not.toBeNull();
+    expect(Number(channels[1])).toBe(Number(channels[2]));
+    expect(Number(channels[2])).toBe(Number(channels[3]));
     await modal.locator('.modal__dialog').screenshot({ path: 'tmp/map-route-inspector-desktop.png' });
     await page.locator('#mapFastTravelCancelBtn').click();
 

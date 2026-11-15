@@ -14,6 +14,7 @@ function loadExitTravelTimeHelpers({ findRegionByLocationId = () => null, Locati
     const functionSource = source.slice(start, end);
     const context = {
         findRegionByLocationId,
+        formatPlayerMovementSummary: require('../PlayerActionCompanions.js').formatPlayerMovementSummary,
         Location,
         Utils,
         buildPlayerKnownTravelRoute: buildPlayerKnownTravelRoute || (({ sourceLocation, destinationLocation }) => {
@@ -112,10 +113,11 @@ test('buildFastTravelSummaryItem formats the origin, destination, and natural du
     const summary = buildFastTravelSummaryItem({
         originLocation: { name: 'Dockside Market' },
         destinationLocation: { name: 'Clocktower Plaza' },
+        movementParticipants: { playerName: 'Exis', nonPartyNames: ['Bob'], partyMoved: true },
         travelTimeMinutes: 12
     });
     assert.equal(summary.icon, '🚶');
-    assert.equal(summary.description, 'Traveled from Dockside Market to Clocktower Plaza. 12 minutes passed.');
+    assert.equal(summary.description, 'Exis, Bob, and the party moved to Clocktower Plaza. 12 minutes passed.');
 });
 
 test('buildFastTravelSummaryItem can omit duration when timeProgress will render separately', () => {
@@ -127,11 +129,12 @@ test('buildFastTravelSummaryItem can omit duration when timeProgress will render
     const summary = buildFastTravelSummaryItem({
         originLocation: { name: 'Dockside Market' },
         destinationLocation: { name: 'Clocktower Plaza' },
+        movementParticipants: { playerName: 'Exis', nonPartyNames: ['Bob'], partyMoved: true },
         travelTimeMinutes: 12,
         includeDuration: false
     });
     assert.equal(summary.icon, '🚶');
-    assert.equal(summary.description, 'Traveled from Dockside Market to Clocktower Plaza.');
+    assert.equal(summary.description, 'Exis, Bob, and the party moved to Clocktower Plaza.');
     assert.equal(summary.category, 'travel');
     assert.equal(summary.sourceType, 'travel_move');
 });
@@ -141,11 +144,12 @@ test('buildFastTravelSummaryItem can describe zero-minute movement when duration
     const summary = buildFastTravelSummaryItem({
         originLocation: { name: 'Dockside Market' },
         destinationLocation: { name: 'Clocktower Plaza' },
+        movementParticipants: { playerName: 'Exis', nonPartyNames: ['Bob'], partyMoved: true },
         travelTimeMinutes: 0,
         includeDuration: false
     });
     assert.equal(summary.icon, '🚶');
-    assert.equal(summary.description, 'Traveled from Dockside Market to Clocktower Plaza.');
+    assert.equal(summary.description, 'Exis, Bob, and the party moved to Clocktower Plaza.');
     assert.equal(summary.category, 'travel');
     assert.equal(summary.sourceType, 'travel_move');
 });

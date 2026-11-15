@@ -12662,6 +12662,11 @@ body.modal-open {
   line-height: 1.45;
 }
 
+.map-fast-travel-action-text::placeholder {
+  color: #aaa !important;
+  opacity: 1;
+}
+
 .map-fast-travel-action-text:focus {
   border-color: rgba(96, 165, 250, 0.78);
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.2);
