@@ -29569,6 +29569,12 @@ module.exports = function registerApiRoutes(scope) {
                     recordEventSummaryEntry({
                         label: '📋 Events – Forced Action',
                         events: responseData.events,
+                        movementSummary: forcedEventResult?.playerMovementParticipants
+                            ? {
+                                ...forcedEventResult.playerMovementParticipants,
+                                destinationName: forcedEventResult.playerMovementDestinationName
+                            }
+                            : null,
                         experienceAwards: responseData.experienceAwards,
                         currencyChanges: responseData.currencyChanges,
                         environmentalDamageEvents: responseData.environmentalDamageEvents,

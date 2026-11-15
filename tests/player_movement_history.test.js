@@ -40,3 +40,32 @@ test('successful movement summary survives history serialization and appears in 
     const rendered = createPromptEnv().render('base-context.xml.njk', buildBaseRenderContext({ overrides: { gameHistory: result.gameHistory, recentGameHistory: result.recentGameHistory } }));
     assert.match(rendered, /Exis, Bob, and the party moved to Garden\./);
 });
+
+test('forced-action movement receipt reaches the native history writer with its parent and destination', () => {
+    const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
+    const start = source.indexOf('const EVENT_LOCATION_REFRESH_TYPES =');
+    const end = source.indexOf('function recordStatusSummaryEntry(', start);
+    const callStart = source.lastIndexOf('recordEventSummaryEntry({', source.indexOf("label: '📋 Events – Forced Action'"));
+    const callEnd = source.indexOf('}, newChatEntries);', callStart) + '}, newChatEntries);'.length;
+    assert.ok(start >= 0 && end > start && callStart >= 0 && callEnd > callStart);
+    const history = [];
+    const context = { chatHistory: history, console, Date, Map, Set, formatPlayerMovementSummary,
+        ItemSummaryPresentation: require('../public/js/item-summary-presentation.js'),
+        SanitizedStringSet: require('../SanitizedStringSet.js'), Globals: { currentPlayer: null, region: null },
+        normalizeNewExitSummaryText: value => String(value || '').trim(), requireLocationId: id => id,
+        pushChatEntry: value => { history.push(value); return value; },
+        forcedEventResult: { playerMovementParticipants: { playerName: 'Exis', nonPartyNames: ['Bob'], partyMoved: true },
+            playerMovementDestinationName: 'Garden' },
+        responseData: { events: { parsed: { move_location: ['Garden'] } } },
+        forcedEventEntry: { id: 'forced-action-1', timestamp: '2026-01-01T00:00:00.000Z' },
+        forcedEventLocationId: 'garden', newChatEntries: [] };
+    vm.createContext(context);
+    vm.runInContext(`${source.slice(start, end)}\n${source.slice(callStart, callEnd)}`, context);
+    assert.equal(history.length, 1);
+    const [saved] = JSON.parse(JSON.stringify(history));
+    assert.match(saved.content, /Exis, Bob, and the party moved to Garden\./);
+    assert.equal(saved.summary, saved.content);
+    assert.equal(saved.parentId, 'forced-action-1');
+    assert.equal(saved.locationId, 'garden');
+    assert.equal(saved.summaryItems.length, 1);
+});
