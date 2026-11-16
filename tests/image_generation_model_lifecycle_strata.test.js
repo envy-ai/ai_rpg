@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const ImageGenerationModelLifecycle = require('../ImageGenerationModelLifecycle.js');
 const { createAbortError } = require('../image_client_utils.js');
+const Globals = require('../Globals.js');
+const StrataImageContextCache = require('../StrataImageContextCache.js');
 
 function makeHarness({
     releaseError = null,
@@ -301,6 +303,57 @@ test('disk snapshot stays inside exclusive gate across the complete image handof
     await run();
     assert.equal(filenames[0], filenames[1]);
     assert.equal(filenames[0], require('../StrataImageContextCache.js').installationFilename);
+});
+
+for (const operation of ['save', 'restore']) {
+    test(`image handoff reports a cache ${operation} error and preserves render and cleanup`, async () => {
+        const events = [], notifications = [], originalHub = Globals.realtimeHub;
+        const failure = new Error(`disk ${operation} failed`);
+        Globals.realtimeHub = { emit(_audience, type, payload) { if (type === 'prompt_failed') notifications.push(payload); } };
+        const lifecycle = new ImageGenerationModelLifecycle({
+            resolveRouterTarget: async () => ({}), resolveStrataTarget: async () => ({ contextCacheDirectory: '/private' }),
+            withExclusiveModelLifecycle: async callback => { events.push('enter'); try { return await callback(); } finally { events.push('exit'); } },
+            getComfyClient: () => ({ releaseVram: async () => { events.push('cleanup'); } }),
+            createStrataClient: () => ({ releaseForImages: async () => { events.push('shrink'); return { vram_free_mib: 1 }; },
+                restore: async () => { events.push('reserve'); } }),
+            createStrataContextCache: () => ({ hasSavedSnapshot: operation !== 'save',
+                save: async () => { events.push('save'); if (operation === 'save') throw StrataImageContextCache.cacheError(failure); return { saved: true, tokens: 1, bytes: 1 }; },
+                restore: async () => { events.push('restore'); if (operation === 'restore') throw StrataImageContextCache.cacheError(failure); } }),
+            logger: { log() {}, warn() {} }
+        });
+        try {
+            assert.equal(await lifecycle.run({ mode: 'strata_vram', renderBatch: async () => { events.push('render'); return 'image-result'; } }), 'image-result');
+            assert.deepEqual(events, operation === 'save'
+                ? ['enter', 'save', 'shrink', 'render', 'cleanup', 'reserve', 'exit']
+                : ['enter', 'save', 'shrink', 'render', 'cleanup', 'reserve', 'restore', 'exit']);
+            assert.equal(notifications.length, 1);
+            assert.equal(notifications[0].recoverable, true);
+            assert.ok(notifications[0].stack.includes(failure.stack));
+        } finally { Globals.realtimeHub = originalHub; }
+    });
+}
+
+test('a recoverable image cache failure does not swallow a later cancellation', async () => {
+    const events = [], notifications = [], originalHub = Globals.realtimeHub;
+    const controller = new AbortController();
+    Globals.realtimeHub = { emit(_audience, type, payload) { if (type === 'prompt_failed') notifications.push(payload); } };
+    const lifecycle = new ImageGenerationModelLifecycle({
+        resolveRouterTarget: async () => ({}), resolveStrataTarget: async () => ({ contextCacheDirectory: '/private' }),
+        withExclusiveModelLifecycle: async callback => callback(),
+        getComfyClient: () => ({ releaseVram: async () => { events.push('cleanup'); } }),
+        createStrataClient: () => ({ releaseForImages: async () => { events.push('shrink'); controller.abort(createAbortError('cancel image')); return { vram_free_mib: 1 }; },
+            restore: async () => { events.push('reserve'); } }),
+        createStrataContextCache: () => ({ hasSavedSnapshot: false,
+            save: async () => { throw StrataImageContextCache.cacheError(new Error('snapshot save failed')); } }),
+        logger: { log() {}, warn() {} }
+    });
+    try {
+        await assert.rejects(lifecycle.run({ mode: 'strata_vram', signal: controller.signal,
+            renderBatch: async () => { events.push('render'); } }), error => error.name === 'AbortError');
+        assert.deepEqual(events, ['shrink', 'cleanup', 'reserve']);
+        assert.equal(notifications.length, 1);
+        assert.equal(notifications[0].recoverable, true);
+    } finally { Globals.realtimeHub = originalHub; }
 });
 
 test('disk handoff restores saved snapshot after cancellation and preserves recovery failures', async () => {

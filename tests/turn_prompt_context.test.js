@@ -42,6 +42,20 @@ test('journal appends preserve earlier bytes and previously returned revisions',
     assert.equal(first.systemPrompt, initial.systemPrompt);
 });
 
+test('settled receipt release permits many same-runtime versions without changing covered values', () => {
+    const owner = fixture();
+    for (let version = 1; version <= 100; version++) {
+        const value = `Name ${version}`;
+        const operation = input('rotating_operation', [change('name', value)], String(version));
+        owner.append(operation);
+        assert.equal(owner.append(operation).disposition, 'duplicate');
+        owner.releaseOperationReceipts(['rotating_operation']);
+        assert.equal(owner.append(operation).disposition, 'unchanged');
+        owner.releaseOperationReceipts(['rotating_operation']);
+    }
+    assert.equal(owner.compose().revision, 100);
+});
+
 test('unchanged values and duplicate operations do not advance revision; collisions fail', () => {
     const owner = fixture(new Map([['actor:npc_1:name', 'Ada']]));
     const unchanged = input('noop', [change('name', 'Ada')]);

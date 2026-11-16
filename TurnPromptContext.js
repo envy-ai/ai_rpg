@@ -19,16 +19,16 @@ const REMOVABLE = new Set([...PROJECTIONS].filter(value => value !== 'world'));
 const EVIDENCE = new Set(['published-passage', 'hidden-story-note', 'native-receipt', 'offscreen-report']);
 const GUIDANCE = new Set(['plot-summary', 'plot-expander', 'tonal-evaluation', 'faction-plan', 'main-quest']);
 const FIELD_TYPES = Object.freeze({
-  actor: { name: 'text', description: 'text', shortDescription: 'text', class: 'text', race: 'text', disposition: 'text', isDead: 'boolean', hiddenFromPlayer: 'boolean', personality: 'object', goals: 'list', aiNotes: 'text', relationships: 'list', dispositionsTowardsPlayer: 'list', selectedImportantMemories: 'list', skills: 'list', abilities: 'list', techniques: 'list', statusEffects: 'list', inventory: 'list', needs: 'list' },
+  actor: { name: 'text', description: 'text', shortDescription: 'text', class: 'text', race: 'text', disposition: 'text', isDead: 'boolean', hiddenFromPlayer: 'boolean', personality: 'object', goals: 'list', aiNotes: 'text', relationships: 'list', dispositionsTowardsPlayer: 'list', selectedImportantMemories: 'list', skills: 'list', abilities: 'list', techniques: 'list', statusEffects: 'list', inventory: 'list', needs: 'list', playerGuidance: 'text', currency: 'number', activeQuestCount: 'integer', modStatusSections: 'list' },
   location: { name: 'text', description: 'text', statusEffects: 'list', exits: 'list', items: 'list', npcs: 'list' },
   region: { name: 'text', description: 'text', secrets: 'list', locations: 'list', connectedRegions: 'list' },
-  item: { name: 'text', shortDescription: 'text', description: 'text', quantity: 'number', holderId: 'text', rarity: 'text', level: 'number', value: 'number', weight: 'number', equippedSlot: 'text', isScenery: 'boolean', isVehicle: 'boolean', isContainer: 'boolean', requiresCheckToOpen: 'boolean', hiddenFromPlayer: 'boolean', discoveryDifficulty: 'text', containerContents: 'list', statusEffects: 'list', properties: 'text', charge: 'object', ammoType: 'text', installedModuleIds: 'list' },
+  item: { name: 'text', shortDescription: 'text', description: 'text', quantity: 'number', holderId: 'text', rarity: 'text', level: 'number', value: 'number', weight: 'number', equippedSlot: 'text', isScenery: 'boolean', isVehicle: 'boolean', isContainer: 'boolean', requiresCheckToOpen: 'boolean', hiddenFromPlayer: 'boolean', discoveryDifficulty: 'text', containerContents: 'list', statusEffects: 'list', properties: 'text', charge: 'object', ammoType: 'text', installedModuleIds: 'list', modPromptXml: 'text' },
   quest: { name: 'text', description: 'text', level: 'number', rewardXp: 'number', secretNotes: 'text', objectives: 'list', rewards: 'list', rewardNotes: 'list', giver: 'text' },
   mystery: { name: 'text', status: 'text', summary: 'text', constraints: 'list', boxes: 'list', capacity: 'number' },
   tracker: { name: 'text', type: 'text', value: 'scalar', hidden: 'boolean', guidance: 'text', note: 'text' },
   faction: { name: 'text', description: 'text', shortDescription: 'text', tags: 'list', goals: 'list', homeRegionName: 'text' },
   rights: { owners: 'list', recipients: 'list', entitlements: 'list', providers: 'list', repeatableFavors: 'list' },
-  world: { time: 'text', date: 'text', weather: 'text', season: 'text' },
+  world: { time: 'text', date: 'text', weather: 'text', season: 'text', vehicle: 'object' },
   continuity: { plotSummary: 'text', plotExpander: 'text', tonalEvaluation: 'text', mainQuest: 'text', factionPlan: 'text' }
 });
 
@@ -324,6 +324,8 @@ class TurnPromptContext {
     const epoch = this.#epoch;
     const nextCoverage = epoch ? new Map() : null;
     const fragments = [];
+    const projectionEffects = [];
+    const projectionState = new Map();
     for (const change of changes) {
       const result = this.#projectChange(change, {
         runtimeGeneration: this.#runtimeGeneration,
@@ -335,7 +337,12 @@ class TurnPromptContext {
           : epoch.coverage.has(key))),
         getCoveredValue: key => epoch
           ? (nextCoverage.has(key) ? nextCoverage.get(key) : epoch.coverage.get(key))
-          : undefined
+          : undefined,
+        projectionState,
+        stageProjectionEffect: effect => {
+          if (typeof effect !== 'function') fail('projection effect', 'must be a function');
+          projectionEffects.push(effect);
+        }
       });
       object(result, `projection(${change.type})`);
       keys(result, ['components', 'occurrences', 'membershipName'], `projection(${change.type})`);
@@ -389,15 +396,16 @@ class TurnPromptContext {
       }
     }
     const disposition = fragments.length ? (epoch ? 'appended' : 'included-in-next-base') : 'unchanged';
-    if (epoch && fragments.length) {
-      const entry = fragments.join('\n');
-      epoch.entries.push(entry);
+    if (epoch) {
+      if (fragments.length) epoch.entries.push(fragments.join('\n'));
       for (const [key, value] of nextCoverage) {
         if (value === null) epoch.coverage.delete(key);
         else epoch.coverage.set(key, value);
       }
-      epoch.revision += 1;
-      epoch.composed = null;
+      if (fragments.length) {
+        epoch.revision += 1;
+        epoch.composed = null;
+      }
     }
     this.#receipts.set(receiptKey, { operationId, identity, identityValue, disposition });
     if (!this.#receiptKeysByOperation.has(operationId)) this.#receiptKeysByOperation.set(operationId, new Set());
@@ -407,6 +415,7 @@ class TurnPromptContext {
       handle.staged.length = 0;
       handle.state = 'published';
     }
+    for (const effect of projectionEffects) effect();
     return Object.freeze({ disposition, revision: disposition === 'appended' ? epoch.revision : null });
   }
 

@@ -64,6 +64,11 @@ native owner setters preserve saved identities. Changed owners use the native
 health-ratio-preserving wrapper; unchanged owners are not rewritten. A failed
 commit restores the touched characters' abilities, intrinsic effects and health.
 Rollback failures retain the original failure and restoration causes.
+The native context stage spans the complete multi-character commit: a complete
+rollback discards intermediate actor updates, and a partial rollback publishes
+only scoped facts that actually survived before reporting its `AggregateError`.
+If context publication fails after the repair commits, the exact prepared repair
+can replay that accepted context batch without editing the characters again.
 
 The result reports `inspected`, `repaired`, `unchanged`, `duplicatesRemoved` and
 `characters`. Normal game saves persist the repaired owner records. The API

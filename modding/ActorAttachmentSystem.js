@@ -1,4 +1,7 @@
 class ActorAttachmentSystem {
+    #contextVersions = new Map();
+    #pendingInstallContext = new Map();
+
     constructor({
         namespace,
         displayLabel,
@@ -143,6 +146,18 @@ class ActorAttachmentSystem {
     }
 
     install({ actor, item, itemName, sourceActors = [], implantSlot, slot, reason } = {}) {
+        const Globals = require('../Globals.js');
+        const requestKey = JSON.stringify([actor?.id, item?.id || null, itemName || null, implantSlot ?? slot ?? null]);
+        const pending = this.#pendingInstallContext.get(requestKey);
+        if (pending) {
+            if (Globals.contextPublicationReady && pending.identity.runtimeGeneration === Globals.getTurnPromptContext().runtimeGeneration) {
+                Globals.retryStagedContextUpdates(pending.identity);
+                this.#pendingInstallContext.delete(requestKey);
+                if (pending.rollbackFailure) throw pending.rollbackFailure;
+                return pending.result;
+            }
+            this.#pendingInstallContext.delete(requestKey);
+        }
         const { item: resolvedItem, sourceActor } = this.#resolveInstallItem(actor, { item, itemName, sourceActors });
         if (!resolvedItem.id || typeof resolvedItem.id !== 'string') {
             throw new Error(`${this.displayLabel} item "${resolvedItem.name || 'unknown'}" requires a stable id.`);
@@ -174,11 +189,14 @@ class ActorAttachmentSystem {
         }
 
         const previousState = actor.getModState(this.namespace);
-        const previousRecipientModState = transferring ? ActorAttachmentSystem.#clone(actor.modState) : null;
+        const previousRecipientModState = actor.modState && typeof actor.modState === 'object'
+            ? ActorAttachmentSystem.#clone(actor.modState) : null;
         const previousSourceModState = transferring ? ActorAttachmentSystem.#clone(sourceActor.modState) : null;
         const previousMetadata = transferring ? ActorAttachmentSystem.#clone(resolvedItem.metadata) : null;
         const previousHealth = actor.health;
         const previousSourceHealth = sourceActor.health;
+        const restoreRecipientTimestamp = actor.captureMutationTimestampRollback?.();
+        const restoreSourceTimestamp = transferring ? sourceActor.captureMutationTimestampRollback?.() : null;
 
         const mutate = () => {
             if (transferring) {
@@ -195,10 +213,12 @@ class ActorAttachmentSystem {
         };
         const install = () => typeof actor.withHealthRatioPreserved === 'function'
             ? actor.withHealthRatioPreserved(mutate) : mutate();
-        try {
+        let rollbackFailure = null;
+        const commit = () => {
+          try {
             if (transferring && typeof sourceActor.withHealthRatioPreserved === 'function') sourceActor.withHealthRatioPreserved(install);
             else install();
-        } catch (error) {
+          } catch (error) {
             const failures = [];
             const restore = action => { try { action(); } catch (cause) { failures.push(cause); } };
             if (transferring) {
@@ -215,20 +235,55 @@ class ActorAttachmentSystem {
                 restore(() => { sourceActor.modState = previousSourceModState; });
                 if (Number.isFinite(previousSourceHealth)) restore(() => sourceActor.setHealth(previousSourceHealth));
             } else {
-                restore(() => this.#setState(actor, previousState));
+                restore(() => {
+                    if (previousRecipientModState) actor.modState = previousRecipientModState;
+                    else this.#setState(actor, previousState);
+                });
             }
             if (Number.isFinite(previousHealth)) restore(() => actor.setHealth(previousHealth));
-            if (failures.length) throw new AggregateError([error, ...failures], `${this.displayLabel} installation failed and rollback was incomplete: ${error.message}`, { cause: error });
+            if (!failures.length) {
+                if (restoreRecipientTimestamp) restore(restoreRecipientTimestamp);
+                if (restoreSourceTimestamp) restore(restoreSourceTimestamp);
+            }
+            if (failures.length) {
+                rollbackFailure = new AggregateError([error, ...failures], `${this.displayLabel} installation failed and rollback was incomplete: ${error.message}`, { cause: error });
+                return null;
+            }
             throw error;
-        }
+          }
 
-        return {
+          return {
             actor,
             item: resolvedItem,
             sourceActor,
             slot: itemSlot,
             reason: typeof reason === 'string' ? reason.trim() : ''
+          };
         };
+        if (!Globals.contextPublicationReady) {
+            const result = commit();
+            if (rollbackFailure) throw rollbackFailure;
+            return result;
+        }
+        const runtimeGeneration = Globals.getTurnPromptContext().runtimeGeneration;
+        const operationId = `actor_attachment_install:${this.namespace}:${actor.id}:${resolvedItem.id}`;
+        const operationVersion = String((this.#contextVersions.get(operationId) || 0) + 1);
+        const identity = { runtimeGeneration, operationId, operationVersion };
+        const committedResult = { actor, item: resolvedItem, sourceActor, slot: itemSlot,
+            reason: typeof reason === 'string' ? reason.trim() : '' };
+        try {
+            const result = Globals.withStagedContextUpdates(identity, commit);
+            this.#contextVersions.set(operationId, Number(operationVersion));
+            if (rollbackFailure) throw rollbackFailure;
+            return result;
+        } catch (error) {
+            if (error.committedOperationId === operationId) {
+                this.#contextVersions.set(operationId, Number(operationVersion));
+                this.#pendingInstallContext.set(requestKey, { identity, result: rollbackFailure ? null : committedResult,
+                    rollbackFailure });
+            }
+            throw error;
+        }
     }
 
     remove({ actor, item, itemName, reason } = {}) {

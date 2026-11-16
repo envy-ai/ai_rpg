@@ -32,7 +32,7 @@ Routing is registered in `server.js` for Play, New Game, Worlds, Mods, Lorebooks
   - `_navigation.njk` delegates to the shared app header for template compatibility.
   - `views/popups/plausibility.njk` mirrors the plausibility tooltip markup used by the browser template.
 - `public/js/` contains client scripts for chat, maps, the relationship graph, image jobs, lightbox behavior, allocation controls, new-game setup, configuration, lorebooks, pending-load handling, player stats, and turn state-diff rendering.
-- `public/js/widgets/prompt-windows.js`, loaded by the shared head, provides the shared `AIRPG_PROMPT_WINDOWS` singleton for streaming-viewer chrome and terminal failure windows on all pages. Chat and standalone PageFeedback reuse its modeless shell, independent dragging, resizing, focused-window Escape dismissal, UUID deduplication and safe content. [PromptFailureReporter](../classes/PromptFailureReporter.md) documents the failure event and counts.
+- `public/js/widgets/prompt-windows.js`, loaded by the shared head, provides the shared `AIRPG_PROMPT_WINDOWS` singleton for streaming-viewer chrome and terminal failure and recoverable cache diagnostic windows on all pages. Chat and standalone PageFeedback reuse its modeless shell, independent dragging, resizing, focused-window Escape dismissal, UUID deduplication and safe content. [PromptFailureReporter](../classes/PromptFailureReporter.md) documents the failure event and counts.
 - The generated PromptWindows/modeless-chooser adapters consume portable
   [FloatingWindow](../classes/FloatingWindow.md), [PointerDrag](../classes/PointerDrag.md)
   and [ModelessChooser](../classes/ModelessChooser.md). App anchoring/failure/insertion

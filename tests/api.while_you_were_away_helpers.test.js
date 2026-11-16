@@ -317,6 +317,7 @@ function loadWhileYouWereAwayHelpers({
         Set,
         Map,
         console,
+        Player: { withNpcPlacementContext: (_actor, callback) => callback() },
         Utils: {
             parseXmlDocument: (xml, mimeType) => new DOMParser().parseFromString(xml, mimeType),
             formatAbsoluteWorldMinutesAgo: ProjectUtils.formatAbsoluteWorldMinutesAgo

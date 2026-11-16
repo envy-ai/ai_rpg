@@ -8,8 +8,8 @@ const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
 const routeMarker = "app.post('/api/chat', withTurnPromptAudit('/api/chat', async (req, res) => {";
 const start = source.indexOf(routeMarker);
 const bodyStart = start + routeMarker.length;
-const bodyEnd = source.indexOf('            const releaseActiveChatTurn = trackActiveChatTurn(submittedRequestId);', bodyStart);
-assert.ok(start >= 0 && bodyEnd > bodyStart, 'chat preflight must precede active turn registration');
+const bodyEnd = source.indexOf('            const releaseActiveChatTurn = () => {};', bodyStart);
+assert.ok(start >= 0 && bodyEnd > bodyStart, 'chat preflight must precede turn handling and base capture');
 const preamble = source.slice(bodyStart, bodyEnd);
 
 function controller(kind, desiredOn) {
@@ -25,7 +25,9 @@ async function invoke({ kind = 'llama', desiredOn = false, text = 'Travel north'
     const effects = [];
     const scope = { getManagedLocalLlmController: getController || (() => controller(kind, desiredOn)) };
     const handler = vm.runInNewContext(`(async (req, res) => {${preamble}\n return proceed(); })`, {
-        scope, proceed: () => { effects.push('active turn and subsequent gameplay processing'); return 'continued'; }
+        scope, require: require('node:module').createRequire(require.resolve('../api.js')),
+        rewardGameplayRuntime: { current: () => null }, activeChatRequestIds: new Set(), chatHistory: [],
+        proceed: () => { effects.push('turn handling and subsequent gameplay processing'); return 'continued'; }
     });
     const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
     const result = await handler({ body: { messages: [{ role: 'user', content: text }], travel } }, response);

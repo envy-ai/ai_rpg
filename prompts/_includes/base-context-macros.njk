@@ -10,10 +10,14 @@
 {% if effect.inactiveNeedBarTargets and effect.inactiveNeedBarTargets.length %}<inactiveNeedBarTargets>{% for name in effect.inactiveNeedBarTargets %}<name>{{ name | xmlText }}</name>{% endfor %}</inactiveNeedBarTargets>{% endif %}
 {% endif %}
 {% endmacro %}
+{% macro renderTechniqueSummaryRow(technique) -%}* {{ technique.name | replace(r/[\r\n]+/g, ' ') | xmlText }}{% if technique.techniqueId %} [{{ technique.techniqueId | xmlText }}]{% endif %}{% if technique.shortDescription %} - {{ technique.shortDescription | replace(r/[\r\n]+/g, ' ') | xmlText }}{% endif %}{%- endmacro %}
+{% macro renderShortAbilityRow(ability) -%}{{ ability.name }}: level {{ ability.level | default(1, true) }} - {{ ability.shortDescription | default(ability.description, true) }}{%- endmacro %}
+{% macro renderNeedSentenceRow(sentence) -%}- {{ sentence }}{%- endmacro %}
+{% macro renderRelationshipRow(relationship) -%}{{ relationship.name }}: {{ relationship.label }}{%- endmacro %}
 {% macro renderCharacterTechniques(character) %}
 {% if techniqueSummaries and character.id and techniqueSummaries[character.id] and techniqueSummaries[character.id].length %}
 <techniques>
-{% for technique in techniqueSummaries[character.id] %}* {{ technique.name | replace(r/[\r\n]+/g, ' ') | xmlText }}{% if technique.techniqueId %} [{{ technique.techniqueId | xmlText }}]{% endif %}{% if technique.shortDescription %} - {{ technique.shortDescription | replace(r/[\r\n]+/g, ' ') | xmlText }}{% endif %}
+{% for technique in techniqueSummaries[character.id] %}{{ renderTechniqueSummaryRow(technique) }}
 {% endfor %}</techniques>
 {% endif %}
 {% endmacro %}
@@ -54,13 +58,13 @@
   {%- if outgoingRelationships and outgoingRelationships | length %}
     <relationships>
       <!-- This is how this character relates to other characters -->
-{% for relationship in outgoingRelationships %}      {{ relationship.name }}: {{ relationship.label }}
+{% for relationship in outgoingRelationships %}      {{ renderRelationshipRow(relationship) }}
 {% endfor %}    </relationships>
   {%- endif %}
   {%- if incomingRelationships and incomingRelationships | length %}
     <reciprocalRelationships>
       <!-- This is how other characters relate to this character -->
-{% for relationship in incomingRelationships %}      {{ relationship.name }}: {{ relationship.label }}
+{% for relationship in incomingRelationships %}      {{ renderRelationshipRow(relationship) }}
 {% endfor %}    </reciprocalRelationships>
   {%- endif %}
   {%- endmacro %}
@@ -72,6 +76,7 @@
   {%- endif -%}
   {%- endfor -%}
   {%- endmacro %}
+{%- macro renderPlayerGuidance(character) -%}<playerGuidance>{{ character.playerGuidance | default('', true) | escape }}</playerGuidance>{%- endmacro %}
 {%- macro renderPartyMember(member) -%}
     <member>
       <id>{{ member.id | default('unknown', true) }}</id>
@@ -137,7 +142,7 @@
       {% if not effectiveOmitAbilities %}
       <abilities>{% if useShortDescriptions -%}
 {%- for ability in member.abilities -%}
-{{ ability.name }}: level {{ ability.level | default(1, true) }} - {{ ability.shortDescription | default(ability.description, true) }}{% if not loop.last %}{{ "\n" }}{% endif %}
+{{ renderShortAbilityRow(ability) }}{% if not loop.last %}{{ "\n" }}{% endif %}
 {%- endfor -%}
 {%- else %}
         {% for ability in member.abilities %}
@@ -161,7 +166,7 @@
         {% endfor %}
       </statusEffects>
       <needs>
-{% for sentence in member.needs %}        - {{ sentence }}
+{% for sentence in member.needs %}        {{ renderNeedSentenceRow(sentence) }}
 {% endfor %}      </needs>
       {% if member.modStatusSections and member.modStatusSections.length %}
       <modStatus>
@@ -184,6 +189,41 @@
       </modStatus>
       {% endif %}
     </member>
+{%- endmacro %}
+{% macro renderVehicle(vehicle) -%}
+{% if vehicle %}
+  <vehicle>
+    <name>{{ vehicle.name | default('', true) }}</name>
+    <description>{{ vehicle.description | default('', true) }}</description>
+    <isUnderway>{{ vehicle.isUnderway | default(false, true) }}</isUnderway>
+    <hasArrived>{{ vehicle.hasArrived | default(false, true) }}</hasArrived>
+    <isArriving>{{ vehicle.isArriving | default(false, true) }}</isArriving>
+    {% if vehicle.location and (vehicle.location | trim) %}
+    <location>{{ vehicle.location | default('', true) }}</location>
+    {% endif %}
+    {% if vehicle.destination and (vehicle.destination | trim) %}
+    <destination>{{ vehicle.destination | default('', true) }}</destination>
+    <destinationResolved>{{ vehicle.destinationResolved | default(false, true) }}</destinationResolved>
+    {% if vehicle.pendingDestination %}
+    <pendingDestination>
+      {% if vehicle.pendingDestination.locationName and (vehicle.pendingDestination.locationName | trim) %}
+      <location>{{ vehicle.pendingDestination.locationName }}</location>
+      {% endif %}
+      {% if vehicle.pendingDestination.regionName and (vehicle.pendingDestination.regionName | trim) %}
+      <region>{{ vehicle.pendingDestination.regionName }}</region>
+      {% endif %}
+      {% if vehicle.pendingDestination.rawText and (vehicle.pendingDestination.rawText | trim) %}
+      <rawText>{{ vehicle.pendingDestination.rawText }}</rawText>
+      {% endif %}
+    </pendingDestination>
+    {% endif %}
+    {% if vehicle.minutesToDestination != null %}
+    <minutesToDestination>{{ vehicle.minutesToDestination }}</minutesToDestination>
+    {% endif %}
+    <timeToDestination>{{ vehicle.timeToDestination | default('', true) }}</timeToDestination>
+    {% endif %}
+  </vehicle>
+{% endif %}
 {%- endmacro %}
 {%- macro renderNpc(npc) -%}
       <npc>
@@ -254,7 +294,7 @@
         {% if not effectiveOmitAbilities %}
         <abilities>{% if useShortDescriptions -%}
 {%- for ability in npc.abilities -%}
-{{ ability.name }}: level {{ ability.level | default(1, true) }} - {{ ability.shortDescription | default(ability.description, true) }}{% if not loop.last %}{{ "\n" }}{% endif %}
+{{ renderShortAbilityRow(ability) }}{% if not loop.last %}{{ "\n" }}{% endif %}
 {%- endfor -%}
 {%- else %}
           {% for ability in npc.abilities %}
@@ -278,7 +318,7 @@
           {% endfor %}
         </statusEffects>
         <needs>
-{% for sentence in npc.needs %}        - {{ sentence }}
+{% for sentence in npc.needs %}        {{ renderNeedSentenceRow(sentence) }}
 {% endfor %}        </needs>
         {% if npc.modStatusSections and npc.modStatusSections.length %}
         <modStatus>
@@ -329,7 +369,7 @@
     {% if not effectiveOmitAbilities %}
     <abilities>{% if useShortDescriptions -%}
 {%- for ability in currentPlayer.abilities -%}
-{{ ability.name }}: level {{ ability.level | default(1, true) }} - {{ ability.shortDescription | default(ability.description, true) }}{% if not loop.last %}{{ "\n" }}{% endif %}
+{{ renderShortAbilityRow(ability) }}{% if not loop.last %}{{ "\n" }}{% endif %}
 {%- endfor -%}
 {%- else %}
       {% for ability in currentPlayer.abilities %}
@@ -364,7 +404,7 @@
       <softQuestLimit>{{ config.soft_quest_limit }}</softQuestLimit>
     </questCapacity>
     <needs>
-{% for sentence in currentPlayer.needs %}      - {{ sentence }}
+{% for sentence in currentPlayer.needs %}      {{ renderNeedSentenceRow(sentence) }}
 {% endfor %}    </needs>
     {{ renderRelationshipPromptSections(currentPlayer) }}
     {% if currentPlayer.modStatusSections and currentPlayer.modStatusSections.length %}

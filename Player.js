@@ -98,15 +98,22 @@ class Player {
     #excludeNeedBarStatusEffects = false;
     #needMutationDepth = 0;
     #needMutationMaxHealth = null;
+    #needBoundaryDepth = 0;
     #settlingNeedTime = false;
     #pendingNeedBarFinalization = null;
     static #needWorldMutationDepth = 0;
     static #pendingPartyContextTransitions = null;
     static #pendingWorldContextChanges = null;
     static #pendingWorldContextNotification = null;
+    static #settlingAllNeedBars = false;
+    static #needTimeContextVersion = 0;
+    static #pendingNeedTimeContext = null;
     #contextMutationVersion = 0;
     #contextMutationDepth = 0;
     #pendingContextNotification = null;
+    #deferLevelUpHandler = false;
+    #pendingLevelUpHandlers = [];
+    #pendingLevelUpReplay = null;
     #pendingQuestBirths = new Map();
 
     #retryQuestBirths() {
@@ -116,7 +123,8 @@ class Player {
                     || Globals.getTurnPromptContext()?.runtimeGeneration !== pending.runtimeGeneration) {
                     throw new Error('Quest birth belongs to a replaced or incoherent world runtime.');
                 }
-                Globals.publishContextGeneratedEntity('quest', pending.quest, pending.identity);
+                Globals.publishContextGeneratedEntity('quest', pending.quest,
+                    { ...pending.identity, relatedChanges: pending.relatedChanges });
                 this.#pendingQuestBirths.delete(id);
             } catch (cause) {
                 const error = new Error(`Quest ${id} was installed, but its context publication failed: ${cause.message}`, { cause });
@@ -132,7 +140,10 @@ class Player {
         try {
             Globals.queueContextUpdate(pending.input);
             Globals.releaseContextBeforeChange(pending.capture);
+            Globals.releaseSettledContextOperationReceipt(pending.input);
             this.#pendingContextNotification = null;
+            this.#pendingLevelUpReplay = null;
+            this.#dispatchPendingLevelUpHandlers();
         } catch (cause) {
             const error = new Error(`Character ${this.id} committed, but its context notification failed: ${cause.message}`, { cause });
             error.committedOperationId = pending.input.operationId;
@@ -140,12 +151,39 @@ class Player {
         }
     }
 
+    #dispatchPendingLevelUpHandlers() {
+        const pending = [...this.#pendingLevelUpHandlers];
+        if (!pending.length) return;
+        Globals.deferUntilContextCommit(() => {
+            for (const { previousLevel, newLevel } of pending) {
+                this.#invokeLevelUpHandler(previousLevel, newLevel);
+            }
+        });
+        this.#pendingLevelUpHandlers.splice(0, pending.length);
+    }
+
+    #invokeLevelUpHandler(previousLevel, newLevel) {
+        if (!Player.#levelUpHandler) return;
+        try {
+            const result = Player.#levelUpHandler({ character: this, previousLevel, newLevel });
+            if (result && typeof result.then === 'function') {
+                result.catch(error => {
+                    console.warn('Level-up handler failed:', error?.message || error);
+                });
+            }
+        } catch (handlerError) {
+            console.warn('Level-up handler errored:', handlerError?.message || handlerError);
+        }
+    }
+
     static #actorContextPlaceholder(path) {
-        if (['name', 'description', 'shortDescription', 'class', 'race', 'disposition', 'aiNotes'].includes(path)) return 'changed';
+        if (['name', 'description', 'shortDescription', 'class', 'race', 'disposition', 'aiNotes', 'playerGuidance'].includes(path)) return 'changed';
         if (['isDead', 'hiddenFromPlayer'].includes(path)) return false;
+        if (['currency', 'activeQuestCount'].includes(path)) return 0;
         if (path === 'personality') return {};
         if (['goals', 'relationships', 'dispositionsTowardsPlayer', 'selectedImportantMemories',
-            'skills', 'abilities', 'techniques', 'statusEffects', 'inventory', 'needs'].includes(path)) return [];
+            'skills', 'abilities', 'techniques', 'statusEffects', 'inventory', 'needs',
+            'modStatusSections'].includes(path)) return [];
         const extension = playerExtensionFields.getRegisteredField(path);
         if (extension) {
             if (extension.type === 'string') return 'changed';
@@ -157,34 +195,80 @@ class Player {
         throw new Error(`Actor context path ${path} has no native schema placeholder.`);
     }
 
-    #commitActorContextPaths(paths, mutator) {
+    static #rightsBoundaryState(actor) {
+        return { isDead: actor.#isDead, healthy: actor.#health > 0,
+            disabled: actor.isDisabled, hidden: actor.#hiddenFromPlayer,
+            locationId: actor.currentLocation, party: actor.isInPlayerParty };
+    }
+
+    static #rightsBoundaryPaths(before, after) {
+        const paths = new Set();
+        if (before.isDead !== after.isDead) paths.add('owners');
+        if (before.isDead !== after.isDead || before.healthy !== after.healthy
+            || before.hidden !== after.hidden || before.locationId !== after.locationId
+            || before.party !== after.party) paths.add('recipients');
+        if (before.isDead !== after.isDead || before.healthy !== after.healthy
+            || before.disabled !== after.disabled || before.hidden !== after.hidden
+            || before.locationId !== after.locationId || before.party !== after.party) {
+            paths.add('entitlements'); paths.add('providers');
+        }
+        if (before.isDead !== after.isDead || before.healthy !== after.healthy
+            || before.disabled !== after.disabled) paths.add('repeatableFavors');
+        return paths;
+    }
+
+    #commitActorContextPaths(paths, mutator, { extraChanges = [], removePaths = [], values = {} } = {}) {
         this.#retryContextNotification();
-        if (!Globals.contextPublicationReady || Player.getById(this.id) !== this) {
+        const affectedPaths = paths.includes('statusEffects') && !paths.includes('techniques')
+            ? [...paths, 'techniques'] : paths;
+        if (!Globals.contextPublicationReady || Player.getById(this.id) !== this
+            || (typeof Globals.isContextEntityInstalled === 'function'
+                && !Globals.isContextEntityInstalled('actor', this.id, this))) {
             this.#contextMutationDepth++;
             try { return mutator(); }
             finally { this.#contextMutationDepth--; }
         }
+        const effectiveExtraChanges = [...extraChanges];
+        if (affectedPaths.some(path => path === 'needs' || path === 'statusEffects') && Globals.currentPlayer?.id) {
+            const playerId = Globals.currentPlayer.id;
+            const affected = ['recipients', 'entitlements', 'providers', 'repeatableFavors'];
+            const existing = effectiveExtraChanges.find(change => change.type === 'entity'
+                && change.projection === 'rights' && change.id === playerId);
+            if (existing) {
+                const present = new Set((existing.set || []).map(entry => entry.path));
+                existing.set = [...(existing.set || []), ...affected.filter(path => !present.has(path))
+                    .map(path => ({ path, value: [] }))];
+            } else effectiveExtraChanges.push({ type: 'entity', projection: 'rights', id: playerId,
+                set: affected.map(path => ({ path, value: [] })) });
+        }
         const world = Player.#pendingWorldContextChanges;
+        const change = { type: 'entity', projection: 'actor', id: this.id,
+            ...(affectedPaths.length ? { set: affectedPaths.map(path => ({ path,
+                value: Object.hasOwn(values, path) ? values[path] : Player.#actorContextPlaceholder(path) })) } : {}),
+            ...(removePaths.length ? { remove: removePaths } : {}) };
         if (world) {
-            const change = { type: 'entity', projection: 'actor', id: this.id,
-                set: paths.map(path => ({ path, value: Player.#actorContextPlaceholder(path) })) };
-            const capture = Globals.captureContextBeforeChange({ ...world.identity, changes: [change] });
+            const capture = Globals.captureContextBeforeChange({ ...world.identity,
+                changes: [change, ...effectiveExtraChanges] });
             if (!world.capture) world.capture = capture;
             this.#contextMutationDepth++;
             let result;
             try { result = mutator(); }
             finally { this.#contextMutationDepth--; }
-            const affected = world.actorPaths.get(this.id) || new Set();
-            for (const path of paths) affected.add(path);
-            world.actorPaths.set(this.id, affected);
+            if (affectedPaths.length) {
+                const affected = world.actorPaths.get(this.id) || new Set();
+                for (const path of affectedPaths) affected.add(path);
+                world.actorPaths.set(this.id, affected);
+            }
+            if (removePaths.length) world.extraChanges.push({ type: 'entity', projection: 'actor',
+                id: this.id, remove: removePaths });
+            world.extraChanges.push(...effectiveExtraChanges);
             return result;
         }
         const nextVersion = this.#contextMutationVersion + 1;
         const input = {
             runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
             operationId: `actor:${this.id}`, operationVersion: String(nextVersion),
-            changes: [{ type: 'entity', projection: 'actor', id: this.id,
-                set: paths.map(path => ({ path, value: Player.#actorContextPlaceholder(path) })) }]
+            changes: [change, ...effectiveExtraChanges]
         };
         const capture = Globals.captureContextBeforeChange(input);
         let result;
@@ -244,6 +328,7 @@ class Player {
         const locations = new Map([initialLocation, destination].filter(Boolean).map(entry => [entry.id, entry]));
         const regions = new Map([...locations.values()].map(entry => entry.region).filter(Boolean)
             .map(entry => [entry.id, entry]));
+        const vehicleBefore = Globals.currentVehicleContextChange();
         const changes = [
             ...[...locations.keys()].map(id => ({ type: 'entity', projection: 'location', id,
                 set: [
@@ -256,11 +341,17 @@ class Player {
                     { path: 'name', value: 'changed' }, { path: 'description', value: 'changed' },
                     { path: 'secrets', value: [] }, { path: 'locations', value: [] },
                     { path: 'connectedRegions', value: [] }
-                ] }))
+                ] })),
+            vehicleBefore
         ];
+        if (Globals.currentPlayer?.id) changes.push({ type: 'entity', projection: 'rights',
+            id: Globals.currentPlayer.id,
+            set: ['owners', 'recipients', 'entitlements', 'providers', 'repeatableFavors']
+                .map(path => ({ path, value: [] })) });
         const input = world ? { ...world.identity, changes } : {
             runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
             operationId: `player_movement:${this.id}`, operationVersion: String(version), changes };
+        const vehicleIndex = changes.indexOf(vehicleBefore);
         const capture = Globals.captureContextBeforeChange(input);
         if (world && !world.capture) world.capture = capture;
         this.#contextMutationDepth++;
@@ -268,6 +359,21 @@ class Player {
         try { result = mutator(); }
         catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
         finally { this.#contextMutationDepth--; }
+        try { changes[vehicleIndex] = Globals.currentVehicleContextChange(); }
+        catch (error) {
+            changes.splice(vehicleIndex, 1);
+            if (!world) {
+                this.#contextMutationVersion = version;
+                this.#pendingContextNotification = { input, capture };
+                try { this.#retryContextNotification(); }
+                catch (publicationError) {
+                    throw new AggregateError([error, publicationError],
+                        'Player movement committed, but its vehicle state and scene context could not be published.',
+                        { cause: error });
+                }
+            }
+            throw error;
+        }
         if (this.currentLocation !== destination?.id && !(destination === null && this.currentLocation === null)) {
             if (!world) Globals.releaseContextBeforeChange(capture);
             return result;
@@ -281,6 +387,25 @@ class Player {
         this.#contextMutationVersion = version;
         this.#pendingContextNotification = { input, capture };
         this.#retryContextNotification();
+        return result;
+    }
+
+    /** Observe a complete synchronous native actor/roster placement, without adding rollback. */
+    static withNpcPlacementContext(actor, callback) {
+        if (typeof callback !== 'function') throw new TypeError('NPC placement requires its native callback.');
+        if (!Globals.contextPublicationReady) return callback();
+        const token = Player.captureNpcPlacementBefore(actor);
+        if (!token) return callback();
+        let result;
+        let mutationError;
+        try { result = callback(); } catch (error) { mutationError = error; }
+        try { Player.notifyNpcPlacementCommitted(token); }
+        catch (publicationError) {
+            if (mutationError) throw new AggregateError([mutationError, publicationError],
+                'NPC placement failed and its surviving state could not be published.', { cause: mutationError });
+            throw publicationError;
+        }
+        if (mutationError) throw mutationError;
         return result;
     }
 
@@ -301,7 +426,11 @@ class Player {
                     { path: 'name', value: 'changed' }, { path: 'description', value: 'changed' },
                     { path: 'statusEffects', value: [] }, { path: 'abilities', value: [] },
                     { path: 'techniques', value: [] }
-                ] }] };
+                ] },
+                ...(Globals.currentPlayer?.id ? [{ type: 'entity', projection: 'rights',
+                    id: Globals.currentPlayer.id,
+                    set: [{ path: 'recipients', value: [] }, { path: 'entitlements', value: [] },
+                        { path: 'providers', value: [] }] }] : [])] };
         if (identity && (typeof identity.operationId !== 'string' || !identity.operationId.trim()
             || typeof identity.operationVersion !== 'string' || !identity.operationVersion.trim())) {
             throw new TypeError('NPC placement identity requires native operationId and operationVersion.');
@@ -335,13 +464,15 @@ class Player {
         if (!Globals.contextPublicationReady || !transitions.length) return;
         const owner = Globals.getTurnPromptContext();
         const operationId = IdGenerator.nextSequential('party_membership_operation');
-        Globals.queueContextUpdate({
+        const input = {
             runtimeGeneration: owner.runtimeGeneration,
             operationId, operationVersion: '1',
             changes: transitions.map(({ actorId, membership }) => ({
                 type: 'party-membership', actorId, playerId, membership
             }))
-        });
+        };
+        Globals.queueContextUpdate(input);
+        Globals.releaseSettledContextOperationReceipt(input);
     }
 
     static retryContextWorldNotification() {
@@ -350,7 +481,14 @@ class Player {
         try {
             Globals.queueContextUpdate(pending.input);
             Globals.releaseContextBeforeChange(pending.capture);
+            Globals.releaseSettledContextOperationReceipt(pending.input);
             this.#pendingWorldContextNotification = null;
+            for (const actor of this.#instances) {
+                if (actor.#pendingLevelUpReplay?.worldOperationId === pending.input.operationId) {
+                    actor.#pendingLevelUpReplay = null;
+                    actor.#dispatchPendingLevelUpHandlers();
+                }
+            }
         } catch (cause) {
             const error = new Error(`World mutation ${pending.input.operationId} committed, but its context notification failed: ${cause.message}`, { cause });
             error.committedOperationId = pending.input.operationId;
@@ -1909,6 +2047,9 @@ class Player {
         this.#pendingPartyContextTransitions = null;
         this.#pendingWorldContextChanges = null;
         this.#pendingWorldContextNotification = null;
+        this.#settlingAllNeedBars = false;
+        this.#needTimeContextVersion = 0;
+        this.#pendingNeedTimeContext = null;
     }
 
     static reloadDefinitionCaches({ refreshInstances = true, beforeInstall = undefined } = {}) {
@@ -2062,11 +2203,14 @@ class Player {
             equipped: [...this.#inventory].map(item => [item, item.isEquipped]),
             gearSlots: new Map([...this.#gearSlots].map(([key, value]) => [key, { ...value }])),
             partyMembers: new Set(this.#partyMembers), wasEver: this.#wasEverInPlayerParty,
+            isDead: this.#isDead, hiddenFromPlayer: this.#hiddenFromPlayer,
+            persistWhenDead: this.#persistWhenDead, corpseCountdown: this.#corpseCountdown,
             added: new Set(this.#partyMembersAddedThisTurn), removed: new Set(this.#partyMembersRemovedThisTurn),
             location: this.#currentLocation, definitions: this.#definitions,
             needClock: this.#needBarRatesAppliedAt, healthClock: this.#healthRegenAppliedAt,
             derivedClock: this.#derivedNeedRatesAppliedAt, updated: this.#lastUpdated,
-            pending: this.#pendingNeedBarFinalization && { ...this.#pendingNeedBarFinalization }
+            pending: this.#pendingNeedBarFinalization && { ...this.#pendingNeedBarFinalization },
+            levelHandlers: [...this.#pendingLevelUpHandlers], levelReplay: this.#pendingLevelUpReplay
         };
     }
 
@@ -2079,11 +2223,15 @@ class Player {
         this.#inventory = state.inventory; this.#gearSlots = state.gearSlots;
         for (const [item, equipped] of state.equipped) if (item.isEquipped !== equipped) item.isEquipped = equipped;
         this.#partyMembers = state.partyMembers; this.#wasEverInPlayerParty = state.wasEver;
+        this.#isDead = state.isDead; this.#hiddenFromPlayer = state.hiddenFromPlayer;
+        this.#persistWhenDead = state.persistWhenDead; this.#corpseCountdown = state.corpseCountdown;
         this.#partyMembersAddedThisTurn = state.added; this.#partyMembersRemovedThisTurn = state.removed;
         this.#currentLocation = state.location; this.#definitions = state.definitions;
         this.#needBarRatesAppliedAt = state.needClock; this.#healthRegenAppliedAt = state.healthClock;
         this.#derivedNeedRatesAppliedAt = state.derivedClock; this.#lastUpdated = state.updated;
         this.#pendingNeedBarFinalization = state.pending; this.#derivedNeedSignature = null;
+        this.#pendingLevelUpHandlers = state.levelHandlers;
+        this.#pendingLevelUpReplay = state.levelReplay;
     }
 
     /** Settle old rates, perform one logical mutation, then reconcile capacities once. */
@@ -2091,6 +2239,7 @@ class Player {
         if (typeof mutator !== 'function') throw new TypeError('withNeedBarMutation requires a mutator function.');
         if (this.#needMutationDepth || this.#settlingNeedTime || this.#pendingNeedBarFinalization) return mutator();
         const snapshot = this.#captureNeedBarState();
+        this.#needBoundaryDepth++;
         try {
             if (settle) this.settleNeedBarTime();
             const previousMaxHealth = this.maxHealth;
@@ -2105,7 +2254,11 @@ class Player {
         } catch (error) {
             this.#restoreNeedBarState(snapshot);
             throw error;
-        } finally { this.#needMutationDepth = 0; this.#needMutationMaxHealth = null; }
+        } finally {
+            this.#needMutationDepth = 0;
+            this.#needMutationMaxHealth = null;
+            this.#needBoundaryDepth--;
+        }
     }
 
     /** Rare world/source changes settle and reconcile every actor atomically. */
@@ -2116,6 +2269,7 @@ class Player {
         const actors = [...this.#instances].filter(actor => !actor.#pendingNeedBarFinalization);
         if (!actors.length) return mutator();
         const states = actors.map(actor => [actor, actor.#captureNeedBarState()]);
+        const rightsBefore = new Map(actors.map(actor => [actor, Player.#rightsBoundaryState(actor)]));
         const partyTransitions = [];
         const previousPartyTransitions = this.#pendingPartyContextTransitions;
         this.#pendingPartyContextTransitions = partyTransitions;
@@ -2157,6 +2311,22 @@ class Player {
                 set: [...paths].map(path => ({ path, value: Player.#actorContextPlaceholder(path) }))
             })) : [];
             if (worldContext) changes.push(...worldContext.extraChanges);
+            if (worldContext && Globals.currentPlayer?.id) {
+                const rightsPaths = new Set();
+                for (const actor of actors) for (const path of Player.#rightsBoundaryPaths(
+                    rightsBefore.get(actor), Player.#rightsBoundaryState(actor))) rightsPaths.add(path);
+                const rightsEntries = changes.filter(change => change.type === 'entity'
+                    && change.projection === 'rights' && change.id === Globals.currentPlayer.id);
+                for (const entry of rightsEntries) for (const field of entry.set || []) rightsPaths.add(field.path);
+                if (rightsEntries.length) {
+                    for (let index = changes.length - 1; index >= 0; index--) {
+                        if (rightsEntries.includes(changes[index])) changes.splice(index, 1);
+                    }
+                }
+                if (rightsPaths.size) changes.push({ type: 'entity', projection: 'rights',
+                    id: Globals.currentPlayer.id,
+                    set: [...rightsPaths].map(path => ({ path, value: [] })) });
+            }
             changes.push(...partyTransitions.map(({ actorId, membership, playerId }) => ({
                 type: 'party-membership', actorId, playerId, membership
             })));
@@ -2180,6 +2350,12 @@ class Player {
             return result;
         };
         try {
+            if (worldContext && Globals.currentPlayer?.id) {
+                worldContext.capture = Globals.captureContextBeforeChange({ ...worldContext.identity,
+                    changes: [{ type: 'entity', projection: 'rights', id: Globals.currentPlayer.id,
+                        set: ['owners', 'recipients', 'entitlements', 'providers', 'repeatableFavors']
+                            .map(path => ({ path, value: [] })) }] });
+            }
             if (settle) for (const actor of actors) actor.settleNeedBarTime();
             for (const actor of actors) { actor.#needMutationMaxHealth = actor.maxHealth; actor.#needMutationDepth++; }
             this.#needWorldMutationDepth++; entered = true;
@@ -2260,6 +2436,9 @@ class Player {
     /** Absolute percentages are resulting states, never percentage-scaled deltas. */
     setNeedBarPercentages(entries) {
         if (!Array.isArray(entries)) throw new TypeError('Need percentages must be an array of {id, percentage}.');
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['needs', 'statusEffects'], () => this.setNeedBarPercentages(entries));
+        }
         return this.withNeedBarMutation(() => {
             const requested = entries.map((entry, index) => {
                 const bar = this.#resolveNeedBarByIdentifier(entry?.id);
@@ -2281,6 +2460,14 @@ class Player {
         const target = Math.floor(worldMinutes);
         if (this.#needBarRatesAppliedAt === target && this.#healthRegenAppliedAt === target && this.#derivedNeedRatesAppliedAt === target
             && this.#statusEffects.every(effect => effect.duration !== 0 && effect.appliedAt === target)) return [];
+        if (!this.#contextMutationDepth && !this.#needBoundaryDepth
+            && !Player.#settlingAllNeedBars && !Player.#pendingWorldContextChanges
+            && !this.#needMutationDepth && Globals.contextPublicationReady && Player.getById(this.id) === this
+            && (typeof Globals.isContextEntityInstalled !== 'function'
+                || Globals.isContextEntityInstalled('actor', this.id, this))) {
+            return this.#commitActorContextPaths(['needs', 'statusEffects'],
+                () => this.settleNeedBarTime({ worldMinutes }));
+        }
         const snapshot = this.#captureNeedBarState();
         const state = { ...snapshot };
         this.#settlingNeedTime = true;
@@ -2370,10 +2557,71 @@ class Player {
     }
 
     static applyStatusEffectNeedBarsToAll() {
+        if (this.#settlingAllNeedBars) throw new Error('Need-bar world settlement cannot reenter its active native batch.');
+        let replayedAdjustments = [];
+        const pending = this.#pendingNeedTimeContext;
+        if (pending) {
+            if (pending.input.runtimeGeneration !== Globals.getTurnPromptContext()?.runtimeGeneration) {
+                this.#pendingNeedTimeContext = null;
+            } else {
+                try {
+                    Globals.queueContextUpdate(pending.input);
+                    Globals.releaseContextBeforeChange(pending.capture);
+                    Globals.releaseSettledContextOperationReceipt(pending.input);
+                    this.#pendingNeedTimeContext = null;
+                    replayedAdjustments = pending.result;
+                    if (Globals.getTotalWorldMinutes() <= pending.worldMinute) return replayedAdjustments;
+                } catch (cause) {
+                    const error = new Error(`Need-bar settlement committed, but its context notification retry failed: ${cause.message}`, { cause });
+                    error.committedOperationId = pending.input.operationId;
+                    throw error;
+                }
+            }
+        }
         const actors = [...this.#instances];
         const states = actors.map(actor => [actor, actor.#captureNeedBarState()]);
-        try { return actors.flatMap(actor => actor.settleNeedBarTime()); }
-        catch (error) { for (const [actor, state] of states) actor.#restoreNeedBarState(state); throw error; }
+        const affected = actors.filter(actor => Player.getById(actor.id) === actor
+            && (typeof Globals.isContextEntityInstalled !== 'function'
+                || Globals.isContextEntityInstalled('actor', actor.id, actor))
+            && ((actor.#needBars instanceof Map && actor.#needBars.size) || actor.#statusEffects.length));
+        const contextInput = Globals.contextPublicationReady && affected.length ? {
+            runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+            operationId: 'actor_need_time', operationVersion: String(this.#needTimeContextVersion + 1),
+            changes: affected.map(actor => ({ type: 'entity', projection: 'actor', id: actor.id,
+                set: [{ path: 'needs', value: [] }, { path: 'statusEffects', value: [] }] }))
+        } : null;
+        const capture = contextInput ? Globals.captureContextBeforeChange(contextInput) : null;
+        let result;
+        this.#settlingAllNeedBars = true;
+        try { result = actors.flatMap(actor => actor.settleNeedBarTime()); }
+        catch (error) {
+            const failures = [error];
+            for (const [actor, state] of states) {
+                try { actor.#restoreNeedBarState(state); }
+                catch (rollbackError) { failures.push(rollbackError); }
+            }
+            try { Globals.releaseContextBeforeChange(capture); }
+            catch (releaseError) { failures.push(releaseError); }
+            if (failures.length > 1) throw new AggregateError(failures,
+                'Need-bar world settlement failed and rollback or capture cleanup was incomplete.', { cause: error });
+            throw error;
+        } finally { this.#settlingAllNeedBars = false; }
+        if (contextInput) {
+            this.#needTimeContextVersion++;
+            this.#pendingNeedTimeContext = { input: contextInput, capture, result,
+                worldMinute: Globals.getTotalWorldMinutes() };
+            try {
+                Globals.queueContextUpdate(contextInput);
+                Globals.releaseContextBeforeChange(capture);
+                Globals.releaseSettledContextOperationReceipt(contextInput);
+                this.#pendingNeedTimeContext = null;
+            } catch (cause) {
+                const error = new Error(`Need-bar settlement committed, but its context notification failed: ${cause.message}`, { cause });
+                error.committedOperationId = contextInput.operationId;
+                throw error;
+            }
+        }
+        return replayedAdjustments.concat(result);
     }
 
     static #notifyNpcInventoryChange(player, payload = {}) {
@@ -4014,12 +4262,24 @@ class Player {
     addQuest(quest) {
         this.#retryQuestBirths();
         if (this.#quests.includes(quest)) return;
+        let birth = null;
+        if (Globals.contextPublicationReady && this.id === Globals.currentPlayer?.id && !quest.completed) {
+            if (typeof Globals.captureGeneratedEntityRelatedChanges !== 'function') {
+                throw new Error('Native quest birth needs the installed readiness capture boundary.');
+            }
+            const identity = { operationId: `actor_quest:${this.id}`,
+                operationVersion: String(this.#contextMutationVersion + 1) };
+            const relatedChanges = Globals.captureGeneratedEntityRelatedChanges('quest', quest.id,
+                identity, [{ type: 'entity', projection: 'actor', id: this.id,
+                    set: [{ path: 'activeQuestCount', value: 0 }] }]);
+            birth = { identity, relatedChanges };
+        }
         this.#quests.push(quest);
         this.#lastUpdated = new Date().toISOString();
-        if (Globals.contextPublicationReady && this.id === Globals.currentPlayer?.id && !quest.completed) {
-            const identity = { operationId: `actor_quest:${this.id}`,
-                operationVersion: String(++this.#contextMutationVersion) };
-            this.#pendingQuestBirths.set(quest.id, { quest, identity,
+        if (birth) {
+            this.#contextMutationVersion++;
+            this.#pendingQuestBirths.set(quest.id, { quest, identity: birth.identity,
+                relatedChanges: birth.relatedChanges,
                 runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration });
             this.#retryQuestBirths();
         }
@@ -4041,7 +4301,9 @@ class Player {
         const version = this.#contextMutationVersion + 1;
         const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
             operationId: `actor_quest:${this.id}`, operationVersion: String(version),
-            changes: [{ type: 'remove', projection: 'quest', id: quest.id }] };
+            changes: [{ type: 'remove', projection: 'quest', id: quest.id },
+                { type: 'entity', projection: 'actor', id: this.id,
+                    set: [{ path: 'activeQuestCount', value: 0 }] }] };
         const capture = Globals.captureContextBeforeChange(input);
         this.#quests.splice(index, 1);
         this.#lastUpdated = new Date().toISOString();
@@ -4164,6 +4426,14 @@ class Player {
         const next = Boolean(value) && this.#isNPC && !this.#isDead;
         if (this.#hiddenFromPlayer === next) {
             return;
+        }
+        if (!this.#contextMutationDepth) {
+            const playerId = Globals.currentPlayer?.id;
+            const extraChanges = playerId ? [{ type: 'entity', projection: 'rights', id: playerId,
+                set: [{ path: 'recipients', value: [] }, { path: 'entitlements', value: [] },
+                    { path: 'providers', value: [] }] }] : [];
+            return this.#commitActorContextPaths(['hiddenFromPlayer'],
+                () => { this.hiddenFromPlayer = next; }, { extraChanges });
         }
         this.#hiddenFromPlayer = next;
         this.#lastUpdated = new Date().toISOString();
@@ -4408,12 +4678,21 @@ class Player {
     }
 
     set isDead(value) {
-        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => { this.isDead = value; });
         const next = Boolean(value);
         const wasDead = this.#isDead;
         if (this.#isDead === next) {
             return;
         }
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            const playerId = Globals.currentPlayer?.id;
+            const extraChanges = playerId ? [{ type: 'entity', projection: 'rights', id: playerId,
+                set: [{ path: 'owners', value: [] }, { path: 'recipients', value: [] },
+                    { path: 'entitlements', value: [] }, { path: 'providers', value: [] },
+                    { path: 'repeatableFavors', value: [] }] }] : [];
+            return this.#commitActorContextPaths(['isDead', 'hiddenFromPlayer', 'inventory', 'needs'],
+                () => { this.isDead = next; }, { extraChanges });
+        }
+        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => { this.isDead = next; });
         this.#isDead = next;
         if (next) {
             this.#hiddenFromPlayer = false;
@@ -4623,6 +4902,10 @@ class Player {
     }
 
     set modState(value) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['modStatusSections', 'needs', 'statusEffects'],
+                () => { this.modState = value; });
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => { this.modState = value; });
         this.#modState = Player.#normalizeModState(value);
         this.#lastUpdated = new Date().toISOString();
@@ -4638,6 +4921,10 @@ class Player {
     }
 
     setModState(namespace, value, { suppressTimestamp = false } = {}) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['modStatusSections', 'needs', 'statusEffects'],
+                () => this.setModState(namespace, value, { suppressTimestamp }));
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.setModState(namespace, value, { suppressTimestamp }));
         const normalizedNamespace = typeof namespace === 'string' ? namespace.trim() : '';
         if (!normalizedNamespace) {
@@ -4699,6 +4986,10 @@ class Player {
     }
 
     withHealthRatioPreserved(mutator, { suppressTimestamp = false } = {}) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['modStatusSections', 'needs', 'statusEffects'],
+                () => this.withHealthRatioPreserved(mutator, { suppressTimestamp }));
+        }
         return this.withNeedBarMutation(mutator);
     }
 
@@ -4749,6 +5040,26 @@ class Player {
         return () => {
             this.#restoreNeedBarState(needs);
             this.#currency = currency; this.#factionStandings = standings; this.#favorUsage = usage;
+        };
+    }
+
+    /** Restore only the entitlement and cooldown rows retired by a catalogue edit. */
+    captureIndividualFavorAccessRollback(favorIds) {
+        const grants = new Map(), usage = new Map();
+        for (const id of favorIds) {
+            grants.set(id, this.#individualFavorGrants.has(id)
+                ? structuredClone(this.#individualFavorGrants.get(id)) : null);
+            usage.set(id, this.#favorUsage.has(id)
+                ? structuredClone(this.#favorUsage.get(id)) : null);
+        }
+        return () => {
+            for (const id of favorIds) {
+                const grant = grants.get(id), cooldown = usage.get(id);
+                if (grant) this.#individualFavorGrants.set(id, grant);
+                else this.#individualFavorGrants.delete(id);
+                if (cooldown) this.#favorUsage.set(id, cooldown);
+                else this.#favorUsage.delete(id);
+            }
         };
     }
 
@@ -4934,7 +5245,10 @@ class Player {
     }
 
     set personalityType(value) {
-        this.#personalityType = Player.#sanitizePersonalityValue(value);
+        const next = Player.#sanitizePersonalityValue(value);
+        if (next === this.#personalityType) return;
+        if (!this.#contextMutationDepth) return this.#commitActorContextPaths(['personality'], () => { this.personalityType = next; });
+        this.#personalityType = next;
         this.#lastUpdated = new Date().toISOString();
     }
 
@@ -4943,7 +5257,10 @@ class Player {
     }
 
     set personalityTraits(value) {
-        this.#personalityTraits = Player.#sanitizePersonalityValue(value);
+        const next = Player.#sanitizePersonalityValue(value);
+        if (next === this.#personalityTraits) return;
+        if (!this.#contextMutationDepth) return this.#commitActorContextPaths(['personality'], () => { this.personalityTraits = next; });
+        this.#personalityTraits = next;
         this.#lastUpdated = new Date().toISOString();
     }
 
@@ -4952,7 +5269,10 @@ class Player {
     }
 
     set personalityNotes(value) {
-        this.#personalityNotes = Player.#sanitizePersonalityValue(value);
+        const next = Player.#sanitizePersonalityValue(value);
+        if (next === this.#personalityNotes) return;
+        if (!this.#contextMutationDepth) return this.#commitActorContextPaths(['personality'], () => { this.personalityNotes = next; });
+        this.#personalityNotes = next;
         this.#lastUpdated = new Date().toISOString();
     }
 
@@ -4961,7 +5281,10 @@ class Player {
     }
 
     set aiNotes(value) {
-        this.#aiNotes = Player.#sanitizePersonalityValue(value);
+        const next = Player.#sanitizePersonalityValue(value);
+        if (next === this.#aiNotes) return;
+        if (!this.#contextMutationDepth) return this.#commitActorContextPaths(['aiNotes'], () => { this.aiNotes = next; });
+        this.#aiNotes = next;
         this.#lastUpdated = new Date().toISOString();
     }
 
@@ -4993,7 +5316,10 @@ class Player {
     }
 
     set disposition(value) {
-        this.#disposition = Player.normalizeNpcDisposition(value);
+        const next = Player.normalizeNpcDisposition(value);
+        if (next === this.#disposition) return;
+        if (!this.#contextMutationDepth) return this.#commitActorContextPaths(['disposition'], () => { this.disposition = next; });
+        this.#disposition = next;
         this.#lastUpdated = new Date().toISOString();
     }
 
@@ -5010,7 +5336,14 @@ class Player {
     }
 
     setPlayerGuidance(value) {
-        this.#playerGuidance = Player.normalizePlayerGuidance(value);
+        const next = Player.normalizePlayerGuidance(value);
+        if (next === this.#playerGuidance) return next;
+        if (!this.#contextMutationDepth && this === Globals.currentPlayer) {
+            return this.#commitActorContextPaths(next ? ['playerGuidance'] : [],
+                () => this.setPlayerGuidance(next),
+                next ? { values: { playerGuidance: next } } : { removePaths: ['playerGuidance'] });
+        }
+        this.#playerGuidance = next;
         this.#lastUpdated = new Date().toISOString();
         return this.#playerGuidance;
     }
@@ -5034,12 +5367,18 @@ class Player {
     }
 
     set class(newClass) {
-        this.#class = newClass.trim();
+        const next = newClass.trim();
+        if (next === this.#class) return;
+        if (!this.#contextMutationDepth) return this.#commitActorContextPaths(['class'], () => { this.class = next; });
+        this.#class = next;
         this.#lastUpdated = new Date().toISOString();
     }
 
     set race(newRace) {
-        this.#race = newRace.trim();
+        const next = newRace.trim();
+        if (next === this.#race) return;
+        if (!this.#contextMutationDepth) return this.#commitActorContextPaths(['race'], () => { this.race = next; });
+        this.#race = next;
         this.#lastUpdated = new Date().toISOString();
     }
 
@@ -5047,16 +5386,25 @@ class Player {
         if (typeof newDescription !== 'string') {
             throw new Error('Description must be a string');
         }
-        this.#description = newDescription.trim();
-        this.#lastUpdated = new Date().toISOString();
+        this.setDescription(newDescription.trim());
     }
 
     set shortDescription(newShortDescription) {
         if (typeof newShortDescription !== 'string') {
             throw new Error('Short description must be a string');
         }
-        this.#shortDescription = newShortDescription.trim();
+        const next = newShortDescription.trim();
+        if (next === this.#shortDescription) {
+            if (Globals.contextPublicationReady && Player.getById(this.id) === this) {
+                Globals.notifyContextSummaryFinalized('actor', this.id);
+            }
+            return;
+        }
+        this.#shortDescription = next;
         this.#lastUpdated = new Date().toISOString();
+        if (Globals.contextPublicationReady && Player.getById(this.id) === this) {
+            Globals.notifyContextSummaryFinalized('actor', this.id);
+        }
     }
 
     set lastVisitedTime(time) {
@@ -5162,11 +5510,15 @@ class Player {
     }
 
     addBarterInventoryItem(thingLike, options = {}) {
-        return this.#addBarterInventoryThing(thingLike, options);
+        const resolved = this.#resolveThing(thingLike);
+        return require('./ItemPlacementContext.js').runPlacement(resolved, [],
+            () => this.#addBarterInventoryThing(thingLike, options), { mergeStacks: false });
     }
 
     removeBarterInventoryItem(thingLike, options = {}) {
-        return this.#removeBarterInventoryThing(thingLike, options);
+        const resolved = this.#resolveThing(thingLike);
+        return require('./ItemPlacementContext.js').runPlacement(resolved, [],
+            () => this.#removeBarterInventoryThing(thingLike, options), { mergeStacks: false });
     }
 
     hasBarterInventoryItem(thingLike) {
@@ -5181,22 +5533,27 @@ class Player {
         if (this.#barterInventory.size === 0) {
             return;
         }
+        return require('./ItemPlacementContext.js').runAffectedItems([...this.#barterInventory], () => {
         for (const item of Array.from(this.#barterInventory)) {
             this.#removeBarterInventoryThing(item, { updateTimestamp: false });
         }
         this.#lastUpdated = new Date().toISOString();
+        });
     }
 
     setBarterInventory(items = []) {
         if (!Array.isArray(items)) {
             throw new Error('barterInventory must be an array.');
         }
-        this.clearBarterInventory();
-        for (const entry of items) {
-            this.#addBarterInventoryThing(entry, { updateTimestamp: false });
-        }
-        this.#lastUpdated = new Date().toISOString();
-        return this.getBarterInventoryItems();
+        const affected = [...this.#barterInventory, ...items.map(entry => this.#resolveThing(entry)).filter(Boolean)];
+        return require('./ItemPlacementContext.js').runAffectedItems(affected, () => {
+            this.clearBarterInventory();
+            for (const entry of items) {
+                this.#addBarterInventoryThing(entry, { updateTimestamp: false });
+            }
+            this.#lastUpdated = new Date().toISOString();
+            return this.getBarterInventoryItems();
+        });
     }
 
     captureBarterInventoryOrderRollback() {
@@ -5210,6 +5567,12 @@ class Player {
             this.#barterInventory = new Set(ordered);
             this.#lastUpdated = lastUpdated;
         };
+    }
+
+    /** Restore the native edit clock after an enclosing synchronous mutation fully rolls back. */
+    captureMutationTimestampRollback() {
+        const lastUpdated = this.#lastUpdated;
+        return () => { this.#lastUpdated = lastUpdated; };
     }
 
     get willingToTrade() {
@@ -5792,6 +6155,35 @@ class Player {
      * Level up the player
      */
     levelUp(count = 1) {
+        const world = Player.#pendingWorldContextChanges;
+        const installed = Player.getById(this.id) === this
+            && (typeof Globals.isContextEntityInstalled !== 'function'
+                || Globals.isContextEntityInstalled('actor', this.id, this));
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || world)
+            && Globals.contextPublicationReady && installed) {
+            const replay = !world ? this.#pendingLevelUpReplay : null;
+            if (replay) {
+                if (replay.worldOperationId) Player.retryContextWorldNotification();
+                else this.#retryContextNotification();
+                if (replay.count === count) return replay.result;
+            }
+            const priorVersion = this.#contextMutationVersion;
+            this.#deferLevelUpHandler = true;
+            let result;
+            try {
+                result = this.#commitActorContextPaths(['needs', 'statusEffects'],
+                    () => this.levelUp(count));
+            } catch (error) {
+                if (!world && error.committedOperationId === `actor:${this.id}`
+                    && this.#contextMutationVersion > priorVersion) {
+                    this.#pendingLevelUpReplay = { count, result: undefined };
+                }
+                throw error;
+            } finally { this.#deferLevelUpHandler = false; }
+            if (world) this.#pendingLevelUpReplay = { count, result,
+                worldOperationId: world.identity.operationId };
+            return result;
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.levelUp(count));
         console.log(`⬆️ DING! Leveling up player ${this.#name || this.#id || 'unknown'} from level ${this.#level} to level ${this.#level + count}`);
         const previousLevel = this.#level;
@@ -5801,22 +6193,10 @@ class Player {
         this.#health = this.#calculateBaseHealth();
         this.#lastUpdated = new Date().toISOString();
 
-        if (Player.#levelUpHandler) {
-            try {
-                const result = Player.#levelUpHandler({
-                    character: this,
-                    previousLevel,
-                    newLevel: this.#level
-                });
-                if (result && typeof result.then === 'function') {
-                    result.catch(error => {
-                        console.warn('Level-up handler failed:', error?.message || error);
-                    });
-                }
-            } catch (handlerError) {
-                console.warn('Level-up handler errored:', handlerError?.message || handlerError);
-            }
-        }
+        if (this.#deferLevelUpHandler) this.#pendingLevelUpHandlers.push({
+            previousLevel, newLevel: this.#level
+        });
+        else this.#invokeLevelUpHandler(previousLevel, this.#level);
     }
 
     previewExperienceAward(amount, raw = false) {
@@ -5883,6 +6263,10 @@ class Player {
      * Modify health (damage or healing)
      */
     modifyHealth(amount, reason = '') {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['needs', 'statusEffects'],
+                () => this.modifyHealth(amount, reason));
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.modifyHealth(amount, reason));
         this.#flushNeedMutationHealth();
         const numericAmount = Number(amount);
@@ -6193,6 +6577,10 @@ class Player {
     }
 
     setStatusEffects(effects = []) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['statusEffects', 'needs'],
+                () => this.setStatusEffects(effects));
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.setStatusEffects(effects));
         const previousMaxHealth = this.maxHealth;
         const previousEffects = this.#statusEffects;
@@ -6471,6 +6859,9 @@ class Player {
     }
 
     setNeedBars(needBars = []) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['needs', 'statusEffects'], () => this.setNeedBars(needBars));
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.setNeedBars(needBars));
         const current = new Map(this.getNeedBars({ scope: 'stored' }).map(bar => [bar.id, bar]));
         const retainBounds = (id, value) => {
@@ -6488,6 +6879,9 @@ class Player {
     }
 
     setNeedBarValue(identifier, value, options = {}) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['needs', 'statusEffects'], () => this.setNeedBarValue(identifier, value, options));
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.setNeedBarValue(identifier, value, options));
         if (identifier === undefined || identifier === null) {
             throw new Error('Need bar identifier is required');
@@ -6672,6 +7066,9 @@ class Player {
     }
 
     applyNeedBarChange(identifier, options = {}) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['needs', 'statusEffects'], () => this.applyNeedBarChange(identifier, options));
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.applyNeedBarChange(identifier, options));
         if (!identifier) {
             return null;
@@ -6944,6 +7341,9 @@ class Player {
      * Set player level
      */
     setLevel(level) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['needs', 'statusEffects'], () => this.setLevel(level));
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.setLevel(level));
         if (!Number.isInteger(level) || level < 1 || level > 20) {
             throw new Error('Player level must be an integer between 1 and 20');
@@ -6975,6 +7375,9 @@ class Player {
      * Set current health
      */
     setHealth(health) {
+        if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
+            return this.#commitActorContextPaths(['needs', 'statusEffects'], () => this.setHealth(health));
+        }
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.setHealth(health));
         this.#flushNeedMutationHealth();
         const numericHealth = Player.#normalizeHealthValue(health);
@@ -7727,7 +8130,9 @@ class Player {
 
     removeInventoryItem(thingLike, options = {}) {
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.removeInventoryItem(thingLike, options));
-        return this.#removeInventoryThing(thingLike, options);
+        const resolved = this.#resolveThing(thingLike);
+        return require('./ItemPlacementContext.js').runPlacement(resolved, [],
+            () => this.#removeInventoryThing(thingLike, options), { mergeStacks: false });
     }
 
     hasInventoryItem(thingLike) {
@@ -7743,14 +8148,18 @@ class Player {
         if (this.#inventory.size === 0) {
             return;
         }
+        return require('./ItemPlacementContext.js').runAffectedItems([...this.#inventory], () => {
         this.#inventory.clear();
         this.#syncGearWithInventory();
         this.#syncModStateWithInventory({ action: 'clear' });
         this.#lastUpdated = new Date().toISOString();
+        });
     }
 
     setInventory(items = []) {
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.setInventory(items));
+        const affected = [...this.#inventory, ...(Array.isArray(items) ? items : []).map(entry => this.#resolveThing(entry)).filter(Boolean)];
+        return require('./ItemPlacementContext.js').runAffectedItems(affected, () => {
         this.#inventory.clear();
         if (Array.isArray(items)) {
             for (const entry of items) {
@@ -7761,6 +8170,7 @@ class Player {
         this.#syncModStateWithInventory({ action: 'set' });
         this.#lastUpdated = new Date().toISOString();
         return this.getInventoryItems();
+        });
     }
 
     captureInventoryOrderRollback() {
@@ -8323,6 +8733,9 @@ class Player {
         }
         const numeric = Number(value);
         const resolved = Number.isFinite(numeric) ? numeric : 1;
+        if (this.#skills.get(trimmed) === resolved) return true;
+        if (!this.#contextMutationDepth) return this.#commitActorContextPaths(['skills'],
+            () => this.setSkillValue(trimmed, resolved));
         this.#skills.set(trimmed, resolved);
         this.#lastUpdated = new Date().toISOString();
         return true;
@@ -8372,24 +8785,32 @@ class Player {
     }
 
     setCurrency(value) {
+        this.#retryContextNotification();
         const numeric = Number(value);
         if (!Number.isFinite(numeric)) {
             throw new Error('Currency must be a finite number');
         }
 
         const sanitized = Math.max(0, Math.floor(numeric));
+        if (!this.#contextMutationDepth && this === Globals.currentPlayer && sanitized !== this.#currency) {
+            return this.#commitActorContextPaths(['currency'], () => this.setCurrency(sanitized));
+        }
         this.#currency = sanitized;
         this.#lastUpdated = new Date().toISOString();
         return this.#currency;
     }
 
     adjustCurrency(delta) {
+        this.#retryContextNotification();
         const numeric = Number(delta);
         if (!Number.isFinite(numeric)) {
             return this.#currency;
         }
 
         const updated = Math.max(0, Math.floor(this.#currency + numeric));
+        if (!this.#contextMutationDepth && this === Globals.currentPlayer && updated !== this.#currency) {
+            return this.#commitActorContextPaths(['currency'], () => this.adjustCurrency(numeric));
+        }
         this.#currency = updated;
         this.#lastUpdated = new Date().toISOString();
         return this.#currency;

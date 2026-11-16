@@ -185,6 +185,8 @@ Duration data is minute-canonical. `minHours`/`maxHours`, `durationHours`, `next
 ## Vehicle Regions
 A region represents a vehicle when `vehicleInfo` is present. `vehicleInfo` uses the canonical `VehicleInfo` shape: `terrainTypes`, `icon`, `currentDestination`, `pendingDestination`, `destinations`, `ETA`, `departureTime`, and `vehicleExitId`.
 
+The current player's region-vehicle `vehicleInfo`, name, and description setters publish the focused native `world.vehicle` context component through the Region's existing stable notification receipt. Clearing region vehicle info exposes a location vehicle when one is installed at the player's location; the context projection follows that native getter precedence.
+
 Region vehicles participate in:
 
 - `Player.currentVehicle`, which exposes computed trip state for prompts (`isUnderway`, `hasArrived`, `isArriving`, destination, remaining minutes, and formatted remaining time).

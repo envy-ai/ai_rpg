@@ -93,6 +93,7 @@ function createEventNeedTickFixture() {
     Globals.currentPlayer = player;
 
     Events.initialize({
+        players: new Map([[player.id, player]]),
         getConfig: () => Globals.config,
         getCurrentPlayer: () => player,
         currentPlayer: player,

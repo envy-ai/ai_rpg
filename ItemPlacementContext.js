@@ -38,9 +38,10 @@ function committedNotificationError(record, cause) {
 }
 function retryPending() {
   if (!pending) return false;
-  const { record, input, capture } = pending;
+  const { record, capture } = pending;
   try {
-    globals().queueContextUpdate(input);
+    if (!pending.input) pending.input = inputFor(record, finalChanges(record));
+    globals().queueContextUpdate(pending.input);
     globals().releaseContextBeforeChange(capture);
     globals().getTurnPromptContext()?.releaseOperationReceipts([record.operationId]);
     pending = null;
@@ -54,19 +55,39 @@ function captureItem(record, id) {
   record.captured.set(id, capture);
   record.beforeScopes.set(id, scope);
 }
-function runPlacement(source, candidates, mutate, { mergeStacks = true } = {}) {
+function finalChanges(record) {
+  const Globals = globals();
+  const changes = [];
+  for (const id of new Set([...record.sourceIds, ...record.keeperIds])) {
+    const final = itemChange(id);
+    const recipient = final.type === 'entity'
+      ? final.set.find(entry => entry.path === 'holderId')?.value : null;
+    const prior = record.beforeScopes.get(id);
+    if (recipient && Globals.isContextEntityPending?.('npc', recipient)
+      && prior?.kind === 'holder' && prior.holderId !== recipient) {
+      changes.push({ type: 'remove', projection: 'item', id });
+    }
+    changes.push(final);
+  }
+  return changes;
+}
+function runPlacement(source, candidates, mutate, { mergeStacks = true, affectedSources = [] } = {}) {
   if (typeof mutate !== 'function') throw new TypeError('Item placement needs its complete native mutation callback.');
   const Globals = globals();
-  if (!Globals.contextPublicationReady || !source?.id) return mutate();
+  if (!Globals.contextPublicationReady || !source?.id || thing(source.id) !== source) return mutate();
   if (!Array.isArray(candidates)) throw new TypeError('Native placement merge candidates must be a list.');
+  if (!Array.isArray(affectedSources) || affectedSources.some(item => !item?.id)) {
+    throw new TypeError('Native placement affected sources must be resolved Things with canonical IDs.');
+  }
+  const sources = [...new Map([source, ...affectedSources].map(item => [item.id, item])).values()];
   if (active) {
-    if (source?.id) {
-      captureItem(active, source.id);
-      active.sourceIds.add(source.id);
-      if (mergeStacks) {
-        const keeper = require('./Thing.js').findMergeTarget(source, candidates);
-        if (keeper) { captureItem(active, keeper.id); active.keeperIds.add(keeper.id); }
-      }
+    for (const item of sources) {
+      captureItem(active, item.id);
+      active.sourceIds.add(item.id);
+    }
+    if (mergeStacks) {
+      const keeper = require('./Thing.js').findMergeTarget(source, candidates);
+      if (keeper) { captureItem(active, keeper.id); active.keeperIds.add(keeper.id); }
     }
     return mutate();
   }
@@ -75,9 +96,9 @@ function runPlacement(source, candidates, mutate, { mergeStacks = true } = {}) {
   if (!owner) throw new Error('Native item placement needs an installed context runtime.');
   const record = { runtimeGeneration: owner.runtimeGeneration,
     operationId: IdGenerator.nextSequential('context_item_placement'), operationVersion: '1',
-    sourceIds: new Set([source.id]), keeperIds: new Set(), captured: new Map(), beforeScopes: new Map() };
+    sourceIds: new Set(sources.map(item => item.id)), keeperIds: new Set(), captured: new Map(), beforeScopes: new Map() };
   try {
-    captureItem(record, source.id);
+    for (const item of sources) captureItem(record, item.id);
     if (mergeStacks) {
       const keeper = require('./Thing.js').findMergeTarget(source, candidates);
       if (keeper) { captureItem(record, keeper.id); record.keeperIds.add(keeper.id); }
@@ -98,21 +119,8 @@ function runPlacement(source, candidates, mutate, { mergeStacks = true } = {}) {
   }
   catch (error) { mutationError = error; }
   finally { active = previous; }
-  const changes = [];
-  for (const id of new Set([...record.sourceIds, ...record.keeperIds])) {
-    const final = itemChange(id);
-    const recipient = final.type === 'entity'
-      ? final.set.find(entry => entry.path === 'holderId')?.value : null;
-    const prior = record.beforeScopes.get(id);
-    if (recipient && Globals.isContextEntityPending?.('npc', recipient)
-      && prior?.kind === 'holder' && prior.holderId !== recipient) {
-      changes.push({ type: 'remove', projection: 'item', id });
-    }
-    changes.push(final);
-  }
-  const finalInput = inputFor(record, changes);
   const sourceCapture = record.captured.get(source.id);
-  pending = { record, input: finalInput, capture: sourceCapture };
+  pending = { record, input: null, capture: sourceCapture };
   try { retryPending(); }
   catch (notificationError) {
     if (mutationError) {
@@ -126,6 +134,14 @@ function runPlacement(source, candidates, mutate, { mergeStacks = true } = {}) {
   }
   if (mutationError) throw mutationError;
   return result;
+}
+function runAffectedItems(sources, mutate) {
+  if (!Array.isArray(sources)) throw new TypeError('Native affected item list must be an array.');
+  if (typeof mutate !== 'function') throw new TypeError('Native affected item boundary needs a callback.');
+  const unique = [...new Map(sources.filter(item => item?.id && thing(item.id) === item)
+    .map(item => [item.id, item])).values()];
+  if (!unique.length) return mutate();
+  return runPlacement(unique[0], [], mutate, { mergeStacks: false, affectedSources: unique.slice(1) });
 }
 function beforeMerge(source, keeper, candidates) {
   if (!source?.id || !keeper?.id) return;
@@ -149,4 +165,4 @@ function resetRuntime() {
   pending = null;
 }
 
-module.exports = Object.freeze({ runPlacement, runStandaloneMerge, retryPending, resetRuntime });
+module.exports = Object.freeze({ runPlacement, runAffectedItems, runStandaloneMerge, retryPending, resetRuntime });

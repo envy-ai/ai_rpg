@@ -154,6 +154,7 @@ class Tracker {
     try {
       Globals.queueContextUpdate(pending.input);
       Globals.releaseContextBeforeChange(pending.capture);
+      Globals.releaseSettledContextOperationReceipt(pending.input);
       Tracker.#pendingContextNotifications.delete(id);
     } catch (cause) {
       const error = new Error(`Tracker ${id} committed, but its context notification failed: ${cause.message}`, { cause });

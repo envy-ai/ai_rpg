@@ -1,0 +1,10 @@
+# BaseContextMarkdownRows
+
+`BaseContextMarkdownRows.projectMarkdownRows` splits the already rendered native base field into source keyed rows for the frozen turn journal. `BaseContextProjection` supplies one scoped target DTO, its rendered field, the active Nunjucks environment, and the ordinary base context. No world scan or extra model call occurs.
+
+Actor skills, abilities, technique summaries, needs, outgoing and reciprocal relationships, and inventory use stable native IDs or names plus canonical source values. Generated short descriptions are excluded from comparison values, so a representation refinement appears in the next admitted turn rather than as a current turn update. Changed or removed rows leave unchanged siblings out of the journal. The adapter preserves the native parent section and row separator.
+
+Portable inventory and scene item rows use `ItemContextProjection.render` on the same scoped item groups that the ordinary base renders. Coverage is per actual Thing ID. The formatter supplies keyed native name, variant, count, value, description, charge and state terms; an existing member edit emits only its changed terms, while a newly represented member receives one native member block. Short mode comparison excludes mechanics the ordinary compact row omits and ignores generated short-description refinements. Container child deltas omit unchanged siblings, and installed module changes name only added or removed IDs. Full v3 item edits use the formatter's XML fields for the affected member. Legacy item and ability branches extract their native XML or short line rows. A row count, identity, or format mismatch raises an error instead of substituting raw saved data.
+Legacy short item rows also retain their rendered native quantity, charge, rarity, level, value, description, equip, and container terms. A later actor or location row update emits the changed term with item identity instead of replaying the full line after a child item notification.
+
+See [BaseContextProjection](BaseContextProjection.md) and the [operative frozen context plan](../superpowers/plans/2026-11-16-frozen-base-context-append-only-updates.md).

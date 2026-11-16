@@ -11,6 +11,7 @@ const { parseTechniqueXmlValue } = require('./TechniqueXml.js');
 const { writeTechniqueXmlValue } = require('./TechniqueXml.js');
 const { XMLSerializer } = require('@xmldom/xmldom');
 const { statusEffectXmlSchema } = require('./StatusEffectXml.js');
+const contextCommitState = new WeakMap();
 const clone = value => structuredClone(value);
 const emptyMechanics = effect => ['attributes', 'skills', 'needBars', 'techniqueGrants', 'needBarMaximums'].every(key => (effect[key] === undefined || (Array.isArray(effect[key]) && !effect[key].length)))
     && (effect.maxHealthPercent === undefined || effect.maxHealthPercent === 0);
@@ -111,6 +112,24 @@ function parseRepairResponse(response, candidates) {
 }
 
 function applyRepairs(prepared) {
+    const Globals = require('./Globals.js');
+    const contextOwner = Globals.contextPublicationReady ? Globals.getTurnPromptContext() : null;
+    let commitState = contextOwner && contextCommitState.get(contextOwner);
+    if (contextOwner && !commitState) {
+        commitState = { version: 0, pending: null };
+        contextCommitState.set(contextOwner, commitState);
+    }
+    const requestFingerprint = contextOwner ? JSON.stringify(prepared.map(({ candidate, effect }) =>
+        [candidate.actorId, candidate.abilityId, candidate.statusId, effect, candidate.duplicates])) : null;
+    if (commitState?.pending) {
+        const pending = commitState.pending;
+        Globals.retryStagedContextUpdates(pending.identity);
+        commitState.pending = null;
+        if (pending.fingerprint === requestFingerprint) {
+            if (pending.rollbackFailure) throw pending.rollbackFailure;
+            return pending.result;
+        }
+    }
     const owners = new Map();
     for (const { candidate, effect } of prepared) {
         if (!owners.has(candidate.actorId)) owners.set(candidate.actorId, { actor: candidate.actor, baseline: candidate.baseline,
@@ -132,29 +151,62 @@ function applyRepairs(prepared) {
             if (normalized.duration !== -1 || normalized.needBars.length) throw new Error(`Ability ${ability.id} status ${effect.id} must be permanent and cannot have needBars.`);
         }
     }
-    const touched = [];
-    try {
+    let rollbackFailure = null;
+    const commit = () => {
+      const touched = [];
+      const restoreTimestamps = new Map();
+      try {
         for (const owner of owners.values()) {
             if (equal(owner.baseline.abilities, owner.abilities) && equal(owner.baseline.intrinsic, owner.intrinsic)) continue;
             touched.push(owner);
+            restoreTimestamps.set(owner, owner.actor.captureMutationTimestampRollback());
             owner.actor.withHealthRatioPreserved(() => {
                 if (!equal(owner.baseline.abilities, owner.abilities)) owner.actor.setAbilities(owner.abilities);
                 if (!equal(owner.baseline.intrinsic, owner.intrinsic)) owner.actor.setStatusEffects(owner.intrinsic);
             });
         }
-    } catch (error) {
+      } catch (error) {
         const failures = [];
         for (const owner of touched.reverse()) {
             for (const restore of [() => owner.actor.setAbilities(owner.baseline.abilities), () => owner.actor.setStatusEffects(owner.baseline.intrinsic), () => owner.actor.setHealth(owner.baseline.health)]) {
                 try { restore(); } catch (cause) { failures.push(cause); }
             }
         }
-        if (failures.length) throw new AggregateError([error, ...failures], `Status-effect repair failed and rollback was incomplete: ${error.message}`, { cause: error });
+        if (!failures.length) for (const restore of restoreTimestamps.values()) {
+            try { restore(); } catch (cause) { failures.push(cause); }
+        }
+        if (failures.length) {
+            rollbackFailure = new AggregateError([error, ...failures], `Status-effect repair failed and rollback was incomplete: ${error.message}`, { cause: error });
+            return null;
+        }
+        throw error;
+      }
+      const repaired = prepared.filter(entry => !equal(entry.candidate.existingEffect, entry.effect)).length;
+      return { inspected: prepared.length, repaired, unchanged: prepared.length - repaired,
+          duplicatesRemoved: prepared.reduce((sum, entry) => sum + entry.candidate.duplicates.length, 0), characters: owners.size };
+    };
+    if (!contextOwner) {
+        const result = commit();
+        if (rollbackFailure) throw rollbackFailure;
+        return result;
+    }
+    const identity = { runtimeGeneration: contextOwner.runtimeGeneration,
+        operationId: 'status_effect_repair', operationVersion: String(commitState.version + 1) };
+    try {
+        const result = Globals.withStagedContextUpdates(identity, commit);
+        commitState.version++;
+        if (rollbackFailure) throw rollbackFailure;
+        return result;
+    } catch (error) {
+        if (error.committedOperationId === identity.operationId) {
+            commitState.version++;
+            const repaired = prepared.filter(entry => !equal(entry.candidate.existingEffect, entry.effect)).length;
+            commitState.pending = { identity, fingerprint: requestFingerprint, rollbackFailure,
+                result: { inspected: prepared.length, repaired, unchanged: prepared.length - repaired,
+                    duplicatesRemoved: prepared.reduce((sum, entry) => sum + entry.candidate.duplicates.length, 0), characters: owners.size } };
+        }
         throw error;
     }
-    const repaired = prepared.filter(entry => !equal(entry.candidate.existingEffect, entry.effect)).length;
-    return { inspected: prepared.length, repaired, unchanged: prepared.length - repaired,
-        duplicatesRemoved: prepared.reduce((sum, entry) => sum + entry.candidate.duplicates.length, 0), characters: owners.size };
 }
 
 async function run({ actors = Player.getAll(), promptEnv, parseXMLTemplate, prepareBasePromptContext, config, clientId = null } = {}) {

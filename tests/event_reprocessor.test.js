@@ -263,6 +263,7 @@ test('API command context serializes replay and releases its gameplay locks', as
     const waiting = new Promise(resolve => { wake = resolve; });
     const context = {
         eventReprocessingInProgress: false, currentPlayer: { id: 'player1' },
+        RewardEventPresentation: require('../RewardEventPresentation.js'),
         scope: { isGameplayBusy: () => false },
         tryAcquirePlayerMoveLock: () => () => { releaseMove++; },
         trackActiveChatTurn: () => () => { releaseTurn++; },

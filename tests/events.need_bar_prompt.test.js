@@ -70,6 +70,7 @@ test('runEventChecks applies dedicated need-bar prompt changes with reason and i
     const previousBaseDir = Globals.baseDir;
     const previousConfig = Globals.config;
     const previousCurrentPlayer = Globals.currentPlayer;
+    const previousOwnershipService = Globals.characterOwnershipService;
     const previousChatCompletion = LLMClient.chatCompletion;
     const previousLogPrompt = LLMClient.logPrompt;
     const previousDeps = Events._deps;
@@ -96,6 +97,7 @@ test('runEventChecks applies dedicated need-bar prompt changes with reason and i
         name: 'Wanderer'
     });
     Globals.currentPlayer = player;
+    Globals.characterOwnershipService = new (require('../CharacterOwnershipService.js'))();
 
     const loggedPrefixes = [];
     const capturedPromptTypes = [];
@@ -110,6 +112,8 @@ test('runEventChecks applies dedicated need-bar prompt changes with reason and i
             if (typeof message === 'string' && message.includes('Identify only techniques whose completed learning')) return '<techniqueSelections/>';
             const payload = typeof message === 'string' ? JSON.parse(message) : {};
             capturedPromptTypes.push(payload.promptType || null);
+
+            if (payload.promptType === 'events-xml-rewards-v2') return '<events><inCombat><value>false</value></inCombat><anyQuestObjectivesCompleted><value>false</value></anyQuestObjectivesCompleted></events>';
 
             if (payload.promptType === 'need-bars') {
                 const responseText = `Planning:
@@ -172,9 +176,9 @@ test('runEventChecks applies dedicated need-bar prompt changes with reason and i
             getConfig: () => Globals.config
         });
 
-        const result = await Events.runEventChecks({
+        const result = await require('../EventReprocessor.js').runPass({ sourceEntryId: 'need-test', eventSectionKind: 'current' }, () => Events.runEventChecks({
             textToCheck: 'Wanderer swings a weapon at a skeleton and misses.'
-        });
+        }));
 
         assert.equal(Array.isArray(result?.needBarChanges), true);
         assert.equal(result.needBarChanges.length, 1);
@@ -208,6 +212,7 @@ test('runEventChecks applies dedicated need-bar prompt changes with reason and i
         Globals.baseDir = previousBaseDir;
         Globals.config = previousConfig;
         Globals.currentPlayer = previousCurrentPlayer;
+        Globals.characterOwnershipService = previousOwnershipService;
         Player.reloadDefinitionCaches({ refreshInstances: false });
         fs.rmSync(tempBaseDir, { recursive: true, force: true });
     }
@@ -260,5 +265,9 @@ test('standard and TinyBrain need-bar prompts both include shared collective mea
         assert.match(rendered, /narrative silence[\s\S]*not abstention/i);
         assert.match(rendered, /meal[\s\S]*all\/full[\s\S]*takes precedence over generic snack/i);
         assert.match(rendered, /do not require the prose to describe each person.s bite/i);
+        assert.match(rendered, /technique costs recorded in committedReceipt entries have already been applied/i);
+        assert.match(rendered, /match their character, technique, resource and operation identities/i);
+        assert.match(rendered, /not the current balance after later effects, recovery or capacity changes/i);
+        assert.match(rendered, /include separately established changes to the same resource from other events/i);
     }
 });

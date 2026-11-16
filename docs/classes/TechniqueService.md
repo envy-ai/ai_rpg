@@ -2,7 +2,21 @@
 
 `TechniqueService.js` owns saved-world disciplines, catalogue definitions, immutable action receipts, actor acquisition/improvement, source selection, and authoritative technique execution. It supports authored and weapon-based damage, healing, buffs/debuffs, teleportation, summons and resurrection through the existing combat and world systems.
 
-An accepted `commit(prepared)` action captures affected actor technique, status and death-flag components before its rollback-capable native mutation and queues their scoped projection after its durable receipt. Numeric health/need values and full technique mechanics stay out of this shared notification. If context delivery fails after commit, the operation retains its stable receipt ID and before-capture for `retryReceiptNotification`; replay does not execute mechanics again.
+An accepted `commit(prepared)` action captures affected actor technique, status and death-flag components before its rollback-capable native mutation and queues their scoped projection after its durable receipt. Full technique mechanics stay out of this shared notification. Exact paid costs are the focused numeric exception described below. If context delivery fails after commit, the operation retains its stable receipt ID, complete notification batch and before-capture for `retryReceiptNotification`; replay does not execute mechanics again.
+
+## Paid-cost context records
+
+Each positive cost in a newly committed use receipt adds one deterministic `evidence` change with `evidenceKind: 'native-receipt'` to that same context notification batch. [BaseContextProjection](BaseContextProjection.md) renders its escaped text as `<committedReceipt>`. For example:
+
+```xml
+<committedReceipt>Exis [char_exis] paid 130 Mana for Purifying Fire [technique_1]; at payment 1000 -&gt; 870 (need:mana; payment direction decrease; normal cost; operation use_1). Already applied; do not charge this cost again. These are payment-time values, not a statement of the current balance after other changes.</committedReceipt>
+```
+
+The text uses the committed receipt's actor/technique display names, stable IDs, operation identity, exact amount, previous/new values, resource identity, payment direction and normal/failure cost outcome. Need names are captured before the transaction; charge entries retain their exact item ID, unit and mode. Health, increasing and decreasing need payments, item charges and paid failure costs use the same path. Values are neither rounded nor reread from balances after later effects or capacity reconciliation.
+
+Eligibility is captured before mutation: the current player is eligible; NPCs must be visible, ready and in the native party or local scene scope reported by `Globals.resolveContextEntityScope`. Remote, hidden and pending NPC costs stay outside the shared journal. No payment evidence is published for zero/free costs, rejected preparation or rolled-back commits. Notification retries retain the exact batch and occurrence identities; distinct operations remain distinct. The existing no-epoch behavior is unchanged: such operations are included in the next base's current facts rather than replayed later as historical payment evidence. Saved receipts remain unchanged and hydration does not announce old payments.
+
+The shared `need-bars-guidance.njk` include tells both standard and TinyBrain need checks to recognize these already-applied payments, avoid a second charge for the same narrated attempt, and preserve separately established changes to the same resource. The records are built by code; no additional LLM call or response schema is involved.
 
 Accepted learning, discipline grants, personal improvement/reset, starting batches and quest technique rewards capture the affected actor's compact technique summary before native writes and publish after their accepted receipt or catalogue commit. Failed publication keeps the same operation identity for replay. Quest reward replay uses the committed technique receipt; it does not learn or upgrade a second time. Starting batches capture each affected actor before the first write and release all captures if the native batch rolls back. A canonical short-description edit finds actors whose current learned, equipment or status sources reference that definition, then publishes only their changed compact summaries under a transient per-definition revision.
 
@@ -19,7 +33,8 @@ short descriptions as well as icons. Preparation fingerprints and catalogue
 overwrite comparisons use the presentation-free projection, so concise-summary
 updates do not invalidate mechanical preparation or rewrite immutable revisions/receipts.
 The existing canonical object remains in prepared learning maps, preserving its
-new summary if that preparation later commits.
+new summary if that preparation later commits. Presentation-only refinement does
+not publish a mid-turn context update; the next admitted base captures it.
 
 `getAvailable` returns one row per known technique ID with both legacy
 `disciplineId` and all `disciplineIds`; consumers may display the same shared

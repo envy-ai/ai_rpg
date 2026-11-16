@@ -288,9 +288,10 @@
           stackOffset: this.nextStackOffset(40),
           element: null
         };
+        const recoveringCache = payload.recoverable === true && payload.kind === "cache";
         const { viewer, title, subtitle, content } = this.createPromptViewerShell({
           viewerState,
-          ariaLabel: `Failed prompt: ${payload.metadataLabel}`,
+          ariaLabel: `${recoveringCache ? "Cache error, continuing" : "Failed prompt"}: ${payload.metadataLabel}`,
           onClose: () => {
             this.destroyViewer(viewerState.element);
             this.promptFailureWindows.delete(payload.id);
@@ -298,7 +299,7 @@
         });
         viewer.classList.add("prompt-failure-viewer");
         viewer.dataset.failureId = payload.id;
-        title.textContent = "Prompt failed";
+        title.textContent = recoveringCache ? "Cache error (continuing)" : "Prompt failed";
         subtitle.textContent = payload.metadataLabel;
         const reason = document.createElement("p");
         reason.className = "prompt-failure-viewer__reason";

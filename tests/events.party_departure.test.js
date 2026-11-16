@@ -3,6 +3,12 @@ const assert = require('node:assert/strict');
 
 const Events = require('../Events.js');
 const Globals = require('../Globals.js');
+const Player = require('../Player.js');
+
+// These event fixtures use lightweight actor doubles with publication disabled.
+let nativeCapture;
+test.beforeEach(() => { nativeCapture = Player.captureNpcPlacementBefore; Player.captureNpcPlacementBefore = () => null; });
+test.afterEach(() => { Player.captureNpcPlacementBefore = nativeCapture; });
 
 function createLocation(id, name) {
     const npcIds = new Set();

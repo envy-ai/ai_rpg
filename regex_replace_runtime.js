@@ -1,3 +1,5 @@
+const Globals = require('./Globals.js');
+
 const SPECIAL_REGEX_REPLACE_SCOPES = new Set([
     'story',
     'memories',
@@ -109,6 +111,8 @@ function applyRegexReplace({
 
     const pendingMutations = [];
     const modifiedChatEntryIds = [];
+    const plannedHistoryEntries = [];
+    const committedHistoryEntries = [];
     const modifiedMemoryOwnerIds = new Set();
     const modifiedNpcIds = new Set();
     const modifiedLocationIds = new Set();
@@ -164,11 +168,14 @@ function applyRegexReplace({
                 value: entry.content,
                 apply: updatedValue => {
                     entry.content = updatedValue;
+                    delete entry.summary;
                     entry.lastEditedAt = new Date().toISOString();
+                    committedHistoryEntries.push(entry);
                 },
                 category: 'chat'
             });
             if (result) {
+                plannedHistoryEntries.push(entry);
                 modifiedChatEntries += 1;
                 if (entry.id) modifiedChatEntryIds.push(entry.id);
             }
@@ -267,9 +274,26 @@ function applyRegexReplace({
         }
     }
 
-    for (const applyMutation of pendingMutations) {
-        applyMutation();
+    const publishCorrections = Globals.contextPublicationReady && plannedHistoryEntries.length
+        ? Globals.prepareContextHistoryCorrections(plannedHistoryEntries) : null;
+    const errors = [];
+    try {
+        for (const applyMutation of pendingMutations) applyMutation();
+    } catch (error) { errors.push(error); }
+    if (publishCorrections) {
+        try {
+            if (committedHistoryEntries.length) {
+                const summaries = Globals.getSceneSummaries();
+                if (!summaries || typeof summaries.invalidateFromEntryIds !== 'function') {
+                    throw new Error('Scene summary store is unavailable for regex history edit recovery.');
+                }
+                summaries.invalidateFromEntryIds(committedHistoryEntries.map(entry => entry.id));
+            }
+            publishCorrections();
+        } catch (error) { errors.push(error); }
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, 'Regex replacement and committed history publication failed.', { cause: errors[0] });
 
     return {
         scope: normalizedScope || null,

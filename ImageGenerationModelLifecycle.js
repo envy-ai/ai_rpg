@@ -116,9 +116,15 @@ class ImageGenerationModelLifecycle {
         const errors = [];
         try {
             if (contextCache) {
-                const snapshot = await contextCache.save();
-                if (snapshot.saved) this.logger.log(`🧠 Saved Strata's held context before image rendering (${snapshot.tokens} tokens, ${snapshot.bytes} bytes).`);
-                else this.logger.log('🧠 Strata image context snapshot skipped: the engine has no complete held session to save.');
+                try {
+                    const snapshot = await contextCache.save();
+                    if (snapshot.saved) this.logger.log(`🧠 Saved Strata's held context before image rendering (${snapshot.tokens} tokens, ${snapshot.bytes} bytes).`);
+                    else this.logger.log('🧠 Strata image context snapshot skipped: the engine has no complete held session to save.');
+                } catch (error) {
+                    if (!StrataImageContextCache.isRecoverableError(error)) throw error;
+                    contextCache = null;
+                    LLMClient.recoverStrataCacheFailure(error, { phase: 'image-save' });
+                }
                 throwIfAborted(signal, 'Image model lifecycle cancelled after context save.');
             }
             const released = await strata.releaseForImages();
@@ -144,7 +150,11 @@ class ImageGenerationModelLifecycle {
             try {
                 await contextCache.restore();
                 this.logger.log('🧠 Restored Strata\'s held context from disk after image rendering.');
-            } catch (error) { errors.push(error); }
+            } catch (error) {
+                if (StrataImageContextCache.isRecoverableError(error)) {
+                    LLMClient.recoverStrataCacheFailure(error, { phase: 'image-restore' });
+                } else errors.push(error);
+            }
         }
         if (errors.length > 1) throw new AggregateError(errors, 'Strata image handoff failed; rendering and recovery errors are preserved.');
         if (errors.length === 1) throw errors[0];

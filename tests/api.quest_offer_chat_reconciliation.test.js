@@ -48,7 +48,8 @@ test('quest abandon seals only an existing allowed target', () => {
     const sealed = [];
     const quests = new Map([['q1', { id: 'q1', name: 'Quest' }], ['main', { id: 'main', name: 'Main', questLineId: 'line', completed: false }]]);
     const player = { getQuestById: id => quests.get(id), removeQuest: id => quests.delete(id) };
-    const context = { app: { delete(_path, fn) { handler = fn; } }, currentPlayer: player,
+    const context = { app: { delete(_path, fn) { handler = fn; } }, currentPlayer: player, withRewardGameplayOperation: fn => fn,
+        scope: { forgetQuestLargeItemDeliveries() {} },
         MainQuest: { getActive: () => ({ id: 'line', title: 'Plot' }) },
         sealQuestOfferDecisions: value => sealed.push(value.questId), serializeNpcForClient: () => ({}) };
     vm.createContext(context);
@@ -77,9 +78,11 @@ test('quest edit validates before sealing the exact edited quest', () => {
     const quest = new Quest({ name: 'Editable', originLocationLevel: 1, relativeLevel: 0 });
     try {
         const player = { getQuestById: id => id === quest.id ? quest : null };
-        const context = { app: { post(_path, fn) { handler = fn; } }, currentPlayer: player, Quest,
+        const context = { app: { post(_path, fn) { handler = fn; } }, currentPlayer: player, Quest, withRewardGameplayOperation: fn => fn,
+            require: require('node:module').createRequire(require.resolve('../api.js')),
+            players: new Map(), gameLocations: new Map(), scope: { resolveQuestRewardBenefitsInput(entries) { assert.equal(entries.length, 0); return []; } },
             questRewardBenefitRegistry: require('../QuestRewardBenefitRegistry.js').questRewardBenefitRegistry,
-            sealQuestOfferDecisions: value => sealed.push(value.questId), serializeNpcForClient: () => ({}) };
+            sealQuestOfferDecisions: value => sealed.push(value.questId), serializeNpcForClient: () => ({}), serializeQuestForClient: value => value.toJSON() };
         vm.createContext(context);
         const start = apiSource.indexOf("        app.post('/api/quest/edit'");
         const end = apiSource.indexOf("        app.post('/api/quests/:questId/complete'", start);

@@ -127,6 +127,7 @@ Behavior:
 - Clears matching `factionId` and faction standing entries from all players.
 - Clears matching `controllingFactionId` values from active locations and regions.
 - Removes the faction from the active factions map and the `Faction` static index.
+- Captures the faction and current-player rights before deletion, then publishes the actual scoped removal after the final native delete. A failed postcommit notification retains the exact operation for retry. If a native delete step fails, surviving partial rights/removal changes are published without claiming rollback; this endpoint's existing multi-entity mutation is not a native atomic transaction.
 
 ## PUT /api/player/factions/:id/standing
 

@@ -229,7 +229,7 @@ test('module context action history refreshes Adventure chat and Story Tools', (
 });
 
 test('items output in full in base context embed mod-contributed detail, and modules mod supplies installed modules', () => {
-    const baseContext = read('prompts/base-context.xml.njk');
+    const baseContext = read('prompts/_includes/base-context-macros.njk');
     const serverSource = read('server.js');
     const modSource = read('mods/modules/mod.js');
     const systemSource = read('mods/modules/ItemModuleSystem.js');

@@ -2411,6 +2411,7 @@ async function abortRuntimeWorkBeforeGameLoad({
     cancelPendingPlayerInputRequests,
     rejectQuestConfirmations,
     clearPlayerMoveLocks,
+    retireStrataSession,
     waitForContextWork = null,
     settleRuntimeTick = () => new Promise(resolve => setImmediate(resolve))
 } = {}) {
@@ -2424,6 +2425,7 @@ async function abortRuntimeWorkBeforeGameLoad({
         cancelPendingPlayerInputRequests,
         rejectQuestConfirmations,
         clearPlayerMoveLocks,
+        retireStrataSession,
         settleRuntimeTick
     };
     for (const [label, callback] of Object.entries(requiredCallbacks)) {
@@ -2474,6 +2476,7 @@ async function abortRuntimeWorkBeforeGameLoad({
     if (!imageCancellationOutcome.ok) {
         throw imageCancellationOutcome.error;
     }
+    await retireStrataSession();
 
     return {
         runtimeGenerationId,
@@ -2617,7 +2620,8 @@ module.exports = function registerApiRoutes(scope) {
                     playerInputCancellationCode
                 ),
                 rejectQuestConfirmations: cancellationReason => preserveQuestConfirmations ? 0 : questConfirmationManager.rejectAll(cancellationReason),
-                clearPlayerMoveLocks: () => activePlayerMoveLocks.clear()
+                clearPlayerMoveLocks: () => activePlayerMoveLocks.clear(),
+                retireStrataSession: () => LLMClient.retireStrataSessionForRuntimeReplacement()
                 });
             }}).then(() => cancellation);
         }
@@ -6463,6 +6467,21 @@ module.exports = function registerApiRoutes(scope) {
             returnDiagnostics = false,
             baseContextOverride = null
         } = {}) => {
+            if (Globals.config?.ai?.live_deslop === true) {
+                if (typeof prose !== 'string' || !prose.trim()) {
+                    throw new Error('Slop remover requires non-empty prose.');
+                }
+                if (returnDiagnostics) {
+                    return {
+                        text: prose,
+                        slopWords: [],
+                        slopRegexes: [],
+                        slopNgrams: [],
+                        ran: false
+                    };
+                }
+                return prose;
+            }
             return PromptAuditLog.runPrompt({ metadataLabel: 'slop_remover', kind: 'manual_retry' }, () =>
                 PromptAuditLog.runStage({ stage: 'slop-removal' }, async () => {
             const scrubber = Globals.scrubGeneratedBrackets;
@@ -8278,13 +8297,6 @@ module.exports = function registerApiRoutes(scope) {
                     : 0
             };
             Globals.setSaveMetadata(nextMetadata);
-            if (Globals.contextPublicationReady) Globals.queueContextUpdate({
-                runtimeGeneration: getContextRuntimeGeneration(),
-                operationId: `tonal-evaluation:${sourceRequestId || resultTurnCounter}`,
-                operationVersion: nextMetadata.tonalScaleEvaluationUpdatedAt,
-                changes: [{ type: 'guidance', guidanceKind: 'tonal-evaluation',
-                    sourceId: sourceRequestId || `tonal-evaluation:${resultTurnCounter}`, text: normalizedEvaluation }]
-            });
             return nextMetadata;
         }
 
@@ -8929,6 +8941,7 @@ module.exports = function registerApiRoutes(scope) {
             const originLocation = originLocationId
                 ? (gameLocations.get(originLocationId) || Location.get(originLocationId) || null)
                 : null;
+            return Player.withNpcPlacementContext(npc, () => {
             if (originLocation) {
                 if (typeof originLocation.removeNpcId === 'function') {
                     originLocation.removeNpcId(npc.id);
@@ -8971,6 +8984,7 @@ module.exports = function registerApiRoutes(scope) {
                 moved: true,
                 originLocation
             };
+            });
         }
 
         function getWhileYouWereAwayLocationThingIds(location) {
@@ -10806,6 +10820,7 @@ module.exports = function registerApiRoutes(scope) {
             const originLocation = originLocationId
                 ? (gameLocations.get(originLocationId) || Location.get(originLocationId) || null)
                 : null;
+            return Player.withNpcPlacementContext(npc, () => {
             if (originLocation) {
                 if (typeof originLocation.removeNpcId === 'function') {
                     originLocation.removeNpcId(npc.id);
@@ -10855,6 +10870,7 @@ module.exports = function registerApiRoutes(scope) {
                 `"${originLabel}" -> "${destinationRegionName} / ${destinationLabel}".`
             );
             return true;
+            });
         }
 
         function runAuditedBackgroundPrompt(metadataLabel, operation) {
@@ -11466,6 +11482,27 @@ module.exports = function registerApiRoutes(scope) {
             return persistCurrentSaveMetadata(metadata);
         }
 
+        let pendingTonalScaleContextNotification = null;
+        function retryPendingTonalScaleContextNotification() {
+            const pending = pendingTonalScaleContextNotification;
+            if (!pending) return false;
+            if (pending.input.runtimeGeneration !== Globals.getTurnPromptContext()?.runtimeGeneration) {
+                pendingTonalScaleContextNotification = null;
+                return false;
+            }
+            try {
+                Globals.queueContextUpdate(pending.input);
+                Globals.releaseSettledContextOperationReceipt(pending.input);
+                pendingTonalScaleContextNotification = null;
+            } catch (cause) {
+                const error = new Error(`Tonal evaluation ${pending.input.operationId} was stored, but its context notification failed: ${cause.message}`, { cause });
+                error.committedOperationId = pending.input.operationId;
+                throw error;
+            }
+            return true;
+        }
+        Globals.retryPendingTonalScaleContextNotification = retryPendingTonalScaleContextNotification;
+
         function updateTonalScaleEvaluationResultMetadata({
             evaluation,
             completedAt = null,
@@ -11476,6 +11513,7 @@ module.exports = function registerApiRoutes(scope) {
             if (!normalizedEvaluation) {
                 throw new Error('Tonal scale evaluation result cannot be empty.');
             }
+            retryPendingTonalScaleContextNotification();
             const currentMetadata = (typeof Globals.getSaveMetadata === 'function'
                 ? Globals.getSaveMetadata()
                 : Globals.saveMetadata) || null;
@@ -11504,6 +11542,16 @@ module.exports = function registerApiRoutes(scope) {
                 delete nextMetadata.tonalScaleEvaluationSourceRequestId;
             }
             Globals.setSaveMetadata(nextMetadata);
+            if (Globals.contextPublicationReady) {
+                const operationId = IdGenerator.nextSequential('tonal_evaluation_result');
+                pendingTonalScaleContextNotification = { input: {
+                    runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+                    operationId, operationVersion: 'committed',
+                    changes: [{ type: 'guidance', guidanceKind: 'tonal-evaluation',
+                        sourceId: sourceRequestId || operationId, text: normalizedEvaluation }]
+                } };
+                retryPendingTonalScaleContextNotification();
+            }
             return nextMetadata;
         }
 
@@ -11570,6 +11618,10 @@ module.exports = function registerApiRoutes(scope) {
                 model: requestOptions.model,
                 endpoint: requestOptions.endpoint
             });
+
+            if (getContextRuntimeGeneration() !== contextGeneration) {
+                throw new Error('The world changed while tonal evaluation was running; its result was not stored.');
+            }
 
             const completedAt = new Date().toISOString();
             const metadata = updateTonalScaleEvaluationResultMetadata({
@@ -18504,7 +18556,7 @@ module.exports = function registerApiRoutes(scope) {
                 regionEntryStub = null,
                 pendingRegionId = ''
             } = {}
-        ) => {
+        ) => Globals.runContextGeneration(async () => {
             let resolvedDestination = destinationLocation || null;
             if (!resolvedDestination) {
                 throw new Error('Travel prose destination could not be resolved.');
@@ -18590,7 +18642,7 @@ module.exports = function registerApiRoutes(scope) {
             }
 
             return resolvedDestination;
-        };
+        });
 
         const resolvePendingVehicleDestinationForArrival = async (
             pendingDestination,
@@ -20003,7 +20055,13 @@ module.exports = function registerApiRoutes(scope) {
                 if (shouldPropagatePlayerActionEventCheckError(travelMoveError)) {
                     throw travelMoveError;
                 }
-                throw new Error(`Failed to move for travel prose: ${travelMoveError.message || travelMoveError}`);
+                const failure = new Error(`Failed to move for travel prose: ${travelMoveError.message || travelMoveError}`, {
+                    cause: travelMoveError
+                });
+                for (const field of ['code', 'committedOperationId', 'committedMutationReceipts']) {
+                    if (travelMoveError[field] !== undefined) failure[field] = travelMoveError[field];
+                }
+                throw failure;
             }
 
             if (!shouldSplitEventChecks) {
@@ -28712,7 +28770,9 @@ module.exports = function registerApiRoutes(scope) {
                             || travelMetadata?.exit?.destinationIsRegionEntryStub);
 
                         if (!destinationIsNew) {
+                            const publishCorrection = Globals.prepareContextHistoryCorrections([priorEntry]);
                             chatHistory.pop();
+                            publishCorrection({ removed: true });
                             if (Array.isArray(newChatEntries) && newChatEntries.length > 0) {
                                 const lastCollectorEntry = newChatEntries[newChatEntries.length - 1];
                                 if (lastCollectorEntry && priorEntry && lastCollectorEntry.id === priorEntry.id) {
@@ -29152,7 +29212,7 @@ module.exports = function registerApiRoutes(scope) {
                         role: 'assistant',
                         content: rejectionReason,
                         locationId: rejectionLocationId
-                    }, newChatEntries, rejectionLocationId);
+                    }, newChatEntries, rejectionLocationId, { completesUserInput: true });
 
                     if (attackContextForPlausibility?.summary) {
                         recordAttackCheckEntry({
@@ -29735,7 +29795,7 @@ module.exports = function registerApiRoutes(scope) {
                         content: responseData.response,
                         type: 'player-action',
                         locationId: forcedEventLocationId
-                    }, newChatEntries, forcedEventLocationId);
+                    }, newChatEntries, forcedEventLocationId, { completesUserInput: true });
 
                     try {
                         await summarizeChatEntry(forcedEventEntry, { location, type: 'player-action' });
@@ -30455,7 +30515,7 @@ module.exports = function registerApiRoutes(scope) {
                         content: rejectionReason,
                         locationId: rejectionLocationId,
                         metadata: rejectionMetadata
-                    }, newChatEntries, rejectionLocationId);
+                    }, newChatEntries, rejectionLocationId, { completesUserInput: true });
                     markChatEntryExcludedFromBaseContextHistory(rejectionMessageEntry);
 
                     recordPlausibilityEntry({
@@ -30735,7 +30795,7 @@ module.exports = function registerApiRoutes(scope) {
                         };
                     }
                     const aiResponseEntry = shouldPersistGenericResponse
-                        ? pushChatEntry(responseEntryPayload, newChatEntries, aiResponseLocationId)
+                        ? pushChatEntry(responseEntryPayload, newChatEntries, aiResponseLocationId, { completesUserInput: true })
                         : null;
                     if (currentActionIsTravel) {
                         travelAssistantEntry = aiResponseEntry;
@@ -31217,12 +31277,7 @@ module.exports = function registerApiRoutes(scope) {
                                 stream.complete({ hasNpcTurns: false, eventsSkipped: true });
                                 return respondDirect(200, filterHiddenNotesForAdventurePayload(responseData));
                             }
-                            if (skipMaintenanceForQuestError(eventError)) {
-                                throw eventError;
-                            }
-                            recordTurnContextError(eventError, requestRuntimeGenerationId);
-                            console.warn('Failed to run event checks:', eventError.message);
-                            console.debug(eventError);
+                            throw eventError;
                         }
                         if (!playerMovementSummary && eventResult?.playerMovementParticipants) {
                             playerMovementSummary = {
@@ -32422,6 +32477,10 @@ module.exports = function registerApiRoutes(scope) {
             } catch (error) {
                 console.error('Chat API error:', error);
 
+                PromptFailureReporter.reportIndependent(error, {
+                    metadataLabel: 'turn_postprocessing', kind: 'gameplay'
+                });
+
                 const committedMutationReceipts = Array.isArray(error.committedMutationReceipts)
                     ? error.committedMutationReceipts.map(receipt => JSON.parse(JSON.stringify(receipt)))
                     : [];
@@ -33382,9 +33441,11 @@ module.exports = function registerApiRoutes(scope) {
         app.delete('/api/chat/history', withRewardGameplayOperation((req, res) => {
             if (currentPlayer) scope.assertNoPendingLargeItemDelivery(req);
             if (currentPlayer) scope.detachTerminalLargeItemDeliveryChatEntries(chatHistory.map(entry => entry.id));
+            const publishCorrections = Globals.prepareContextHistoryCorrections(chatHistory);
             chatHistory = [];
             scope.markLargeItemDeliveryChatDirty();
             invalidateSceneSummariesForDeletedHistoryEntries('clearing chat history');
+            publishCorrections({ removed: true });
             res.json({
                 message: 'Chat history cleared',
                 count: chatHistory.length
@@ -33438,7 +33499,9 @@ module.exports = function registerApiRoutes(scope) {
             if (entry.type === 'quest-large-item-delivery') {
                 throw Object.assign(new Error('Delivery choice cards are server-owned; use Deliver or Decline to resolve this reward.'), { status: 409 });
             }
+            const publishCorrection = Globals.prepareContextHistoryCorrections([entry]);
             entry.content = content;
+            delete entry.summary;
             entry.lastEditedAt = new Date().toISOString();
             Globals.notifySlopHistoryChanged?.();
 
@@ -33446,6 +33509,12 @@ module.exports = function registerApiRoutes(scope) {
                 entry.summaryItems = [];
                 entry.summaryTitle = entry.summaryTitle || 'Event Summary';
             }
+            const sceneSummaries = Globals.getSceneSummaries();
+            if (!sceneSummaries || typeof sceneSummaries.invalidateFromEntryIds !== 'function') {
+                throw new Error('Scene summary store is unavailable for chat-history edit recovery.');
+            }
+            sceneSummaries.invalidateFromEntryIds([entry.id]);
+            publishCorrection();
 
             res.json(filterHiddenNotesForAdventurePayload({
                 success: true,
@@ -33500,6 +33569,8 @@ module.exports = function registerApiRoutes(scope) {
             if (protectedDelivery) {
                 throw Object.assign(new Error('Resolve the pending large-item delivery before deleting its choice card or parent message.'), { status: 409 });
             }
+            const publishCorrections = Globals.prepareContextHistoryCorrections(
+                chatHistory.filter(entry => removedTreeIds.has(entry.id)));
             if (currentPlayer) scope.detachTerminalLargeItemDeliveryChatEntries([...removedTreeIds]);
             const [removed] = chatHistory.splice(index, 1);
 
@@ -33540,6 +33611,8 @@ module.exports = function registerApiRoutes(scope) {
             invalidateSceneSummariesForDeletedHistoryEntries('manually deleting a chat item');
             scope.markLargeItemDeliveryChatDirty();
             Globals.notifySlopHistoryChanged?.();
+
+            publishCorrections({ removed: true });
 
             res.json(filterHiddenNotesForAdventurePayload({
                 success: true,
@@ -38159,44 +38232,9 @@ module.exports = function registerApiRoutes(scope) {
                         : null;
                     const originLocation = resolveLocationById(originLocationId);
 
-                    let effectiveDestinationLocation = destinationLocation;
-                    if (effectiveDestinationLocation.isStub) {
-                        if (effectiveDestinationLocation.stubMetadata?.isRegionEntryStub) {
-                            // Region entry stubs expand the whole stubbed region.
-                            if (typeof expandRegionEntryStub !== 'function') {
-                                return res.status(500).json({
-                                    success: false,
-                                    error: 'Region entry stub expansion is unavailable.'
-                                });
-                            }
-                            const expanded = await expandRegionEntryStub(effectiveDestinationLocation);
-                            if (!expanded) {
-                                return res.status(500).json({
-                                    success: false,
-                                    error: `Failed to expand the region for stubbed location '${effectiveDestinationLocation.name || effectiveDestinationLocation.id}'.`
-                                });
-                            }
-                            effectiveDestinationLocation = expanded;
-                        } else {
-                            if (typeof scheduleStubExpansion !== 'function') {
-                                return res.status(500).json({
-                                    success: false,
-                                    error: 'Location stub expansion is unavailable.'
-                                });
-                            }
-                            await scheduleStubExpansion(effectiveDestinationLocation, {});
-                            const refreshedDestination = resolveLocationById(effectiveDestinationLocation.id);
-                            if (refreshedDestination) {
-                                effectiveDestinationLocation = refreshedDestination;
-                            }
-                            if (effectiveDestinationLocation.isStub) {
-                                return res.status(500).json({
-                                    success: false,
-                                    error: `Location stub '${effectiveDestinationLocation.name || effectiveDestinationLocation.id}' is still stubbed after expansion.`
-                                });
-                            }
-                        }
-                    }
+                    const effectiveDestinationLocation = destinationLocation.isStub
+                        ? await ensuremoveTurnResultDestinationUnstubbed(destinationLocation)
+                        : destinationLocation;
 
                     if (originLocationId && originLocationId === effectiveDestinationLocation.id) {
                         return res.status(400).json({
@@ -38318,6 +38356,7 @@ module.exports = function registerApiRoutes(scope) {
 	                    })
 	                    : 0;
 
+                const commitFastTravelPlacement = () => {
                 if (originLocation && isNpc) {
                     if (typeof originLocation.removeNpcId === 'function') {
                         originLocation.removeNpcId(npcId);
@@ -38344,6 +38383,9 @@ module.exports = function registerApiRoutes(scope) {
                     Globals.recordPlayerArrivalVisitState(destinationLocation);
                 }
                 npc.setLocation(destinationLocation.id);
+                };
+                if (isNpc) Player.withNpcPlacementContext(npc, commitFastTravelPlacement);
+                else commitFastTravelPlacement();
                 let fastTravelMovementParticipants = null;
                 if (!isNpc) {
                     if (npc.currentLocation !== destinationLocation.id) {
@@ -40826,9 +40868,42 @@ module.exports = function registerApiRoutes(scope) {
             return quest;
         }
 
+        const pendingMainQuestContextNotifications = new WeakMap();
+        const mainQuestContextPending = owner => {
+            let records = pendingMainQuestContextNotifications.get(owner);
+            if (!records) {
+                records = new Set();
+                pendingMainQuestContextNotifications.set(owner, records);
+            }
+            return records;
+        };
+        const retryPendingMainQuestContextNotifications = () => {
+            const owner = Globals.getTurnPromptContext();
+            if (!owner) return 0;
+            let count = 0;
+            for (const pending of [...mainQuestContextPending(owner)]) {
+                if (pending.delivered) continue;
+                try {
+                    if (!pending.input) pending.input = pending.buildInput();
+                    Globals.queueContextUpdate(pending.input);
+                    Globals.releaseContextBeforeChange(pending.capture);
+                    Globals.releaseSettledContextOperationReceipt(pending.input);
+                    pending.delivered = true;
+                    mainQuestContextPending(owner).delete(pending);
+                    count++;
+                } catch (cause) {
+                    const error = new Error(`Main quest ${pending.identity.operationId} committed, but its context notification failed: ${cause.message}`, { cause });
+                    error.committedOperationId = pending.identity.operationId;
+                    throw error;
+                }
+            }
+            return count;
+        };
+        Globals.retryPendingMainQuestContextNotifications = retryPendingMainQuestContextNotifications;
         const withMainQuestContextUpdates = operation => {
             if (!Globals.contextPublicationReady) return operation();
-            return Globals.runContextGeneration(async () => {
+            return (async () => {
+                retryPendingMainQuestContextNotifications();
                 const owner = Globals.getTurnPromptContext();
                 const before = MainQuest.getActive();
                 const identity = { runtimeGeneration: owner.runtimeGeneration,
@@ -40838,25 +40913,65 @@ module.exports = function registerApiRoutes(scope) {
                 const errors = [];
                 let result;
                 try { result = await operation(); } catch (error) { errors.push(error); }
+                let captureRetained = false;
                 try {
                     // Existing native partial commits remain visible on failure;
                     // a failed new plot is not announced as fully initialized.
                     if (!errors.length || before) {
-                        const text = scope.renderMainQuestContext();
-                        Globals.queueContextUpdate({ ...identity, changes: text
-                            ? [{ type: 'guidance', guidanceKind: 'main-quest',
-                                sourceId: MainQuest.getActive()?.id || 'main-quest', text }]
-                            : [{ type: 'entity', projection: 'continuity', id: 'main-quest', set: [], remove: ['mainQuest'] }] });
+                        const acceptedMainQuestId = MainQuest.getActive()?.id || null;
+                        const pending = { identity, input: null, capture, delivered: false,
+                            buildInput: () => {
+                                const text = scope.renderMainQuestContext();
+                                if (acceptedMainQuestId && MainQuest.getActive()?.id !== acceptedMainQuestId) {
+                                    throw new Error('Main quest changed before its accepted guidance could be rendered.');
+                                }
+                                return { ...identity, changes: text
+                                    ? [{ type: 'guidance', guidanceKind: 'main-quest',
+                                        sourceId: acceptedMainQuestId || 'main-quest', text }]
+                                    : [{ type: 'entity', projection: 'continuity', id: 'main-quest', set: [], remove: ['mainQuest'] }] };
+                            } };
+                        mainQuestContextPending(owner).add(pending);
+                        captureRetained = true;
+                        retryPendingMainQuestContextNotifications();
+                    } else {
+                        Globals.releaseContextBeforeChange(capture);
+                        captureRetained = true;
                     }
-                } catch (error) { errors.push(error); }
-                try { Globals.releaseContextBeforeChange(capture); } catch (error) { errors.push(error); }
+                } catch (error) {
+                    errors.push(error);
+                    if (!captureRetained) {
+                        try { Globals.releaseContextBeforeChange(capture); }
+                        catch (releaseError) { errors.push(releaseError); }
+                    }
+                }
                 if (errors.length === 1) throw errors[0];
                 if (errors.length) throw new AggregateError(errors, 'Main quest operation and context publication failed.', { cause: errors[0] });
                 return result;
-            });
+            })();
         };
         const mainQuestRuntime = MainQuestService.createMainQuestRuntime({
             withContextUpdates: withMainQuestContextUpdates,
+            getTurnToken: () => currentTurnToken,
+            prepareCompletedTurnContext: mainQuest => {
+                if (!Globals.contextPublicationReady) return null;
+                const identity = { runtimeGeneration: getContextRuntimeGeneration(),
+                    operationId: IdGenerator.nextSequential('main_quest_prominence'), operationVersion: 'committed' };
+                const capture = Globals.captureContextBeforeChange({ ...identity,
+                    changes: [{ type: 'entity', projection: 'continuity', id: 'main-quest', set: [], remove: ['mainQuest'] }] });
+                let pending = null;
+                return () => {
+                    if (getContextRuntimeGeneration() !== identity.runtimeGeneration) {
+                        throw new Error('Main quest prominence publication belongs to a replaced world runtime.');
+                    }
+                    if (!pending) {
+                        pending = { identity, input: null, capture, delivered: false,
+                            buildInput: () => ({ ...identity, changes: [{ type: 'guidance', guidanceKind: 'main-quest',
+                                sourceId: mainQuest.id, text: scope.renderMainQuestContext() }] }) };
+                        mainQuestContextPending(Globals.getTurnPromptContext()).add(pending);
+                    }
+                    if (!pending.delivered) retryPendingMainQuestContextNotifications();
+                };
+            },
             assertCurrent: () => scope.assertRewardGameplayCurrent(),
             getConfig: () => Globals.config,
             getPlayer: () => currentPlayer,
@@ -41548,6 +41663,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         }));
 
+        const pendingFactionDeletionContexts = new WeakMap();
         app.delete('/api/factions/:id', withRewardGameplayOperation((req, res) => {
             try {
                 const factionId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
@@ -41557,6 +41673,33 @@ module.exports = function registerApiRoutes(scope) {
                         error: 'Faction id is required.'
                     });
                 }
+                const contextOwner = Globals.getTurnPromptContext();
+                if (Globals.contextPublicationReady && !contextOwner) {
+                    throw new Error('Faction deletion context publication requires the installed turn owner.');
+                }
+                let pendingFactionDeletionContext = contextOwner
+                    ? pendingFactionDeletionContexts.get(contextOwner) : null;
+                if (contextOwner && !pendingFactionDeletionContext) {
+                    pendingFactionDeletionContext = new Map();
+                    pendingFactionDeletionContexts.set(contextOwner, pendingFactionDeletionContext);
+                }
+                const retry = pendingFactionDeletionContext?.get(factionId);
+                if (retry) {
+                    if (retry.input.runtimeGeneration !== contextOwner.runtimeGeneration) {
+                        throw new Error(`Faction ${factionId} context retry belongs to another world runtime.`);
+                    }
+                    try {
+                        Globals.queueContextUpdate(retry.input);
+                        Globals.releaseContextBeforeChange(retry.capture);
+                        Globals.releaseSettledContextOperationReceipt(retry.input);
+                        pendingFactionDeletionContext.delete(factionId);
+                    } catch (cause) {
+                        const error = new Error(`Faction ${factionId} was changed, but its context notification retry failed: ${cause.message}`, { cause });
+                        error.committedOperationId = retry.input.operationId;
+                        throw error;
+                    }
+                    if (!retry.partial) return res.json({ success: true, removed: retry.removed });
+                }
                 const faction = factions.get(factionId);
                 if (!faction) {
                     return res.status(404).json({
@@ -41564,6 +41707,21 @@ module.exports = function registerApiRoutes(scope) {
                         error: `Faction "${factionId}" not found.`
                     });
                 }
+
+                const removed = serializeFactionForClient(faction);
+                const contextInput = Globals.contextPublicationReady ? {
+                    runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+                    operationId: IdGenerator.nextSequential('faction_delete_operation'),
+                    operationVersion: '1',
+                    changes: [
+                        { type: 'remove', projection: 'faction', id: factionId },
+                        { type: 'entity', projection: 'rights', id: Globals.currentPlayer?.id,
+                            set: [{ path: 'repeatableFavors', value: [] }] }
+                    ]
+                } : null;
+                const capture = contextInput ? Globals.captureContextBeforeChange(contextInput) : null;
+                let deleted = false;
+                try {
 
                 for (const otherFaction of factions.values()) {
                     if (!otherFaction || otherFaction.id === factionId) {
@@ -41616,9 +41774,45 @@ module.exports = function registerApiRoutes(scope) {
                     Faction.delete(factionId);
                 }
 
+                deleted = true;
+                } catch (mutationError) {
+                    if (contextInput) {
+                        const partial = { ...contextInput, changes: factions.has(factionId)
+                            ? contextInput.changes.filter(change => change.projection === 'rights')
+                            : contextInput.changes };
+                        try {
+                            Globals.queueContextUpdate(partial);
+                            Globals.releaseContextBeforeChange(capture);
+                            Globals.releaseSettledContextOperationReceipt(partial);
+                        } catch (publicationError) {
+                            pendingFactionDeletionContext.set(factionId, { input: partial, capture, removed,
+                                partial: true });
+                            throw new AggregateError([mutationError, publicationError],
+                                `Faction ${factionId} mutation failed and surviving changes could not be published.`,
+                                { cause: mutationError });
+                        }
+                    }
+                    throw mutationError;
+                }
+
+                if (contextInput && deleted) {
+                    pendingFactionDeletionContext.set(factionId, { input: contextInput, capture, removed,
+                        partial: false });
+                    try {
+                        Globals.queueContextUpdate(contextInput);
+                        Globals.releaseContextBeforeChange(capture);
+                        Globals.releaseSettledContextOperationReceipt(contextInput);
+                        pendingFactionDeletionContext.delete(factionId);
+                    } catch (cause) {
+                        const error = new Error(`Faction ${factionId} was deleted, but its context notification failed: ${cause.message}`, { cause });
+                        error.committedOperationId = contextInput.operationId;
+                        throw error;
+                    }
+                }
+
                 res.json({
                     success: true,
-                    removed: serializeFactionForClient(faction)
+                    removed
                 });
             } catch (error) {
                 console.error('Failed to delete faction:', error);
@@ -42021,33 +42215,13 @@ module.exports = function registerApiRoutes(scope) {
                 if (shouldExpandStubs && location.isStub && !rewardGameplayRuntime.current()) {
                     return withRewardGameplayOperation(inspectOrExpandLocation)(req, res);
                 }
-                if (shouldExpandStubs) {
-                    if (location.isStub && location.stubMetadata?.isRegionEntryStub) {
-                        try {
-                            const expanded = await expandRegionEntryStub(location);
-                            if (expanded) {
-                                location = expanded;
-                            }
-                        } catch (expansionError) {
-                            console.error('Failed to expand region entry stub:', expansionError);
-                            return res.status(500).json({
-                                success: false,
-                                error: `Failed to expand region: ${expansionError.message}`,
-                                trace: expansionError.stack || String(expansionError)
-                            });
-                        }
-                    }
-
-                    if (location.isStub && !location.stubMetadata?.isRegionEntryStub) {
-                        try {
-                            await scheduleStubExpansion(location);
-                            location = gameLocations.get(location.id) || location;
-                        } catch (expansionError) {
-                            return res.status(500).json({
-                                success: false,
-                                error: `Failed to expand location: ${expansionError.message}`
-                            });
-                        }
+                if (shouldExpandStubs && location.isStub) {
+                    try {
+                        location = await ensuremoveTurnResultDestinationUnstubbed(location);
+                    } catch (expansionError) {
+                        return res.status(500).json({ success: false,
+                            error: `Failed to expand location: ${expansionError.message}`,
+                            trace: expansionError.stack || String(expansionError) });
                     }
                 }
 
@@ -45520,36 +45694,13 @@ module.exports = function registerApiRoutes(scope) {
 
                 sealQuestOfferDecisions();
 
-                if (destinationLocation.isStub && destinationLocation.stubMetadata?.isRegionEntryStub) {
+                if (destinationLocation.isStub) {
                     try {
-                        const expanded = await expandRegionEntryStub(destinationLocation);
-                        if (expanded) {
-                            destinationLocation = expanded;
-                        } else {
-                            return res.status(500).json({
-                                success: false,
-                                error: 'Failed to generate destination region.'
-                            });
-                        }
+                        destinationLocation = await ensuremoveTurnResultDestinationUnstubbed(destinationLocation);
                     } catch (expansionError) {
-                        console.error('Failed to expand region entry stub:', expansionError);
-                        return res.status(500).json({
-                            success: false,
-                            error: `Failed to expand region: ${expansionError.message}`,
-                            trace: expansionError.stack || String(expansionError)
-                        });
-                    }
-                }
-
-                if (destinationLocation.isStub && !destinationLocation.stubMetadata?.isRegionEntryStub) {
-                    try {
-                        await scheduleStubExpansion(destinationLocation);
-                        destinationLocation = gameLocations.get(destinationLocation.id);
-                    } catch (expansionError) {
-                        return res.status(500).json({
-                            success: false,
-                            error: `Failed to expand destination location: ${expansionError.message}`
-                        });
+                        return res.status(500).json({ success: false,
+                            error: `Failed to expand destination: ${expansionError.message}`,
+                            trace: expansionError.stack || String(expansionError) });
                     }
                 }
 

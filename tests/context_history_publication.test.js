@@ -11,7 +11,8 @@ test('native final history projection excludes user/system diagnostics while rou
     const build = loadBuildBasePromptContext();
     const native = build().nativeHistoryProjection;
     const emitted = [];
-    const sandbox = { Globals: { contextPublicationReady: true, queueContextUpdate: input => emitted.push(input) },
+    const sandbox = { Globals: { contextPublicationReady: true, queueContextUpdate: input => emitted.push(input),
+        releaseContextBeforeChange() {}, releaseSettledContextOperationReceipt() {} },
         getNativeBaseContextProjection: () => ({}), nativeBaseHistoryProjection: native,
         contextHistoryVersions: new WeakMap(), pendingContextHistoryPublications: new Map(), deferredContextUserEntry: null, runtimeGenerationId: 'world_1', Error };
     vm.runInNewContext(`${source.slice(start, end)}\nglobalThis.publish = publishFinalContextHistoryEntry; globalThis.flush = flushPendingContextHistoryPublications;`, sandbox);

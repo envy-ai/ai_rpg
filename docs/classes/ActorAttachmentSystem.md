@@ -58,3 +58,10 @@ source ownership, item metadata, both characters' complete mod state and health.
 Recipient-owned installation failures restore the original attachment state and
 health. Original errors propagate; failed rollback adds its causes in an
 `AggregateError` rather than hiding a partial failure.
+
+When native base-context publication is active, installation holds the affected
+actor and item notifications through that existing rollback boundary. A complete
+rollback discards them. A rollback failure publishes the actual surviving scoped
+changes before propagating its `AggregateError`. If publication fails after the
+native commit, retrying the same installation input replays its committed context
+batch and result without moving or installing the item again.

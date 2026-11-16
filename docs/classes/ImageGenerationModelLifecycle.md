@@ -52,9 +52,11 @@ mode with [StrataImageContextCache](StrataImageContextCache.md): save the held
 conversation before shrinking, then restore it after ComfyUI cleanup and Strata
 VRAM recovery. All operations share the original exclusive gate. An acknowledged
 snapshot is restored after rendering failure, cancellation, or a shrink failure;
-every independent failure is preserved. A native typed no-complete-session
-refusal is logged explicitly and admits rendering without a disk snapshot. Other
-snapshot failures prevent rendering. The configured directory must match native
+every independent render/GPU/runtime failure is preserved. A native typed no-complete-session
+refusal is logged explicitly and admits rendering without a disk snapshot. Optional
+snapshot persistence failures open a recoverable cache diagnostic, abandon the
+in-memory receipt and admit rendering or finish recovery with a cache miss.
+Cancellation and runtime ownership/model identity failures still propagate. The configured directory must match native
 `slot_save_path`, and managed ownership is required. The directory preference is
 unused for unmanaged and RAM standby handoffs; their behavior is unchanged.
 Each independent image batch uses the installation's one stable disposable cache

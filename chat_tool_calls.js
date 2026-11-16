@@ -10692,6 +10692,8 @@ const createChatToolRuntime = ({
         }
 
         const oldContent = getHistoryEntrySearchText(target, { includeAllEntryTypes: true });
+        const publishCorrection = Globals.contextPublicationReady
+            ? Globals.prepareContextHistoryCorrections([target]) : null;
         target.content = content;
 
         const entryType = typeof target.type === 'string' ? target.type.trim().toLowerCase() : '';
@@ -10759,6 +10761,15 @@ const createChatToolRuntime = ({
                     ? target.type.trim()
                     : null
             };
+        }
+
+        if (publishCorrection) {
+            const summaries = Globals.getSceneSummaries();
+            if (!summaries || typeof summaries.invalidateFromEntryIds !== 'function') {
+                throw new Error('Scene summary store is unavailable for chat-log edit recovery.');
+            }
+            summaries.invalidateFromEntryIds([target.id]);
+            publishCorrection();
         }
 
         return {

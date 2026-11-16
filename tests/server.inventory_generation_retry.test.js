@@ -60,7 +60,7 @@ function loadRealThingParser() {
 
 function loadInventoryGenerator({ responses, retryAttempts = 1, mode = 'inventory', requestedItems = [], parseInventoryItems = null, planOverride = null, reuseSession = null, ownerLevel = 1, nativeScaling = false } = {}) {
     const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
-    const validatorStart = source.indexOf('function validateParsedThingCandidateBatch(');
+    const validatorStart = source.indexOf('function prepareParsedThingCandidateBatch(');
     const validatorEnd = source.indexOf('\nfunction itemReuseSeedXml', validatorStart);
     const generatorStart = source.indexOf('async function generateInventoryForCharacter(');
     const generatorEnd = source.indexOf('\nfunction restoreCharacterHealthToMaximum', generatorStart);
@@ -262,6 +262,8 @@ test('inventory rejects an unresolved portable family before committing or attac
 
 test('known inventory item uses native scaling once at the new owner level without a full-item completion', { concurrency: false }, async () => {
     const ItemReuseService = require('../ItemReuseService.js');
+    const previousConfig = Globals.config;
+    Globals.config = { ...previousConfig, formulas: { ...previousConfig?.formulas, items: { value: 'base_price' } } };
     let authorCalls = 0;
     const plan = [{ name: 'Iron Sword', description: 'A sword.', rarity: 'common', count: 1, relativeLevel: 0, itemOrScenery: 'item' }];
     const harness = loadInventoryGenerator({
@@ -292,7 +294,7 @@ test('known inventory item uses native scaling once at the new owner level witho
         assert.equal(created[0].metadata.properties, 'Iron');
         assert.equal(created[0].metadata.itemReuseFamilyName, 'Iron Sword');
         assert.ok(created[0].metadata.itemReuseFingerprint);
-    } finally { harness.cleanup(); }
+    } finally { harness.cleanup(); Globals.config = previousConfig; }
 });
 
 test('one rejected item response reports independent charge, duration and module errors without creating items', { concurrency: false }, async () => {

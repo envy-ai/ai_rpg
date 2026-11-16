@@ -253,6 +253,7 @@ test('player ability selection restores abilities, declines, and drafts when nex
     'authorNewAbilityAttachments',
     'config',
     'getActiveSettingSnapshot',
+    'Globals',
     `${executableApplySource}; return applyPlayerAbilitySelection;`
   )(
     async () => {
@@ -276,7 +277,8 @@ test('player ability selection restores abilities, declines, and drafts when nex
     name => (typeof name === 'string' ? name.trim().toLowerCase() : ''),
     async () => {},
     {},
-    () => ({})
+    () => ({}),
+    { contextPublicationReady: false }
   );
 
   await assert.rejects(
@@ -384,11 +386,11 @@ test('acceptance passes only selected saved drafts to attachment commit without 
   };
   let calls = 0, committed;
   const apply = new Function('resolvePlayerAbilitySelectionState', 'ensureUniqueAbilityNames', 'getCharacterAbilities',
-    'sortAbilitiesByLevelAndName', 'normalizeAbilityNameForLookup', 'authorNewAbilityAttachments', 'config', 'getActiveSettingSnapshot',
+    'sortAbilitiesByLevelAndName', 'normalizeAbilityNameForLookup', 'authorNewAbilityAttachments', 'config', 'getActiveSettingSnapshot', 'Globals',
     `${source.startsWith('async ') ? source : `async ${source}`}; return applyPlayerAbilitySelection;`)(
     async () => ++calls === 1 ? { pending: true, selection: { level: 2, requiredSelections: 1, optionsReady: true, options } } : { pending: false },
     () => {}, target => target.getAbilities(), value => value, name => name.trim().toLowerCase(),
-    async value => { committed = value; }, {}, () => ({}));
+    async value => { committed = value; }, {}, () => ({}), { contextPublicationReady: false });
   await apply(actor, { level: 2, selectedAbilityNames: ['Alpha'], declinedAbilityNames: ['Bravo'] });
   assert.deepEqual(committed.abilityIds, ['a']);
   assert.deepEqual(committed.draftsByAbilityId, { a: options[0].attachmentDraft });

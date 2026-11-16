@@ -86,6 +86,53 @@ function fixture(run) {
 }
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
 
+test('need threshold change rolls back without publication and publishes only after successful world mutation', () => fixture(() => {
+    const actor = new Player({ id: 'need-context-rollback', name: 'Need Tester', attributes: { strength: 10 } });
+    const previous = { player: Globals.currentPlayer, ready: Globals.contextPublicationReady, owner: Globals.getTurnPromptContext,
+        capture: Globals.captureContextBeforeChange, release: Globals.releaseContextBeforeChange, queue: Globals.queueContextUpdate,
+        installed: Globals.isContextEntityInstalled };
+    Globals.currentPlayer = actor; Globals.contextPublicationReady = true;
+    Globals.getTurnPromptContext = () => ({ runtimeGeneration: 'world_1' });
+    const events = [];
+    Globals.captureContextBeforeChange = () => { events.push('capture'); return 'capture'; };
+    Globals.releaseContextBeforeChange = () => events.push('release');
+    Globals.queueContextUpdate = input => events.push(input);
+    try {
+        Globals.isContextEntityInstalled = () => false;
+        actor.setNeedBarValue('rest', 0);
+        assert.equal(events.length, 0);
+        actor.setNeedBarValue('rest', 50);
+        Globals.isContextEntityInstalled = () => true;
+        assert.throws(() => Player.withNeedBarWorldMutation(() => {
+            actor.setNeedBarValue('rest', 0);
+            assert.equal(actor.getNeedBarValue('rest'), 0);
+            throw new Error('rollback threshold');
+        }, { settle: false }), /rollback threshold/);
+        assert.equal(actor.getNeedBarValue('rest'), 50);
+        assert.equal(actor.getStatusEffects().some(effect => effect.needBarSource?.barId === 'rest'), false);
+        assert.equal(events.some(event => typeof event === 'object'), false);
+        events.length = 0;
+        assert.throws(() => actor.withNeedBarMutation(() => {
+            actor.setNeedBarValue('rest', 0);
+            throw new Error('actor rollback');
+        }, { settle: false }), /actor rollback/);
+        assert.equal(actor.getNeedBarValue('rest'), 50);
+        assert.equal(events.some(event => typeof event === 'object'), false);
+        events.length = 0;
+        Player.withNeedBarWorldMutation(() => actor.setNeedBarValue('rest', 0), { settle: false });
+        assert.equal(actor.getNeedBarValue('rest'), 0);
+        assert.equal(actor.getStatusEffects().some(effect => effect.needBarSource?.barId === 'rest'), true);
+        const publications = events.filter(event => typeof event === 'object');
+        assert.equal(publications.length, 1);
+        const paths = publications[0].changes.flatMap(change => change.set?.map(field => field.path) || []);
+        assert.ok(paths.includes('needs') && paths.includes('statusEffects'), JSON.stringify(paths));
+    } finally {
+        Globals.currentPlayer = previous.player; Globals.contextPublicationReady = previous.ready; Globals.getTurnPromptContext = previous.owner;
+        Globals.captureContextBeforeChange = previous.capture; Globals.releaseContextBeforeChange = previous.release; Globals.queueContextUpdate = previous.queue;
+        Globals.isContextEntityInstalled = previous.installed;
+    }
+}));
+
 test('need-level effects switch at boundaries, stack, and never enter intrinsic saves', () => fixture(() => {
     const actor = new Player({ id: 'need-level-bands', name: 'Need Tester', attributes: { strength: 10 } });
     actor.setNeedBarValue('rest', 49.999);
@@ -226,3 +273,12 @@ test('world finalization rolls back all actors and publishes no warnings on a fa
     assert.deepEqual(warnings, [{ code: 'EXISTING' }]);
     assert.deepEqual([first, second].map(value => value.toJSON()), before);
 }));
+
+// These fixtures replace the active owner; release receipts through that same fixture owner.
+let savedContextReceiptRelease;
+test.beforeEach(() => {
+    const globals = require('../Globals.js');
+    savedContextReceiptRelease = globals.releaseSettledContextOperationReceipt;
+    globals.releaseSettledContextOperationReceipt = input => globals.getTurnPromptContext()?.releaseOperationReceipts?.([input.operationId]);
+});
+test.afterEach(() => { require('../Globals.js').releaseSettledContextOperationReceipt = savedContextReceiptRelease; });

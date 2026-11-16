@@ -29,6 +29,8 @@ Player-action base prompt records retain an authoritative `isDead` flag for loca
 
 This module deliberately does not recruit or dismiss anyone. Player-action event checks remain the authority for party-membership changes.
 
+Each complete non-party move uses `Player.withNpcPlacementContext` around the existing roster removal, actor move and destination insertion. Its notification sees the final authoritative holder/scene state. It adds no world rollback; if a native step fails after a surviving change, the original error is preserved and the actual remaining projection is published. Party travel retains its off-location invariant and separate membership semantics.
+
 `snapshotPlayerMovementParticipants(...)` classifies the names returned by a successful movement against the living party roster at that movement boundary. Its frozen result has the canonical player name, individually named non-party movers, and a `partyMoved` boolean. `formatPlayerMovementSummary(...)` turns that receipt plus the resolved destination name into one sentence: player first, non-party movers next, and `the party` last only when party movers exist. It uses an Oxford comma for three or more subjects and does not infer movers from the destination NPC list. The API writes this sentence into the persisted event summary that later base-context history reads.
 
 ## Follow-Up Watch Item

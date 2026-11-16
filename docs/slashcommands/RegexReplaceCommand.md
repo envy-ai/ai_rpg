@@ -34,6 +34,7 @@
   - Items and scenery: `description` and `shortDescription`.
 - Names, ids, aliases, image prompts/ids, type/classification fields, references, mechanics, and object-graph fields are never searched or changed.
 - Counts distinguish replacement occurrences, modified text values, messages, memories, entity fields, and unique entity owners.
+- Native history edits clear stale per-entry summaries and invalidate affected scene coverage. With a coherent installed context, both this command and the generic tool prepare only represented history corrections before mutation and publish actual committed changes afterward. If a later native field edit fails after some history edits survived, those surviving corrections are still published; independent errors retain their causes. Summary generation and history rollover do not use this correction path.
 - If nothing is edited, the command replies `No matches found for the given pattern.` and does not save or emit a refresh event.
 
 ## Persistence And Refresh

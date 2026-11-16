@@ -160,7 +160,7 @@ test('zero total location NPC hints skip the generation pipeline', async () => {
     const start = source.indexOf('async function generateLocationNPCs(');
     const end = source.indexOf('\nasync function generateRegionNPCs(', start);
     assert.ok(start >= 0 && end > start);
-    const context = { config: {}, Region: { get: () => null }, players: new Map(), currentPlayer: null,
+    const context = { runtimeGenerationId: 0, config: {}, Region: { get: () => null }, players: new Map(), currentPlayer: null,
         Utils, getAllPlayers: () => [], buildReservedActorNameSet: () => new Set(),
         renderLocationNpcPrompt: () => { throw new Error('zero hints must not render or call a model'); } };
     const generate = vm.runInNewContext(`${source.slice(start, end)}\ngenerateLocationNPCs`, context);

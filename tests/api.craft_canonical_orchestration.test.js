@@ -17,8 +17,13 @@ function loadExcerpt(context) {
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
     const start = source.indexOf('                // Level formula:');
     const end = source.indexOf('                const preservedIngredientEvents', start);
+    const fingerprintStart = source.indexOf('                const observedSources =');
+    const fingerprintEnd = source.indexOf('\n                const baseContext =', fingerprintStart);
+    const installedStart = source.indexOf('function isMeaningfulInstalledModuleReference(');
+    const installedEnd = source.indexOf('\nfunction getStandaloneInventoryItems(', installedStart);
     assert.ok(start >= 0 && end > start);
-    return vm.runInNewContext(`(async () => { ${source.slice(start, end)} return { createdThings }; })()`, context);
+    assert.ok(fingerprintStart >= 0 && fingerprintEnd > fingerprintStart);
+    return vm.runInNewContext(`${source.slice(installedStart, installedEnd)}\n(async () => { ${source.slice(fingerprintStart, fingerprintEnd)} ${source.slice(start, end)} return { createdThings }; })()`, context);
 }
 
 for (const { mode, failure } of ['craft', 'process', 'salvage', 'harvest'].map(mode => ({ mode })).concat([{ mode: 'craft', failure: 'family' }, { mode: 'craft', failure: 'placement' }])) test(`changed ${mode} orchestration ${failure || 'success'} waits for family and preserves atomicity`, async () => {
@@ -35,7 +40,7 @@ for (const { mode, failure } of ['craft', 'process', 'salvage', 'harvest'].map(m
         let resume, reached; const gate = new Promise(resolve => { resume = resolve; }); const waiting = new Promise(resolve => { reached = resolve; });
         const session = { assertCurrent() {}, commit() {}, async resolve(entry) { reached(); await gate; return failure === 'family' ? null : { ...entry, description: 'Forged metal.', unscaledAttributeBonuses: [] }; } };
         const rarity = Thing.getAllRarityDefinitions()[0].key;
-        const context = { currentPlayer: player, requestCraftActor: player, requestCraftEpoch: 1, getRuntimeGenerationId: () => 1,
+        const context = { currentPlayer: player, craftingActor: player, craftEpoch: 1, requestCraftActor: player, requestCraftEpoch: 1, getRuntimeGenerationId: () => 1,
             slotItems: [{ thing: input, quantity: 1 }], consumedThings: [input], consumedItems: [{ thingId: input.id, quantity: 1 }], consumedQuantities: new Map([[input.id, 1]]),
             selectedResult: { itemsRecovered: [{ name: 'Ingot', rarity, count: 1, relativeLevel: 0 }] },
             isSalvageAction: mode === 'salvage', isHarvestAction: mode === 'harvest', usesSelectedInputQuantities: mode === 'craft' || mode === 'process', effectiveCraftTargetType: mode === 'craft' ? 'item' : null, craftingMode: mode,

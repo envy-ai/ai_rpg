@@ -13,6 +13,7 @@ function loadRegionPayloadHelpers() {
 
     const functionSource = source.slice(start, end);
     const context = {
+        require: require('node:module').createRequire(require.resolve('../api.js')),
         Array,
         Boolean,
         Map,
@@ -21,12 +22,7 @@ function loadRegionPayloadHelpers() {
         regions: new Map()
     };
 
-    vm.createContext(context);
-    vm.runInContext(
-        `${functionSource}
-this.buildRegionApiPayload = buildRegionApiPayload;`,
-        context
-    );
+    context.buildRegionApiPayload = new Function('regions', 'require', `${functionSource}\nreturn buildRegionApiPayload;`)(context.regions, context.require);
 
     return context;
 }

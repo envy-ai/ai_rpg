@@ -59,6 +59,27 @@ function installFailureFixture() {
     };
 }
 
+test('recoverable cache failures each report their original stack without consuming terminal prompt ownership', async () => {
+    const fixture = installFailureFixture();
+    const first = new Error('snapshot save failed');
+    const second = new Error('snapshot restore failed');
+    const terminal = new Error('model transport failed');
+    try {
+        await assert.rejects(PromptFailureReporter.run({ metadataLabel: 'player_action', kind: 'completion' }, async () => {
+            PromptFailureReporter.reportRecoverable(first, { metadataLabel: 'strata_cache', kind: 'cache' });
+            PromptFailureReporter.reportRecoverable(second, { metadataLabel: 'strata_cache', kind: 'cache' });
+            throw terminal;
+        }), error => error === terminal);
+        assert.equal(fixture.events.length, 3);
+        assert.equal(new Set(fixture.events.map(event => event.id)).size, 3);
+        assert.deepEqual(fixture.events.map(event => event.recoverable === true), [true, true, false]);
+        assert.ok(fixture.events[0].stack.includes(first.stack));
+        assert.ok(fixture.events[1].stack.includes(second.stack));
+        assert.ok(fixture.events[2].stack.includes(terminal.stack));
+        assert.equal(fixture.events[2].metadataLabel, 'player_action');
+    } finally { fixture.restore(); }
+});
+
 function buildRunnerEnvironment() {
     const loader = new nunjucks.Loader();
     loader.getSource = (name) => {

@@ -182,6 +182,8 @@ function commitReviewedItemFamilyMigration({ draft, things, chatHistory, generat
     };
     let catalogueCommitted = false;
     const commitNativeTransaction = () => {
+    const migrationContextSlice = Globals.contextPublicationReady
+        ? Globals.captureMigrationContextStageSlice() : null;
     try {
         ItemCatalogue.commitFamilies(proposedFamilies);
         catalogueCommitted = true;
@@ -270,6 +272,16 @@ function commitReviewedItemFamilyMigration({ draft, things, chatHistory, generat
                 && (!Thing.getById(member.thingId) || !holderHas(member.holder, member.thingId))) {
                 fail(`things.${member.thingId}.holder`, 'A reviewed survivor left its original holder.', 'Do not move items across holders during migration.');
             }
+        }
+        if (migrationContextSlice) {
+            const retiredSources = [...new Set(plan.operations.merge.flatMap(operation => operation.sourceThingIds))];
+            for (const sourceId of retiredSources) {
+                if (Thing.getById(sourceId)) {
+                    fail(`operations.merge.${sourceId}`, 'A source Thing still exists after its reviewed stack retirement.',
+                        'Inspect the native merge before publishing its context result.');
+                }
+            }
+            Globals.finalizeMigrationSourceRetirements(migrationContextSlice, retiredSources);
         }
         return plan.receipt;
     } catch (error) {

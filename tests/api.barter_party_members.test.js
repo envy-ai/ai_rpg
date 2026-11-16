@@ -219,7 +219,7 @@ test('barter pricing retries strict parsing before applying any accepted-state m
     const retryIndex = pricingBlock.indexOf('runPromptWithParseRetries({');
     const parseIndex = pricingBlock.indexOf('parseBarterPricesResponse(response');
     const currencyIndex = pricingBlock.indexOf('npc.setCurrency(scaleBarterCurrency(parsed.merchantCurrency, currencyMultiplier))');
-    const stockIndex = pricingBlock.indexOf('applyGeneratedBarterStock(npc, parsed.newStock)');
+    const stockIndex = pricingBlock.indexOf('applyGeneratedBarterStock(npc, parsed.newStock,');
 
     assert.notEqual(retryIndex, -1);
     assert.ok(parseIndex > retryIndex);

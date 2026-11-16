@@ -3,6 +3,15 @@ const assert = require('node:assert/strict');
 const StrataImageContextCache = require('../StrataImageContextCache.js');
 const filename = StrataImageContextCache.installationFilename;
 
+test('cache diagnostics never classify cancellation or runtime ownership failures as recoverable', () => {
+    const diskError = StrataImageContextCache.cacheError(new Error('disk failure'));
+    const aborted = Object.assign(new Error('cancelled'), { name: 'AbortError' });
+    const ownership = Object.assign(new Error('runtime identity changed'), { code: 'STRATA_CONTEXT_CACHE_RUNTIME_IDENTITY' });
+    assert.equal(StrataImageContextCache.isRecoverableError(diskError), true);
+    assert.equal(StrataImageContextCache.isRecoverableError(StrataImageContextCache.cacheError(aborted)), false);
+    assert.equal(StrataImageContextCache.isRecoverableError(StrataImageContextCache.cacheError(ownership)), false);
+});
+
 function fixture() {
     const calls = [], state = { owner: { ownerId: 'owner', instanceId: 'instance', hostPid: 42, apiStarted: 8 }, inode: 3, size: 12, restoreTokens: 7, refusal: null, exists: false, dirUid: 100, dirMode: 0o700, fileUid: 100, fileMode: 0o600 };
     const fileSystem = {

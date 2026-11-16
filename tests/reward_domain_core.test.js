@@ -114,7 +114,8 @@ test('refill favor uses native charge receipt, rejects overfill and stale pool',
 test('individual favor grant commits atomically and replay does not recreate deleted access', () => {
     const Grants = require('../IndividualFavorGrants'); const Individual = require('../IndividualFavor');
     const snapshot = Identity.snapshot(); const grants = new Map();
-    const recipient = { id: 'grant-recipient', name: 'Hero', health: 10, getIndividualFavorGrant: id => grants.get(id) || null, grantIndividualFavor: (id, value) => grants.set(id, value), removeIndividualFavorGrant: id => grants.delete(id), removeFavorUsage: () => {} };
+    const recipient = { id: 'grant-recipient', name: 'Hero', health: 10, getIndividualFavorGrant: id => grants.get(id) || null, grantIndividualFavor: (id, value) => grants.set(id, value), removeIndividualFavorGrant: id => grants.delete(id), removeFavorUsage: () => {},
+        captureIndividualFavorAccessRollback() { const snapshot = new Map(grants); return () => { grants.clear(); for (const [id, value] of snapshot) grants.set(id, value); }; } };
     const provider = { id: 'grant-provider', name: 'Healer', health: 10 };
     const context = { player: recipient, providerKind: 'individual', operationId: 'individual-grant-test', source: { reason: 'Promised repeatable aid.' }, findActorById: id => id === recipient.id ? recipient : id === provider.id ? provider : null };
     try {

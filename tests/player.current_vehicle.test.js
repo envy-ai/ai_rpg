@@ -173,3 +173,53 @@ test('Player.currentVehicle exposes computed trip-state fields for prompts', () 
         }
     }
 });
+
+test('installed vehicle setters publish final vehicle and retry a committed region removal', () => {
+    const previous = { player: Globals.currentPlayer, config: Globals.config, ready: Globals.contextPublicationReady,
+        owner: Globals.getTurnPromptContext, capture: Globals.captureContextBeforeChange,
+        release: Globals.releaseContextBeforeChange, queue: Globals.queueContextUpdate,
+        settled: Globals.releaseSettledContextOperationReceipt };
+    Player.clearRuntimeRegistries(); Region.clear();
+    Globals.contextPublicationReady = false;
+    Globals.config = { ...previous.config, baseHealthPerLevel: 10 };
+    const region = new Region({ id: 'vehicle_context_region', name: 'Ship', description: 'A ship.' });
+    const location = new Location({ id: 'vehicle_context_room', name: 'Cabin', description: 'A cabin.', regionId: region.id });
+    const player = new Player({ id: 'vehicle_context_player', name: 'Hero', location: location.id });
+    Globals.currentPlayer = player;
+    const sent = [];
+    Globals.getTurnPromptContext = () => ({ runtimeGeneration: 1 });
+    Globals.captureContextBeforeChange = () => 'capture';
+    Globals.releaseContextBeforeChange = () => {};
+    Globals.releaseSettledContextOperationReceipt = () => {};
+    let fail = false;
+    Globals.queueContextUpdate = input => { sent.push({ input, kind: player.currentVehicle?.vehicleKind }); if (fail) { fail = false; throw new Error('append failed'); } };
+    Globals.contextPublicationReady = true;
+    try {
+        location.vehicleInfo = { pendingDestination: { rawText: 'Port|', regionName: 'Port' }, ETA: 100 };
+        assert.equal(player.currentVehicle.vehicleKind, 'location');
+        assert.equal(sent.at(-1).kind, 'location');
+        region.vehicleInfo = { pendingDestination: { rawText: 'Port|', regionName: 'Port' }, ETA: 120 };
+        assert.equal(player.currentVehicle.vehicleKind, 'region');
+        assert.equal(sent.at(-1).kind, 'region');
+        fail = true;
+        assert.throws(() => { region.vehicleInfo = null; }, /committed.*append failed/);
+        assert.equal(player.currentVehicle.vehicleKind, 'location');
+        const failed = sent.at(-1);
+        region.vehicleInfo = null;
+        const attempts = sent.filter(event => event.input.operationId === failed.input.operationId && event.input.operationVersion === failed.input.operationVersion);
+        assert.equal(attempts.length, 2);
+        const retried = attempts[1];
+        assert.equal(retried.input.operationId, failed.input.operationId);
+        assert.equal(retried.input.operationVersion, failed.input.operationVersion);
+        assert.equal(retried.kind, 'location');
+        location.vehicleInfo = null;
+        assert.equal(player.currentVehicle, null);
+        assert.deepEqual(sent.at(-1).input.changes[0].remove, ['vehicle']);
+    } finally {
+        Globals.contextPublicationReady = false; Globals.currentPlayer = previous.player; Globals.config = previous.config;
+        Globals.getTurnPromptContext = previous.owner; Globals.captureContextBeforeChange = previous.capture;
+        Globals.releaseContextBeforeChange = previous.release; Globals.queueContextUpdate = previous.queue;
+        Globals.releaseSettledContextOperationReceipt = previous.settled; Globals.contextPublicationReady = previous.ready;
+        Player.clearRuntimeRegistries(); Location.removeFromIndex(location); Region.clear();
+    }
+});

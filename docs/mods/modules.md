@@ -7,6 +7,7 @@
 - `slotTypes` is a positive row-edited list of `{ id, label, description }`. Slot type ids start with a letter and contain only letters, numbers, underscores, or hyphens; ids are unique case-insensitively.
 - Labels default to the id, descriptions default to an empty string, and blank/null settings resolve to the default module slot type.
 - Presets live in `mods/modules/presets.yaml`: Module, Crystal, Mod, and Materia. The `modules` preset id is the required default used during mod registration, so it must remain present.
+- Runtime module labels and slot types read the live setting through the inherited `scope.currentSetting` accessor and `SettingInfo.getModSetting(...)`, avoiding full world-profile snapshots. An explicit `context.setting` still takes precedence and may be a live setting or a serialized prompt snapshot. Reads are uncached, so setting changes apply immediately to descriptions and validation.
 
 ## Thing Fields And Validation
 - `moduleSlots`: array of slot entries on equippable base items. Each entry requires `{ "type": "configured-slot-type" }`; an optional string `label` is display-only. When no label is present, display code uses the configured slot-type label or the raw type id.

@@ -24,6 +24,7 @@ class Location {
     try {
       Globals.queueContextUpdate(pending.input);
       Globals.releaseContextBeforeChange(pending.capture);
+      Globals.releaseSettledContextOperationReceipt(pending.input);
       this.#pendingContextNotification = null;
     } catch (cause) {
       const error = new Error(`Location ${this.#id} committed, but its context notification failed: ${cause.message}`, { cause });
@@ -32,19 +33,29 @@ class Location {
     }
   }
 
-  #commitLocationContextPaths(paths, mutator) {
+  #commitLocationContextPaths(paths, mutator, { worldVehicle = false } = {}) {
     this.#retryContextNotification();
-    if (!Globals.contextPublicationReady || Location.get(this.#id) !== this) return mutator();
+    if (!Globals.contextPublicationReady || Location.get(this.#id) !== this
+      || (worldVehicle && (Globals.location !== this || Globals.region?.isVehicle))) return mutator();
     const version = this.#contextMutationVersion + 1;
     const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
       operationId: `location:${this.#id}`, operationVersion: String(version),
-      changes: [{ type: 'entity', projection: 'location', id: this.#id,
+      changes: worldVehicle ? [{ type: 'entity', projection: 'world', id: 'world',
+        set: [{ path: 'vehicle', value: { present: true } }] }] : [{ type: 'entity', projection: 'location', id: this.#id,
         set: paths.map(path => ({ path, value: ['exits', 'statusEffects', 'items', 'npcs'].includes(path)
           ? [] : path === 'visited' ? false : path === 'lastVisitedTime' ? 0 : 'changed' })) }] };
+    if (!worldVehicle && this.#vehicleInfo && Globals.location === this && !Globals.region?.isVehicle
+      && paths.some(path => path === 'name' || path === 'description')) {
+      input.changes.push({ type: 'entity', projection: 'world', id: 'world',
+        set: [{ path: 'vehicle', value: { present: true } }] });
+    }
     const capture = Globals.captureContextBeforeChange(input);
     let result;
     try { result = mutator(); }
     catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+    if (worldVehicle && !this.#vehicleInfo) input.changes[0] = {
+      type: 'entity', projection: 'world', id: 'world', set: [], remove: ['vehicle']
+    };
     this.#contextMutationVersion = version;
     this.#pendingContextNotification = { input, capture };
     this.#retryContextNotification();
@@ -1374,6 +1385,9 @@ class Location {
     if (newShortDescription === null || newShortDescription === undefined) {
       this.#shortDescription = null;
       this.#lastUpdated = new Date();
+      if (Globals.contextPublicationReady && Location.get(this.#id) === this) {
+        Globals.notifyContextSummaryFinalized('location', this.#id);
+      }
       return;
     }
     if (typeof newShortDescription !== 'string') {
@@ -1382,6 +1396,9 @@ class Location {
     const trimmed = newShortDescription.trim();
     this.#shortDescription = trimmed || null;
     this.#lastUpdated = new Date();
+    if (Globals.contextPublicationReady && Location.get(this.#id) === this) {
+      Globals.notifyContextSummaryFinalized('location', this.#id);
+    }
   }
 
   set imageId(newImageId) {
@@ -1452,8 +1469,10 @@ class Location {
   }
 
   set vehicleInfo(value) {
-    this.#vehicleInfo = Location.#normalizeVehicleInfo(value);
-    this.#lastUpdated = new Date();
+    this.#commitLocationContextPaths([], () => {
+      this.#vehicleInfo = Location.#normalizeVehicleInfo(value);
+      this.#lastUpdated = new Date();
+    }, { worldVehicle: true });
   }
 
   get stubMetadata() {
@@ -1958,6 +1977,8 @@ class Location {
     if (!id || typeof id !== 'string') {
       return false;
     }
+    const thing = require('./Thing.js').getById(id);
+    return require('./ItemPlacementContext.js').runPlacement(thing, [], () => {
     const before = this.#thingIds.length;
     this.#thingIds = this.#thingIds.filter(existing => existing !== id);
     if (this.#thingIds.length !== before) {
@@ -1988,15 +2009,21 @@ class Location {
       return true;
     }
     return false;
+    }, { mergeStacks: false });
   }
 
   setThingIds(ids = []) {
+    const Thing = require('./Thing.js');
+    const affected = [...this.#thingIds, ...(Array.isArray(ids) ? ids : [])]
+      .map(id => Thing.getById(id)).filter(Boolean);
+    return require('./ItemPlacementContext.js').runAffectedItems(affected, () => {
     if (Array.isArray(ids)) {
       this.#thingIds = [...new Set(ids.filter(id => typeof id === 'string'))];
     } else {
       this.#thingIds = [];
     }
     this.#lastUpdated = new Date();
+    });
   }
 
   captureThingIdOrderRollback() {
@@ -2015,10 +2042,14 @@ class Location {
   }
 
   clearThingIds() {
+    const Thing = require('./Thing.js');
+    const affected = this.#thingIds.map(id => Thing.getById(id)).filter(Boolean);
+    return require('./ItemPlacementContext.js').runAffectedItems(affected, () => {
     if (this.#thingIds.length > 0) {
       this.#thingIds = [];
       this.#lastUpdated = new Date();
     }
+    });
   }
 
   #normalizeStatusEffects(effects = []) {

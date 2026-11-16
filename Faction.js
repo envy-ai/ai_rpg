@@ -13,6 +13,7 @@ class Faction {
     try {
       Globals.queueContextUpdate(pending.input);
       Globals.releaseContextBeforeChange(pending.capture);
+      Globals.releaseSettledContextOperationReceipt(pending.input);
       this.#pendingContextNotification = null;
     } catch (cause) {
       const error = new Error(`Faction ${this.#id} committed, but its context notification failed: ${cause.message}`, { cause });
@@ -351,10 +352,8 @@ class Faction {
 
   set shortDescription(value) {
     const normalized = Faction.#normalizeOptionalText(value, 'Faction short description');
-    this.#commitContextPaths(['shortDescription'], () => {
-      this.#shortDescription = normalized;
-      this.#lastUpdated = new Date().toISOString();
-    });
+    this.#shortDescription = normalized;
+    this.#lastUpdated = new Date().toISOString();
   }
 
   set violenceLevel(value) {

@@ -21,6 +21,15 @@ owned new outputs and revives original sources as the same JavaScript objects,
 then restores their fields, holders and catalogue. Incomplete rollback raises an
 AggregateError retaining the original failure and every rollback cause.
 
+When native turn-context publication is coherent, the complete existing rollback
+transaction runs inside one `Globals.withStagedContextUpdates` boundary. Inner
+item placement notifications are released only after all consumption, placement,
+provenance and family binding succeed. A native failure still uses the original
+rollback and drops the staged notifications. A publication failure after native
+commit retains the accepted batch result and operation identity on the prepared
+batch object; retrying that same batch replays the pending context receipt before
+freshness checks and never repeats consumption or output registration.
+
 No model request occurs inside the commit. Family authoring and scenery/native
 candidate validation must finish first, and later narration/time progression is
 outside this item transaction.

@@ -70,6 +70,8 @@ shown. Unknown counts read `Not recorded`. Duplicate realtime/HTTP delivery of
 the same failure UUID opens one window; separate same-label failures open separate
 windows. A foreground response carrying that envelope suppresses only its duplicate
 blocking error dialog. See [PromptFailureReporter](../classes/PromptFailureReporter.md).
+Recoverable cache diagnostics reuse this same window with the title **Cache error (continuing)**. They retain independent event IDs and stack details while the prompt/render operation continues, without changing terminal prompt ownership.
+
 Standalone pages receive failures through PageFeedback's existing connection;
 its `showError` also consumes safe prompt-failure envelopes without a duplicate
 modal. Play retains its own existing Chat connection.

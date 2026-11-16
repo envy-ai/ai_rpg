@@ -8,6 +8,26 @@ const Thing = require('../Thing.js');
 const { applyRegexReplace } = require('../regex_replace_runtime.js');
 const RegexReplaceCommand = require('../slashcommands/regex_replace.js');
 
+test('regex replacement publishes committed history corrections even when a later entity write fails', () => {
+    const old = { ready: Globals.contextPublicationReady, prepare: Globals.prepareContextHistoryCorrections, scenes: Globals.getSceneSummaries };
+    const entry = { id: 'story-partial', role: 'assistant', type: 'player-action', content: 'old story', summary: 'stale summary' };
+    const events = [];
+    Globals.contextPublicationReady = true;
+    Globals.prepareContextHistoryCorrections = entries => {
+        assert.deepEqual(entries, [entry]); events.push('capture');
+        return () => { events.push('publish'); assert.equal(entry.content, 'new story'); assert.equal(entry.summary, undefined); };
+    };
+    Globals.getSceneSummaries = () => ({ invalidateFromEntryIds: ids => { events.push('invalidate'); assert.deepEqual(ids, ['story-partial']); } });
+    const npc = { id: 'npc-fault', isNPC: true, get description() { return 'old detail'; }, set description(_value) { throw new Error('entity write failed'); } };
+    try {
+        assert.throws(() => applyRegexReplace({ pattern: 'old', replacement: 'new', chatHistory: [entry], players: [npc] }), /entity write failed/);
+        assert.deepEqual(events, ['capture', 'invalidate', 'publish']);
+        assert.equal(entry.content, 'new story');
+    } finally {
+        Globals.contextPublicationReady = old.ready; Globals.prepareContextHistoryCorrections = old.prepare; Globals.getSceneSummaries = old.scenes;
+    }
+});
+
 async function runRegexReplace(args, chatHistory, {
     players = [],
     locations = [],

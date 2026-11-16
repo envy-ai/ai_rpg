@@ -37,6 +37,7 @@ Levels may be passed as integers or integer strings. Named-argument syntax is su
   - Passes `requireAbilityAddition: true` when the command removed at least one ability.
   - Restores the original ability snapshot when regeneration is unavailable, throws an error, or produces no replacement abilities for a range that removed abilities.
   - Sorts final abilities by level and name before sending the completion summary.
+  - When native context publication is active, stages the temporary ability removal, regeneration, final sort and possible snapshot restoration under one respec operation. A successful final state publishes one affected actor batch. A failed regeneration that restores the original list emits no change; a failed postcommit notification replays the same result without running regeneration again.
 
 ## Notes
 - The command replies publicly on successful respecs and ephemerally on validation or regeneration errors.

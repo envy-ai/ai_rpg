@@ -42,6 +42,7 @@ test('game-load cancellation invalidates runtime work and drains turns before hy
             return 1;
         },
         clearPlayerMoveLocks: () => calls.push('clear-move-locks'),
+        retireStrataSession: async () => calls.push('retire-strata-session'),
         settleRuntimeTick: async () => calls.push('settle-runtime')
     });
 
@@ -54,6 +55,8 @@ test('game-load cancellation invalidates runtime work and drains turns before hy
     assert.ok(calls.indexOf('drain-turns:complete') < calls.indexOf('drain-prompts'));
     assert.ok(calls.indexOf('settle-runtime') < calls.lastIndexOf('drain-prompts'));
     assert.ok(calls.indexOf('clear-move-locks') < calls.length);
+    assert.ok(calls.lastIndexOf('drain-prompts') < calls.indexOf('retire-strata-session'));
+    assert.ok(calls.indexOf('retire-strata-session') > calls.indexOf('cancel-images:restore requested'));
 });
 
 test('game-load cancellation propagates image cancellation failures after prompt drains', async () => {
@@ -71,6 +74,7 @@ test('game-load cancellation propagates image cancellation failures after prompt
         cancelPendingPlayerInputRequests: () => 0,
         rejectQuestConfirmations: () => 0,
         clearPlayerMoveLocks: () => {},
+        retireStrataSession: async () => calls.push('retire-strata-session'),
         settleRuntimeTick: async () => {}
     }), /ComfyUI interrupt failed/);
 
@@ -93,6 +97,7 @@ test('game-load cancellation settles mod turn-context work after prompt drains a
             calls.push('context-work-settled');
         },
         clearPlayerMoveLocks: () => calls.push('move-locks-cleared'),
+        retireStrataSession: async () => calls.push('retire-strata-session'),
         settleRuntimeTick: async () => calls.push('runtime-settled'),
         timeoutMs: 1000
     });
@@ -100,6 +105,7 @@ test('game-load cancellation settles mod turn-context work after prompt drains a
     assert.equal(calls.indexOf('context-work-settled'), calls.lastIndexOf('context-work-settled'));
     assert.ok(calls.indexOf('prompts-drained') < calls.indexOf('context-work-settled'));
     assert.ok(calls.indexOf('context-work-settled') < calls.indexOf('move-locks-cleared'));
+    assert.ok(calls.indexOf('move-locks-cleared') < calls.indexOf('retire-strata-session'));
 });
 
 test('game-load cancellation propagates mod turn-context settlement errors before hydration cleanup', async () => {
@@ -115,6 +121,7 @@ test('game-load cancellation propagates mod turn-context settlement errors befor
         rejectQuestConfirmations: () => 0,
         waitForContextWork: async () => { throw new Error('mod context work failed'); },
         clearPlayerMoveLocks: () => calls.push('move-locks-cleared'),
+        retireStrataSession: async () => calls.push('retire-strata-session'),
         settleRuntimeTick: async () => {},
         timeoutMs: 1000
     }), /mod context work failed/);
@@ -140,6 +147,7 @@ test('game load and emergency rollback route share the runtime cancellation boun
     assert.match(replacementSource, /abortRuntimeWorkBeforeGameLoad/);
     assert.match(replacementSource, /cancelAllImageJobs/);
     assert.match(replacementSource, /waitForActiveTurns: waitForActiveChatTurnDrain/);
+    assert.match(replacementSource, /retireStrataSession:.*retireStrataSessionForRuntimeReplacement/);
     assert.match(replacementSource, /clearPlayerMoveLocks: \(\) => activePlayerMoveLocks\.clear\(\)/);
     assert.match(apiSource, /app\.post\('\/api\/turn\/cancel-and-rollback'/);
     assert.match(apiSource, /loadLatest: true/);

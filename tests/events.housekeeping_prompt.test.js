@@ -60,7 +60,7 @@ function initializeEventsForHousekeepingTest({
     LLMClient.chatCompletion = async (options = {}) => {
         const message = Array.isArray(options.messages) ? options.messages[1]?.content : null;
         const payload = typeof message === 'string' ? JSON.parse(message) : {};
-        if (payload.promptType === 'events-xml') {
+        if (payload.promptType === 'events-xml-rewards-v2') {
             assert.equal(options.expectedXmlRootTag, 'events');
             return `<events>
   <currency><amount>7</amount></currency>

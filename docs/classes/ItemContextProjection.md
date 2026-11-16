@@ -6,6 +6,8 @@ items. The shared `itemContextXml` Nunjucks filter escapes each scalar. Native
 mod-produced `modPromptXml` fragments retain their trusted-markup contract in
 full mode.
 
+An optional private `rowTerms: Map` collects each rendered Thing ID's exact formatter terms for native journal deltas: name, rarity/level, ID/count, value, description, keyed equipment/charge/ammo/module/container state, charge subterms, and the full XML record. It does not alter prompt output. [BaseContextMarkdownRows](BaseContextMarkdownRows.md) uses the terms to emit affected member fields without repeating other family members.
+
 Visible portable items group by trimmed, NFC-normalized lowercase name. Each
 `itemGroup` in full mode has a readable summary such as
 `* Widget (common L.2 x4, rare L.5 x2)` and XML `variants` grouped by rarity and

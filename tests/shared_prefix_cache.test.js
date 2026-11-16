@@ -473,3 +473,15 @@ test('explicit cache usage wins over SSE telemetry, with missing counts remainin
     }
     LLMClient.resetSharedPrefixPrimeStateForTests();
 });
+
+test('Strata cache guard defaults off and rejects non-boolean configuration with its field path', () => {
+    const fs = require('node:fs');
+    const yaml = require('js-yaml');
+    const defaults = yaml.load(fs.readFileSync(require.resolve('../config.default.yaml'), 'utf8'));
+    assert.equal(defaults.ai.strata_cache_guard, false);
+    assert.equal(LLMClient.getConfigurationErrors(buildAiConfig()).some(error => /strata_cache_guard/.test(error)), false);
+    assert.equal(LLMClient.getConfigurationErrors(buildAiConfig({ strata_cache_guard: true })).some(error => /strata_cache_guard/.test(error)), false);
+    for (const value of ['false', 0, null, {}]) {
+        assert.ok(LLMClient.getConfigurationErrors(buildAiConfig({ strata_cache_guard: value })).some(error => /strata_cache_guard.*boolean/i.test(error)));
+    }
+});

@@ -51,7 +51,7 @@ function loadGenerateRegionFromPrompt({ responses, retryAttempts = 1, imageDataU
         Array, Boolean, Error, JSON, Map, Number, Object, String,
         Utils,
         Region: CountedRegion,
-        Globals,
+        Globals: Object.assign(Object.create(Globals), { registerContextGeneratedEntity() {} }),
         runtimeGenerationId: 1,
         currentPlayer: origin ? { location: origin, level: 30 } : null,
         findRegionByLocationId: () => sourceRegion,

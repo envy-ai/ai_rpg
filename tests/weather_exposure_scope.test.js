@@ -26,13 +26,13 @@ function renderCurrentConditions(worldTime) {
         throw new Error('Unable to locate currentConditions block in base-context.xml.njk');
     }
     const template = source.slice(start, end + '</currentConditions>'.length);
-    const env = new nunjucks.Environment(null, {
+    const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts')), {
         autoescape: false,
         throwOnUndefined: false,
         trimBlocks: true,
         lstripBlocks: true
     });
-    return env.renderString(template, {
+    return env.renderString('{% from "_includes/base-context-macros.njk" import renderWorldTime, renderWeather, renderVehicle with context %}' + template, {
         worldTime,
         currentVehicle: null,
         npcs: [],

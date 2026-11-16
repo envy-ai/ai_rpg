@@ -71,6 +71,59 @@ test('repair rejects stale snapshots before any actor mutation', async () => {
     });
 });
 
+test('committed status repair retries failed publication without reapplying native repair', async () => {
+    await withTechniqueWorld(async ({ player }) => {
+        setupEffects(player);
+        const candidate = collectCandidates([player])[0];
+        const prepared = parseRepairResponse(renderStatusEffectXml({ ...candidate.existingEffect, name: 'Repaired' }), [candidate]);
+        const old = { player: Globals.currentPlayer, ready: Globals.contextPublicationReady, capture: Globals.captureContextBefore,
+            release: Globals.releaseContextBefore, append: Globals.appendContextUpdate, installed: Globals.isContextEntityInstalled };
+        Globals.currentPlayer = player;
+        Globals.rotateContextRuntime('repair_world', { projectChange: () => ({ components: [] }) });
+        Globals.installTurnPromptContext({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Base.' }, baselineCoverage: new Map() });
+        Globals.contextPublicationReady = true; Globals.isContextEntityInstalled = () => true;
+        Globals.captureContextBefore = () => {}; Globals.releaseContextBefore = () => {};
+        let appends = 0; Globals.appendContextUpdate = () => { if (++appends === 1) throw new Error('append fault'); };
+        try {
+            assert.throws(() => applyRepairs(prepared), /append fault/);
+            const committed = player.toJSON();
+            const result = applyRepairs(prepared);
+            assert.deepEqual(player.toJSON(), committed);
+            assert.equal(result.repaired, 1);
+            assert.equal(appends, 2);
+        } finally {
+            Globals.currentPlayer = old.player; Globals.contextPublicationReady = old.ready; Globals.captureContextBefore = old.capture;
+            Globals.releaseContextBefore = old.release; Globals.appendContextUpdate = old.append; Globals.isContextEntityInstalled = old.installed;
+        }
+    });
+});
+
+test('late native repair failure restores prior actor state without publishing staged edits', async () => {
+    await withTechniqueWorld(async ({ player }) => {
+        setupEffects(player);
+        const candidates = collectCandidates([player]);
+        const entries = candidates.map(candidate => `<repair><key>${candidate.key}</key>${renderStatusEffectXml({ ...candidate.existingEffect, name: 'Repaired' })}</repair>`);
+        const prepared = parseRepairResponse(`<statusEffectRepairs>${entries.join('')}</statusEffectRepairs>`, candidates);
+        const old = { player: Globals.currentPlayer, ready: Globals.contextPublicationReady, capture: Globals.captureContextBefore,
+            release: Globals.releaseContextBefore, append: Globals.appendContextUpdate, installed: Globals.isContextEntityInstalled };
+        const before = player.toJSON(), nativeSet = player.setStatusEffects.bind(player); let fail = true, appends = 0;
+        Globals.currentPlayer = player;
+        Globals.rotateContextRuntime('repair_rollback_world', { projectChange: () => ({ components: [] }) });
+        Globals.installTurnPromptContext({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Base.' }, baselineCoverage: new Map() });
+        Globals.contextPublicationReady = true; Globals.isContextEntityInstalled = () => true;
+        Globals.captureContextBefore = () => {}; Globals.releaseContextBefore = () => {}; Globals.appendContextUpdate = () => { appends++; };
+        player.setStatusEffects = value => { if (fail) { fail = false; throw new Error('late native failure'); } return nativeSet(value); };
+        try {
+            assert.throws(() => applyRepairs(prepared), /late native failure/);
+            assert.deepEqual(player.toJSON(), before);
+            assert.equal(appends, 0);
+        } finally {
+            player.setStatusEffects = nativeSet; Globals.currentPlayer = old.player; Globals.contextPublicationReady = old.ready;
+            Globals.captureContextBefore = old.capture; Globals.releaseContextBefore = old.release; Globals.appendContextUpdate = old.append; Globals.isContextEntityInstalled = old.installed;
+        }
+    });
+});
+
 test('descriptive effects may retain intentionally empty mechanics', async () => {
     await withTechniqueWorld(async ({ player }) => {
         player.setStatusEffects([{ id: 'narrative_only', name: 'Marked', description: 'A visible mark.', duration: 10 }]);

@@ -192,11 +192,8 @@ test('story-tool player teleport un-stubs stub destinations in the API route', (
     assert.notEqual(end, -1, 'Unable to locate end of storyToolTeleport branch');
     const route = apiSource.slice(start, end);
 
-    assert.match(route, /effectiveDestinationLocation\.isStub/);
-    assert.match(route, /stubMetadata\?\.isRegionEntryStub/);
-    assert.match(route, /expandRegionEntryStub\(effectiveDestinationLocation\)/);
-    assert.match(route, /scheduleStubExpansion\(effectiveDestinationLocation, \{\}\)/);
-    assert.match(route, /still stubbed after expansion/);
+    assert.match(route, /destinationLocation\.isStub/);
+    assert.match(route, /ensuremoveTurnResultDestinationUnstubbed\(destinationLocation\)/);
     assert.match(route, /npc\.setLocation\(effectiveDestinationLocation\.id\)/);
     assert.match(route, /gameLocations\.set\(effectiveDestinationLocation\.id, effectiveDestinationLocation\)/);
 });

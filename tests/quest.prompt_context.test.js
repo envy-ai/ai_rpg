@@ -63,15 +63,16 @@ test('accepted objective changes publish and final completion removes the quest;
     const Globals = require('../Globals.js');
     const old = { player: Globals.currentPlayer, ready: Globals.contextPublicationReady, owner: Globals.getTurnPromptContext,
         capture: Globals.captureContextBeforeChange, release: Globals.releaseContextBeforeChange, queue: Globals.queueContextUpdate };
-    const events = [];
+    const events = [], publications = [];
     const quest = new Quest({ name: 'Signal', originLocationLevel: 1, relativeLevel: 0, objectives: ['Find key', 'Repair beacon'] });
     const detached = new Quest({ name: 'Draft', originLocationLevel: 1, relativeLevel: 0, objectives: ['Draft step'] });
-    Globals.currentPlayer = { id: 'player_1', currentQuests: [quest] };
+    const other = new Quest({ name: 'Other', originLocationLevel: 1, relativeLevel: 0, objectives: ['Other step'] });
+    Globals.currentPlayer = { id: 'player_1', currentQuests: [quest, other] };
     Globals.contextPublicationReady = true;
     Globals.getTurnPromptContext = () => ({ runtimeGeneration: 'world_1' });
     Globals.captureContextBeforeChange = input => { events.push(['capture', input.changes[0].type]); return 'token'; };
     Globals.releaseContextBeforeChange = () => events.push(['release']);
-    Globals.queueContextUpdate = input => events.push(['publish', input.changes[0].type]);
+    Globals.queueContextUpdate = input => { publications.push(input); events.push(['publish', input.changes[0].type]); };
     try {
         detached.completeObjective(0);
         assert.deepEqual(events, []);
@@ -79,6 +80,8 @@ test('accepted objective changes publish and final completion removes the quest;
         assert.equal(quest.objectives[0].completed, true);
         quest.completeObjective(1);
         assert.equal(quest.completed, true);
+        assert.ok(publications[1].changes.some(change => change.id === 'player_1' && change.set?.some(field => field.path === 'activeQuestCount')));
+        assert.equal(publications[1].changes.some(change => change.id === other.id), false);
         assert.deepEqual(events, [['capture', 'entity'], ['publish', 'entity'], ['release'],
             ['capture', 'remove'], ['publish', 'remove'], ['release']]);
     } finally {
@@ -87,3 +90,36 @@ test('accepted objective changes publish and final completion removes the quest;
         Quest.clear();
     }
 });
+
+test('replacing objectives to complete an accepted quest also updates active quest count', () => {
+    const Globals = require('../Globals.js');
+    const old = { player: Globals.currentPlayer, ready: Globals.contextPublicationReady, owner: Globals.getTurnPromptContext,
+        capture: Globals.captureContextBeforeChange, release: Globals.releaseContextBeforeChange, queue: Globals.queueContextUpdate };
+    const quest = new Quest({ name: 'Signal', originLocationLevel: 1, relativeLevel: 0, objectives: ['Repair'] });
+    const other = new Quest({ name: 'Other', originLocationLevel: 1, relativeLevel: 0, objectives: ['Find'] });
+    Globals.currentPlayer = { id: 'player_1', currentQuests: [quest, other] }; Globals.contextPublicationReady = true;
+    Globals.getTurnPromptContext = () => ({ runtimeGeneration: 'world_1' });
+    Globals.captureContextBeforeChange = () => 'token'; Globals.releaseContextBeforeChange = () => {};
+    const sent = []; Globals.queueContextUpdate = input => sent.push(input);
+    try {
+        quest.replaceObjectives([{ description: 'Repair', completed: true }]);
+        assert.equal(quest.completed, true);
+        assert.equal(sent.length, 1);
+        assert.ok(sent[0].changes.some(change => change.id === quest.id && change.type === 'remove'));
+        assert.ok(sent[0].changes.some(change => change.id === 'player_1' && change.set?.some(field => field.path === 'activeQuestCount')));
+        assert.equal(sent[0].changes.some(change => change.id === other.id), false);
+    } finally {
+        Globals.currentPlayer = old.player; Globals.contextPublicationReady = old.ready; Globals.getTurnPromptContext = old.owner;
+        Globals.captureContextBeforeChange = old.capture; Globals.releaseContextBeforeChange = old.release; Globals.queueContextUpdate = old.queue;
+        Quest.clear();
+    }
+});
+
+// These fixtures replace the active owner; release receipts through that same fixture owner.
+let savedContextReceiptRelease;
+test.beforeEach(() => {
+    const globals = require('../Globals.js');
+    savedContextReceiptRelease = globals.releaseSettledContextOperationReceipt;
+    globals.releaseSettledContextOperationReceipt = input => globals.getTurnPromptContext()?.releaseOperationReceipts?.([input.operationId]);
+});
+test.afterEach(() => { require('../Globals.js').releaseSettledContextOperationReceipt = savedContextReceiptRelease; });

@@ -38,6 +38,7 @@ function loadNpcParsers() {
     const things = new Map();
     const context = {
         Utils,
+        Globals: { contextPublicationReady: false, registerContextGeneratedEntity() {}, markContextGenerationFailure() {} },
         Player,
         StatusEffect,
         parseGeneratedNpcTechniques,

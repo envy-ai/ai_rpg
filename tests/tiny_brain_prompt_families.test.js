@@ -182,7 +182,7 @@ test('all newly added tiny-brain prose programs render and register staged check
     const env = createPromptEnv();
     const context = buildContext();
     const newFamilies = Object.entries(TINY_BRAIN_PROMPT_FAMILIES)
-        .filter(([family]) => family !== 'player_action' && family !== 'event_checks');
+        .filter(([family]) => family !== 'player_action' && family !== 'event_checks' && family !== 'event_checks_rewards_v2');
 
     for (const [family, templateName] of newFamilies) {
         const renderState = createTinyBrainRenderState();

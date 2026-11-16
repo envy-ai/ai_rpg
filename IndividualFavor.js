@@ -1,5 +1,6 @@
 'use strict';
 const IdGenerator = require('./IdGenerator.js');
+const Globals = require('./Globals.js');
 const Identity = require('./FavorIdentityRegistry.js');
 const { normalizeFavor } = require('./FactionFavor.js');
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -8,6 +9,49 @@ const FIELDS = ['id', 'providerCharacterId', 'providerIdentity', 'name', 'shortD
 class IndividualFavor {
     static #definitions = new Map();
     static #providers = new Map();
+    static #contextVersions = new Map();
+    static #pendingContextNotifications = new Map();
+    static #contextRuntimeGeneration = null;
+    static #retryContextNotification(providerId) {
+        const pending = this.#pendingContextNotifications.get(providerId);
+        if (!pending) return;
+        try {
+            Globals.queueContextUpdate(pending.input);
+            Globals.releaseContextBeforeChange(pending.capture);
+            Globals.releaseSettledContextOperationReceipt(pending.input);
+            this.#pendingContextNotifications.delete(providerId);
+        } catch (cause) {
+            const error = new Error(`Individual favor provider ${providerId} committed, but its context notification failed: ${cause.message}`, { cause });
+            error.committedOperationId = pending.input.operationId;
+            throw error;
+        }
+    }
+    static #commitProviderContext(providerId, mutator) {
+        const runtimeGeneration = Globals.getTurnPromptContext()?.runtimeGeneration ?? null;
+        if (runtimeGeneration !== this.#contextRuntimeGeneration) {
+            this.#contextRuntimeGeneration = runtimeGeneration;
+            this.#contextVersions.clear();
+            this.#pendingContextNotifications.clear();
+        }
+        this.#retryContextNotification(providerId);
+        if (!Globals.contextPublicationReady) return mutator();
+        const player = Globals.currentPlayer;
+        if (!player?.id) throw new Error('Individual favor catalogue publication requires the installed canonical player.');
+        const version = (this.#contextVersions.get(providerId) || 0) + 1;
+        const input = { runtimeGeneration,
+            operationId: `individual_favor_catalogue:${providerId}`, operationVersion: String(version),
+            changes: [{ type: 'entity', projection: 'rights', id: player.id,
+                set: [{ path: 'entitlements', value: [] }, { path: 'providers', value: [] },
+                    { path: 'repeatableFavors', value: [] }] }] };
+        const capture = Globals.captureContextBeforeChange(input);
+        let result;
+        try { result = mutator(); }
+        catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+        this.#contextVersions.set(providerId, version);
+        this.#pendingContextNotifications.set(providerId, { input, capture });
+        this.#retryContextNotification(providerId);
+        return result;
+    }
     static normalize(raw, { register = false, providerCharacterId = raw?.providerCharacterId, providerIdentity = raw?.providerIdentity } = {}) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Individual favor must be an object.');
         for (const key of Object.keys(raw)) if (!FIELDS.includes(key)) throw new Error(`Individual favor.${key} is unknown; use ordinary descriptions, cooldown, target, presence and effect fields without faction reputation rules.`);
@@ -33,14 +77,17 @@ class IndividualFavor {
         if (old && old.providerCharacterId !== favor.providerCharacterId) throw new Error(`Individual favor ${favor.id} cannot change its provider; create a distinct definition.`);
         const siblings = this.forProvider(favor.providerCharacterId).filter(row => row.id !== favor.id);
         if (siblings.some(row => row.name.toLowerCase() === favor.name.toLowerCase())) throw new Error(`Individual provider ${favor.providerCharacterId} already has a favor named ${favor.name}; use a unique name or its exact existing ID.`);
-        Identity.replaceProvider('individual', favor.providerCharacterId, [...siblings, favor]);
-        this.#definitions.set(favor.id, clone(favor));
-        if (!this.#providers.has(favor.providerCharacterId)) this.#providers.set(favor.providerCharacterId, new Set());
-        this.#providers.get(favor.providerCharacterId).add(favor.id);
-        return clone(favor);
+        return this.#commitProviderContext(favor.providerCharacterId, () => {
+            Identity.replaceProvider('individual', favor.providerCharacterId, [...siblings, favor]);
+            this.#definitions.set(favor.id, clone(favor));
+            if (!this.#providers.has(favor.providerCharacterId)) this.#providers.set(favor.providerCharacterId, new Set());
+            this.#providers.get(favor.providerCharacterId).add(favor.id);
+            return clone(favor);
+        });
     }
     static replaceProvider(providerId, definitions, { actors = require('./Player.js').getAll() } = {}) {
         if (!Array.isArray(definitions)) throw new Error('Individual provider.favors must be an array.');
+        const affectedActors = [...actors];
         const previous = this.forProvider(providerId), previousIds = new Set(previous.map(row => row.id));
         const normalized = definitions.map(raw => this.normalize(raw, { register: false, providerCharacterId: providerId }));
         const names = new Set(), ids = new Set();
@@ -51,13 +98,30 @@ class IndividualFavor {
             names.add(key); if (row.id) ids.add(row.id);
         }
         for (const row of normalized) if (!row.id) { row.id = IdGenerator.nextSequential('favor'); IdGenerator.register('favor', row.id); }
-        Identity.replaceProvider('individual', providerId, normalized);
         const remainingIds = new Set(normalized.map(row => row.id));
-        for (const old of previous) this.#definitions.delete(old.id);
-        this.#providers.set(providerId, remainingIds);
-        for (const row of normalized) this.#definitions.set(row.id, clone(row));
-        for (const old of previous) if (!remainingIds.has(old.id)) for (const actor of actors) { actor.removeIndividualFavorGrant(old.id); actor.removeFavorUsage(old.id); }
-        return normalized.map(clone);
+        const removedIds = previous.filter(row => !remainingIds.has(row.id)).map(row => row.id);
+        return this.#commitProviderContext(providerId, () => {
+            const identitySnapshot = Identity.snapshot();
+            const accessRollbacks = removedIds.length ? affectedActors.map(actor => actor.captureIndividualFavorAccessRollback(removedIds)) : [];
+            try {
+                Identity.replaceProvider('individual', providerId, normalized);
+                for (const old of previous) this.#definitions.delete(old.id);
+                this.#providers.set(providerId, remainingIds);
+                for (const row of normalized) this.#definitions.set(row.id, clone(row));
+                for (const oldId of removedIds) for (const actor of affectedActors) {
+                    actor.removeIndividualFavorGrant(oldId);
+                    actor.removeFavorUsage(oldId);
+                }
+                return normalized.map(clone);
+            } catch (error) {
+                for (const old of previous) this.#definitions.set(old.id, clone(old));
+                for (const row of normalized) if (!previousIds.has(row.id)) this.#definitions.delete(row.id);
+                this.#providers.set(providerId, new Set(previousIds));
+                for (const restore of accessRollbacks) restore();
+                Identity.restore(identitySnapshot);
+                throw error;
+            }
+        });
     }
     static captureMutationRollback(id) {
         const previous = this.#definitions.get(id);
@@ -73,10 +137,24 @@ class IndividualFavor {
     }
     static remove(id, { actors = require('./Player.js').getAll() } = {}) {
         const favor = this.#definitions.get(id); if (!favor) return false;
-        Identity.retire(id);
-        this.#definitions.delete(id); this.#providers.get(favor.providerCharacterId)?.delete(id);
-        for (const actor of actors) { actor.removeIndividualFavorGrant(id); actor.removeFavorUsage(id); }
-        return true;
+        const affectedActors = [...actors];
+        return this.#commitProviderContext(favor.providerCharacterId, () => {
+            const identitySnapshot = Identity.snapshot();
+            const accessRollbacks = affectedActors.map(actor => actor.captureIndividualFavorAccessRollback([id]));
+            try {
+                Identity.retire(id);
+                this.#definitions.delete(id); this.#providers.get(favor.providerCharacterId)?.delete(id);
+                for (const actor of affectedActors) { actor.removeIndividualFavorGrant(id); actor.removeFavorUsage(id); }
+                return true;
+            } catch (error) {
+                this.#definitions.set(id, clone(favor));
+                if (!this.#providers.has(favor.providerCharacterId)) this.#providers.set(favor.providerCharacterId, new Set());
+                this.#providers.get(favor.providerCharacterId).add(id);
+                for (const restore of accessRollbacks) restore();
+                Identity.restore(identitySnapshot);
+                throw error;
+            }
+        });
     }
     static serialize() { return { version: 1, definitions: this.all() }; }
     static validateState(state) {
@@ -101,6 +179,6 @@ class IndividualFavor {
         this.#definitions.clear(); this.#providers.clear();
         for (const favor of normalized.definitions) this.set(favor);
     }
-    static clear() { for (const id of this.#providers.keys()) Identity.retireProvider('individual', id); this.#definitions.clear(); this.#providers.clear(); }
+    static clear() { for (const id of this.#providers.keys()) Identity.retireProvider('individual', id); this.#definitions.clear(); this.#providers.clear(); this.#contextVersions.clear(); this.#pendingContextNotifications.clear(); this.#contextRuntimeGeneration = null; }
 }
 module.exports = IndividualFavor;

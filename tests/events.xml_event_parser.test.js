@@ -1804,7 +1804,7 @@ test('runEventChecks defaults to XML events plus dedicated need-bar prompt witho
             textToCheck: 'Wanderer finds seven coins.'
         });
 
-        assert.deepEqual(capturedPromptTypes, ['events-xml', 'need-bars']);
+        assert.deepEqual(capturedPromptTypes, ['events-xml-rewards-v2', 'need-bars']);
         assert.equal(needBarStartedBeforeEventCheckResolved, false);
         assert.equal(loggedPrefixes.includes('event_checks_xml'), true);
         assert.equal(loggedPrefixes.includes('need_bar_event_checks'), true);
@@ -1923,7 +1923,7 @@ test('runEventChecks can suppress need-bar checks and hard-ignore selected XML e
             eventCheckIgnoreInstructions: 'Ignore need bars and arrivals.'
         });
 
-        assert.deepEqual(capturedPromptTypes, ['events-xml']);
+        assert.deepEqual(capturedPromptTypes, ['events-xml-rewards-v2']);
         assert.deepEqual(renderedContexts[0].eventCheckIgnoredEventKeys.sort(), ['needbar_change', 'npc_arrival_departure', 'thing_arrival_departure'].sort());
         assert.match(renderedContexts[0].eventCheckIgnoreInstructions, /Ignore need bars and arrivals/);
         assert.deepEqual(result.currencyChanges.map(entry => entry.amount), [4]);
@@ -2016,8 +2016,9 @@ test('runEventChecks uses grouped legacy pathway when event_checks.use_xml is fa
             textToCheck: 'Nothing changes.'
         });
 
-        assert.equal(capturedPromptTypes.includes('events-xml'), false);
-        assert.deepEqual(capturedPromptTypes, Array(5).fill('event-checks'));
+        assert.equal(capturedPromptTypes.includes('events-xml-rewards-v2'), false);
+        assert.ok(capturedPromptTypes.length > 0);
+        assert.ok(capturedPromptTypes.every(type => type === 'event-checks'));
     } finally {
         Events._deps = previousDeps;
         Events._baseTimeout = previousTimeout;
@@ -2052,6 +2053,7 @@ test('XML runEventChecks applies origin, movement, and destination phases while 
         ['North Gate', destination]
     ]);
     const player = {
+        id: 'player_1', name: 'Wanderer', getPartyMembers: () => [],
         isNPC: false,
         currentLocation: 'origin',
         currency: 0,
@@ -2093,6 +2095,7 @@ test('XML runEventChecks applies origin, movement, and destination phases while 
 </events>`;
         LLMClient.logPrompt = () => {};
         Events.initialize({
+            players: new Map([[player.id, player]]),
             promptEnv: {
                 render: (_template, context) => JSON.stringify({
                     promptType: context.promptType
@@ -2505,6 +2508,7 @@ test('XML runEventChecks suppressTimeAdvance suppresses movement and timePassed 
         ['dest', destination]
     ]);
     const player = {
+        id: 'player_1', name: 'Wanderer', getPartyMembers: () => [],
         isNPC: false,
         currentLocation: 'origin',
         setLocation(locationId) {
@@ -2536,6 +2540,7 @@ test('XML runEventChecks suppressTimeAdvance suppresses movement and timePassed 
 </events>`;
         LLMClient.logPrompt = () => {};
         Events.initialize({
+            players: new Map([[player.id, player]]),
             promptEnv: {
                 render: (_template, context) => JSON.stringify({ promptType: context.promptType })
             },

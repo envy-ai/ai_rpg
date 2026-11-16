@@ -2,6 +2,10 @@
 
 const Thing = require('./Thing.js');
 const ItemCatalogue = require('./ItemCatalogue.js');
+const Globals = require('./Globals.js');
+
+const contextOperations = new WeakMap();
+let nextContextOperation = 0;
 
 /** One synchronous native consumption/output transaction after detached preparation. */
 function commitCraftingItems({ player, location, things, consumedThings, consumedQuantities,
@@ -13,6 +17,36 @@ function commitCraftingItems({ player, location, things, consumedThings, consume
         || [consume, resolveContext, assertCurrent, markProvenance, bindFamilies].some(callback => typeof callback !== 'function')) {
         throw new TypeError('Craft commit requires detached outputs, exact inputs, native holder/mutation adapters and freshness preflight.');
     }
+    let operation = contextOperations.get(batch);
+    if (!operation) {
+        operation = { operationId: `craft_items:${++nextContextOperation}`,
+            operationVersion: '1', nativeCommitted: false, committed: false,
+            result: null, runtimeGeneration: null,
+            session, player };
+        contextOperations.set(batch, operation);
+    }
+    if (operation.session !== session || operation.player !== player) {
+        throw new Error('A prepared craft batch cannot be replayed with another session or player.');
+    }
+    const runtimeGeneration = Globals.contextPublicationReady
+        ? Globals.getTurnPromptContext()?.runtimeGeneration : null;
+    if (Globals.contextPublicationReady && runtimeGeneration === undefined) {
+        throw new Error('Craft context staging requires an installed native runtime.');
+    }
+    if ((operation.committed || operation.runtimeGeneration !== null)
+        && operation.runtimeGeneration !== runtimeGeneration) {
+        throw new Error('A prepared craft batch cannot commit across a replaced world runtime.');
+    }
+    if (operation.nativeCommitted) {
+        if (!operation.committed && Globals.contextPublicationReady) {
+            Globals.retryStagedContextUpdates({ runtimeGeneration,
+                operationId: operation.operationId, operationVersion: operation.operationVersion });
+        }
+        operation.committed = true;
+        return operation.result;
+    }
+    operation.runtimeGeneration = runtimeGeneration;
+    const runNativeTransaction = () => {
     assertCurrent(); session.assertCurrent();
     const sourceSnapshots = consumedThings.map(thing => ({ thing, data: thing.toJSON(),
         revive: thing.captureDeletionRollback(), context: resolveContext(thing) }));
@@ -28,7 +62,7 @@ function commitCraftingItems({ player, location, things, consumedThings, consume
     const catalogueBefore = ItemCatalogue.captureTransactionalState();
     const created = [];
     try {
-        return player.withNeedBarMutation(() => {
+        const accepted = player.withNeedBarMutation(() => {
             assertCurrent(); session.assertCurrent();
             session.commit();
             const committed = mutationService.commitCreateBatch(batch.preparedEntries, { runtimeRegistry: things });
@@ -45,6 +79,9 @@ function commitCraftingItems({ player, location, things, consumedThings, consume
             bindFamilies(created);
             return { things: created, consumedThingIds: sourceSnapshots.map(source => source.thing.id) };
         });
+        operation.result = accepted;
+        operation.nativeCommitted = true;
+        return accepted;
     } catch (error) {
         const failures = [];
         for (const thing of created.slice().reverse()) {
@@ -69,6 +106,14 @@ function commitCraftingItems({ player, location, things, consumedThings, consume
         if (failures.length) throw new AggregateError([error, ...failures], 'Craft item transaction failed and rollback was incomplete.', { cause: error });
         throw error;
     }
+    };
+    const result = Globals.contextPublicationReady
+        ? Globals.withStagedContextUpdates({ runtimeGeneration, operationId: operation.operationId,
+            operationVersion: operation.operationVersion }, runNativeTransaction)
+        : runNativeTransaction();
+    operation.result = result;
+    operation.committed = true;
+    return result;
 }
 
 module.exports = { commitCraftingItems };

@@ -49,7 +49,7 @@ class ItemCatalogue {
     if (typeof data.name !== 'string' || !data.name.trim()) throw invalidBlueprint('name', 'Item catalogue blueprint requires non-empty name and description.', 'Restore the saved item name before adding it to a family.');
     if (typeof data.description !== 'string' || !data.description.trim()) throw invalidBlueprint('description', 'Item catalogue blueprint requires non-empty name and description.', 'Restore the saved item description before adding it to a family.');
     const blueprint = {};
-    for (const field of new ThingFieldRegistry().getFields()) {
+    for (const field of new ThingFieldRegistry().getFields({}, { resolveDynamicText: false })) {
       const key = field.fieldName;
       if (transientFields.has(key) || key === 'statusEffects') continue;
       const value = field.storage === 'metadata' ? data.metadata?.[key] : data[key];

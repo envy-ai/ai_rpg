@@ -12,6 +12,7 @@ test('successful movement summary survives history serialization and appears in 
     assert.ok(start >= 0 && end > start, 'native event summary writer must be available');
     const history = [];
     const context = { chatHistory: history, console, Date, Map, Set, formatPlayerMovementSummary,
+        RewardEventPresentation: require('../RewardEventPresentation.js'),
         ItemSummaryPresentation: require('../public/js/item-summary-presentation.js'),
         SanitizedStringSet: require('../SanitizedStringSet.js'), Globals: { currentPlayer: null, region: null },
         normalizeNewExitSummaryText: value => String(value || '').trim(), requireLocationId: id => id,
@@ -50,6 +51,7 @@ test('forced-action movement receipt reaches the native history writer with its 
     assert.ok(start >= 0 && end > start && callStart >= 0 && callEnd > callStart);
     const history = [];
     const context = { chatHistory: history, console, Date, Map, Set, formatPlayerMovementSummary,
+        RewardEventPresentation: require('../RewardEventPresentation.js'),
         ItemSummaryPresentation: require('../public/js/item-summary-presentation.js'),
         SanitizedStringSet: require('../SanitizedStringSet.js'), Globals: { currentPlayer: null, region: null },
         normalizeNewExitSummaryText: value => String(value || '').trim(), requireLocationId: id => id,

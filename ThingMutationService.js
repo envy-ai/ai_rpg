@@ -12,7 +12,7 @@ class ThingMutationService {
     static #contextRevisions = new WeakMap();
     static #pendingContextNotifications = new WeakMap();
     static #itemChangePaths = Object.freeze([
-        ['name', 'text'], ['shortDescription', 'text'], ['description', 'text'],
+        ['name', 'text'], ['description', 'text'],
         ['quantity', 'number'], ['holderId', 'text'], ['rarity', 'text'],
         ['level', 'number'], ['value', 'number'], ['weight', 'number'],
         ['equippedSlot', 'text'], ['isScenery', 'boolean'], ['isVehicle', 'boolean'],
@@ -20,7 +20,7 @@ class ThingMutationService {
         ['hiddenFromPlayer', 'boolean'], ['discoveryDifficulty', 'text'],
         ['containerContents', 'list'], ['statusEffects', 'list'],
         ['properties', 'text'], ['charge', 'object'], ['ammoType', 'text'],
-        ['installedModuleIds', 'list']
+        ['installedModuleIds', 'list'], ['modPromptXml', 'text']
     ]);
 
     static #retryContextNotification(thing) {
@@ -29,6 +29,7 @@ class ThingMutationService {
         try {
             Globals.queueContextUpdate(pending.input);
             Globals.releaseContextBeforeChange(pending.capture);
+            Globals.releaseSettledContextOperationReceipt(pending.input);
             this.#pendingContextNotifications.delete(thing);
         } catch (cause) {
             const error = new Error(`Thing mutation ${pending.input.operationId} committed, but its context notification failed: ${cause.message}`, { cause });
@@ -282,7 +283,8 @@ class ThingMutationService {
         }
         const candidateChangedFields = this.#changedFields(before, prepared.candidate.toJSON());
         const revision = (ThingMutationService.#contextRevisions.get(existingThing) || 0) + 1;
-        const contextInput = candidateChangedFields.length && Globals.contextPublicationReady ? {
+        const hasSourceChange = candidateChangedFields.some(field => !['shortDescription', 'lastUpdated'].includes(field));
+        const contextInput = hasSourceChange && Globals.contextPublicationReady ? {
             runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
             operationId: `thing_mutation:${existingThing.id}`, operationVersion: String(revision),
             changes: [{ type: 'entity', projection: 'item', id: existingThing.id,
@@ -290,6 +292,15 @@ class ThingMutationService {
                     value: type === 'number' ? 0 : type === 'boolean' ? false : type === 'list' ? []
                         : type === 'object' ? {} : 'changed' })) }]
         } : null;
+        const linkedBaseId = before.moduleInstalledOnItemId;
+        const linkedBase = typeof linkedBaseId === 'string' && linkedBaseId.trim()
+            ? this.Thing.getById(linkedBaseId) : null;
+        if (contextInput && linkedBase && Array.isArray(linkedBase.installedModuleIds)
+            && linkedBase.installedModuleIds.includes(existingThing.id)
+            && candidateChangedFields.some(field => ['name', 'description', 'moduleType'].includes(field))) {
+            contextInput.changes.push({ type: 'entity', projection: 'item', id: linkedBase.id,
+                set: [{ path: 'modPromptXml', value: 'changed' }] });
+        }
         const capture = contextInput && Globals.captureContextBeforeChange(contextInput);
         let after;
         try {

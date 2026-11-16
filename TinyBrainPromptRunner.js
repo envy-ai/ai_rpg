@@ -531,6 +531,15 @@ class TinyBrainPromptRunner {
         if (typeof initialRenderedTemplate !== 'string' || !initialRenderedTemplate.trim()) {
             throw new Error('TinyBrainPromptRunner requires the initially rendered prompt template.');
         }
+        // Capture the exact native envelope before the queue can admit a later
+        // turn. The first checkpoint may wait behind another logical program.
+        const initialPromptData = this.parseXMLTemplate(initialRenderedTemplate);
+        const candidateBase = templateContext?.frozenBaseContext;
+        const baseContext = candidateBase
+            && initialPromptData.systemPrompt === candidateBase.systemPrompt
+            && typeof initialPromptData.generationPrompt === 'string'
+            && initialPromptData.generationPrompt.startsWith(candidateBase.generationPrefix)
+            ? candidateBase : null;
         const progressGroupId = renderState.runId.trim();
         const runWithReservation = async () => PromptFailureReporter.run({
             metadataLabel: this.metadataLabel, kind: 'tinybrain', join: false
@@ -539,6 +548,7 @@ class TinyBrainPromptRunner {
                 metadataLabel: this.metadataLabel,
                 runId: renderState.runId,
                 queueReservation,
+                baseContext,
                 shareBaseContextTools: initialRenderedTemplate.includes(LLMClient.getBaseContextEndMarker()),
                 toolDefinitions: this.toolDefinitions === undefined
                     && !initialRenderedTemplate.includes(LLMClient.getBaseContextEndMarker())

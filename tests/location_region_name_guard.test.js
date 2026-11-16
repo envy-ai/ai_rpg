@@ -33,6 +33,7 @@ function loadEventLocationCreator({ existing = null } = {}) {
     const region = { id: 'region_1', name: 'Old Harbor', addLocationId() { counts.registered++; } };
     const context = {
         console, assertNewLocationNameAvailable, regions: new Map([[region.id, region]]),
+        Globals: { registerContextGeneratedEntity() {}, markContextGenerationFailure() {} },
         pendingRegionStubs: new Map([['pending_1', { id: 'pending_1', name: 'Far March' }]]),
         gameLocations: new Map(), currentPlayer: null,
         findRegionByLocationId: () => region,

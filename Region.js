@@ -25,6 +25,7 @@ class Region {
     try {
       Globals.queueContextUpdate(pending.input);
       Globals.releaseContextBeforeChange(pending.capture);
+      Globals.releaseSettledContextOperationReceipt(pending.input);
       this.#pendingContextNotification = null;
     } catch (cause) {
       const error = new Error(`Region ${this.#id} committed, but its context notification failed: ${cause.message}`, { cause });
@@ -33,21 +34,30 @@ class Region {
     }
   }
 
-  #commitRegionContextPaths(paths, mutator, { worldWeather = false } = {}) {
+  #commitRegionContextPaths(paths, mutator, { worldWeather = false, worldVehicle = false } = {}) {
     this.#retryContextNotification();
     if (!Globals.contextPublicationReady || Region.get(this.#id) !== this
-      || (worldWeather && Globals.region?.id !== this.#id)) return mutator();
+      || ((worldWeather || worldVehicle) && Globals.region?.id !== this.#id)) return mutator();
     const version = this.#contextMutationVersion + 1;
     const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
       operationId: `region:${this.#id}`, operationVersion: String(version),
-      changes: [{ type: 'entity', projection: worldWeather ? 'world' : 'region',
+      changes: worldVehicle ? [{ type: 'entity', projection: 'world', id: 'world',
+        set: [{ path: 'vehicle', value: { present: true } }] }] : [{ type: 'entity', projection: worldWeather ? 'world' : 'region',
         id: worldWeather ? 'current' : this.#id,
         set: paths.map(path => ({ path, value: ['secrets', 'locations', 'connectedRegions'].includes(path)
           ? [] : 'changed' })) }] };
+    if (!worldVehicle && !worldWeather && this.#vehicleInfo && Globals.region === this
+      && paths.some(path => path === 'name' || path === 'description')) {
+      input.changes.push({ type: 'entity', projection: 'world', id: 'world',
+        set: [{ path: 'vehicle', value: { present: true } }] });
+    }
     const capture = Globals.captureContextBeforeChange(input);
     let result;
     try { result = mutator(); }
     catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+    if (worldVehicle && !this.#vehicleInfo && !Globals.location?.isVehicle) input.changes[0] = {
+      type: 'entity', projection: 'world', id: 'world', set: [], remove: ['vehicle']
+    };
     this.#contextMutationVersion = version;
     this.#pendingContextNotification = { input, capture };
     this.#retryContextNotification();
@@ -1011,8 +1021,10 @@ class Region {
   }
 
   set vehicleInfo(value) {
-    this.#vehicleInfo = Region.#normalizeVehicleInfo(value);
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitRegionContextPaths([], () => {
+      this.#vehicleInfo = Region.#normalizeVehicleInfo(value);
+      this.#lastUpdated = new Date().toISOString();
+    }, { worldVehicle: true });
   }
 
   set randomEvents(events) {
@@ -1133,6 +1145,9 @@ class Region {
     if (value === null || value === undefined) {
       this.#shortDescription = null;
       this.#lastUpdated = new Date().toISOString();
+      if (Globals.contextPublicationReady && Region.get(this.#id) === this) {
+        Globals.notifyContextSummaryFinalized('region', this.#id);
+      }
       return;
     }
     if (typeof value !== 'string') {
@@ -1141,6 +1156,9 @@ class Region {
     const trimmed = value.trim();
     this.#shortDescription = trimmed || null;
     this.#lastUpdated = new Date().toISOString();
+    if (Globals.contextPublicationReady && Region.get(this.#id) === this) {
+      Globals.notifyContextSummaryFinalized('region', this.#id);
+    }
   }
 
   get locationBlueprints() {

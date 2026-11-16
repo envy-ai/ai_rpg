@@ -6,6 +6,148 @@ const LLMClient = require('../LLMClient.js');
 const StrataImageContextCache = require('../StrataImageContextCache.js');
 const ImageGenerationModelLifecycle = require('../ImageGenerationModelLifecycle.js');
 
+function runtimeReplacementFixture() {
+    const original = { config: Globals.config, post: axios.post, realtimeHub: Globals.realtimeHub,
+        save: StrataImageContextCache.prototype.save, restore: StrataImageContextCache.prototype.restore };
+    const endpoint = 'http://127.0.0.1:8080/v1/chat/completions';
+    const events = [], notifications = [];
+    Globals.realtimeHub = { emit(_audience, type, payload) { if (type === 'prompt_failed') notifications.push(payload); } };
+    Globals.config = { ai: { backend: 'openai_compatible', endpoint, apiKey: 'fixture', model: 'model', stream: false,
+        retryAttempts: 0, max_concurrent_requests: 1, suppress_seed: true, strata_cache_guard: true,
+        shared_prefix_cache: { provider: 'strata', endpoint, prime_base_context: false },
+        image_generation_handoff: { provider: 'strata', mode: 'elastic' }, strata_context_cache_directory: '/private',
+        strata_runtime: { executable: '/opt/strata', profile: 'profile', resources: { memory_max_mib: 100, memlock_mib: 50, shm_size_mib: 10 } } } };
+    LLMClient.resetModelSwitchTracking();
+    LLMClient.setComfyModelCleanupHandler(async () => {});
+    LLMClient.setManagedStrataRuntimeHandler(async () => ({ ownerId: 'fixture', instanceId: 'fixture', hostPid: 1, apiStarted: 1 }));
+    StrataImageContextCache.prototype.save = async function () { events.push('SAVE'); this.snapshot = {}; return { saved: true }; };
+    StrataImageContextCache.prototype.restore = async function () { events.push('RESTORE'); this.snapshot = null; };
+    const prefix = `World.\n<contextUpdate>\n</contextUpdate>\n${LLMClient.getBaseContextEndMarker()}`;
+    const canonical = (generation, task) => LLMClient.chatCompletion({
+        messages: [{ role: 'user', content: `${prefix}${task}` }],
+        baseContext: { runtimeGeneration: generation, turnToken: `turn_${generation}`, revision: 0, generationPrefix: prefix },
+        metadataLabel: 'player_action', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true
+    });
+    const side = text => LLMClient.withProtectedStrataWorkflow(() => LLMClient.chatCompletion({
+        messages: [{ role: 'user', content: text }], metadataLabel: 'generic_prompt',
+        validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true
+    }));
+    const response = payload => ({ status: 200, data: { model: payload.model,
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] } });
+    return { events, notifications, canonical, side, response, cleanup() {
+        Globals.config = original.config; axios.post = original.post;
+        Globals.realtimeHub = original.realtimeHub;
+        StrataImageContextCache.prototype.save = original.save; StrataImageContextCache.prototype.restore = original.restore;
+        LLMClient.setManagedStrataRuntimeHandler(null); LLMClient.setComfyModelCleanupHandler(null);
+        LLMClient.resetModelSwitchTracking();
+    } };
+}
+
+test('cancelled transport reports uncertain cache provenance and the original runtime proceeds', { concurrency: false, timeout: 5000 }, async () => {
+    const fixture = runtimeReplacementFixture();
+    let started;
+    const transportStarted = new Promise(resolve => { started = resolve; });
+    let calls = 0;
+    axios.post = async (_url, payload, options) => {
+        calls += 1;
+        if (calls !== 2) return fixture.response(payload);
+        started();
+        return await new Promise((_resolve, reject) => {
+            const abort = () => reject(options.signal.reason || new Error('cancelled'));
+            if (options.signal.aborted) abort();
+            else options.signal.addEventListener('abort', abort, { once: true });
+        });
+    };
+    try {
+        await fixture.canonical('runtime_1', 'first');
+        const canceled = fixture.canonical('runtime_1', 'interrupted');
+        const rejected = assert.rejects(canceled, error => error.code === 'PROMPT_CANCELLED');
+        await transportStarted;
+        LLMClient.cancelAllPrompts('Loading a save; previous runtime work cancelled.');
+        await rejected;
+        await LLMClient.waitForPromptDrain({ timeoutMs: 1000, pollIntervalMs: 5 });
+        Globals.config.ai.retryAttempts = 6;
+        assert.equal(await fixture.canonical('runtime_1', 'same runtime'), 'ok');
+        assert.equal(calls, 3, 'guard diagnostics must not retry or prevent transport');
+        assert.equal(fixture.notifications.length, 1);
+        assert.match(fixture.notifications[0].message, /provenance is unknown/i);
+        assert.match(fixture.notifications[0].stack, /provenance is unknown/i);
+        await LLMClient.retireStrataSessionForRuntimeReplacement();
+        await fixture.canonical('runtime_2', 'after loading');
+        assert.equal(calls, 4, 'the replacement runtime can establish a fresh canonical session');
+        await fixture.side('side request');
+        assert.deepEqual(fixture.events, ['SAVE', 'RESTORE']);
+    } finally { fixture.cleanup(); }
+});
+
+for (const operation of ['save', 'restore']) {
+test(`native cache ${operation} failure is reported without blocking either workflow or later prompt`, { concurrency: false, timeout: 5000 }, async () => {
+    const fixture = runtimeReplacementFixture();
+    let calls = 0;
+    axios.post = async (_url, payload) => { calls += 1; return fixture.response(payload); };
+    try {
+        await fixture.canonical('runtime_1', 'first');
+        const originalError = new Error(`native cache ${operation} failed`);
+        StrataImageContextCache.prototype[operation] = async () => { throw StrataImageContextCache.cacheError(originalError); };
+        assert.equal(await fixture.side('displacement'), 'ok');
+        assert.equal(fixture.notifications.length, 1);
+        assert.match(fixture.notifications[0].message, new RegExp(`native cache ${operation} failed`));
+        assert.ok(fixture.notifications[0].stack.includes(originalError.stack));
+        assert.equal(fixture.notifications[0].recoverable, true);
+        await LLMClient.retireStrataSessionForRuntimeReplacement();
+        assert.equal(await fixture.canonical('runtime_2', 'after loading'), 'ok');
+        assert.equal(calls, 3, 'each requested transport runs once despite the optional cache failure');
+    } finally { fixture.cleanup(); }
+});
+}
+
+for (const guard of [false, true]) {
+    test(`a cache-only model displacement continues with cache guard ${guard}`, { concurrency: false, timeout: 5000 }, async () => {
+        const fixture = runtimeReplacementFixture();
+        Globals.config.ai.strata_cache_guard = guard;
+        const models = [];
+        axios.post = async (_url, payload) => { models.push(payload.model); return fixture.response(payload); };
+        try {
+            await fixture.canonical('runtime_1', 'first');
+            const result = await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'different model task' }],
+                model: 'different-model', metadataLabel: 'generic_prompt', validateXML: false, output: 'silent', retryAttempts: 6, throwOnError: true });
+            assert.equal(result, 'ok');
+            assert.deepEqual(models, ['model', 'different-model']);
+            assert.equal(fixture.notifications.length, guard ? 1 : 0);
+            if (guard) {
+                assert.equal(fixture.notifications[0].recoverable, true);
+                assert.match(fixture.notifications[0].message, /model|session/i);
+            }
+        } finally { fixture.cleanup(); }
+    });
+}
+
+test('world replacement waits for an existing snapshot workflow before discarding its provenance', { concurrency: false, timeout: 5000 }, async () => {
+    const fixture = runtimeReplacementFixture();
+    let entered, release;
+    const started = new Promise(resolve => { entered = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    axios.post = async (_url, payload) => {
+        if (payload.messages.some(message => message.content === 'slow side')) { entered(); await gate; }
+        return fixture.response(payload);
+    };
+    try {
+        await fixture.canonical('runtime_1', 'first');
+        const side = fixture.side('slow side');
+        await started;
+        let retired = false;
+        const retirement = LLMClient.retireStrataSessionForRuntimeReplacement().then(() => { retired = true; });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(retired, false, 'retirement must wait for the snapshot owner to finish');
+        release();
+        await side;
+        await retirement;
+        assert.deepEqual(fixture.events, ['SAVE', 'RESTORE']);
+        await fixture.canonical('runtime_2', 'after loading');
+        assert.deepEqual(fixture.events, ['SAVE', 'RESTORE'], 'the completed old workflow must not resurrect the old held session');
+    } finally { release(); fixture.cleanup(); }
+});
+
 test('canonical session survives a nested no-base workflow and cancellation at concurrency one', { concurrency: false, timeout: 5000 }, async () => {
     const originals = { config: Globals.config, post: axios.post, save: StrataImageContextCache.prototype.save,
         restore: StrataImageContextCache.prototype.restore };
@@ -93,10 +235,18 @@ test('canonical session survives a nested no-base workflow and cancellation at c
 
 test('queued canonical transport rematerializes its latest journal and pins Unicode code points', { concurrency: false, timeout: 5000 }, async () => {
     const originalConfig = Globals.config, originalPost = axios.post;
+    const originalSave = StrataImageContextCache.prototype.save, originalRestore = StrataImageContextCache.prototype.restore;
+    const events = [];
+    LLMClient.setComfyModelCleanupHandler(async () => {});
+    LLMClient.setManagedStrataRuntimeHandler(async () => ({ ownerId: 'fixture', instanceId: 'fixture', hostPid: 1, apiStarted: 1 }));
+    StrataImageContextCache.prototype.save = async function () { events.push('SAVE'); this.snapshot = {}; return { saved: true }; };
+    StrataImageContextCache.prototype.restore = async function () { events.push('RESTORE'); this.snapshot = null; };
     const endpoint = 'http://127.0.0.1:8080/v1/chat/completions';
     Globals.config = { ai: { backend: 'openai_compatible', endpoint, apiKey: 'fixture', model: 'model', stream: false,
         retryAttempts: 0, max_concurrent_requests: 1, supress_seed: true,
-        shared_prefix_cache: { provider: 'strata', endpoint, prime_base_context: false } } };
+        shared_prefix_cache: { provider: 'strata', endpoint, prime_base_context: false },
+        image_generation_handoff: { provider: 'strata', mode: 'elastic' }, strata_context_cache_directory: '/private',
+        strata_runtime: { executable: '/opt/strata', profile: 'profile', resources: { memory_max_mib: 100, memlock_mib: 50, shm_size_mib: 10 } } } };
     let release, entered;
     const gate = new Promise(resolve => { release = resolve; });
     const started = new Promise(resolve => { entered = resolve; });
@@ -126,10 +276,156 @@ test('queued canonical transport rematerializes its latest journal and pins Unic
         assert.match(text, /A lantern shines\./);
         assert.equal(chars, Array.from(text.slice(0, text.indexOf('</contextUpdate>'))).length);
         assert.equal(Array.from(text)[chars], '<');
+        await LLMClient.withProtectedStrataWorkflow(() => LLMClient.chatCompletion({
+            messages: [{ role: 'user', content: 'standalone' }], metadataLabel: 'generic_prompt',
+            validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true }));
+        assert.deepEqual(events, ['SAVE', 'RESTORE']);
     } finally {
         release();
         Globals.config = originalConfig;
         axios.post = originalPost;
+        StrataImageContextCache.prototype.save = originalSave; StrataImageContextCache.prototype.restore = originalRestore;
+        LLMClient.setManagedStrataRuntimeHandler(null); LLMClient.setComfyModelCleanupHandler(null);
         LLMClient.resetModelSwitchTracking();
     }
 });
+
+test('protected reserved Strata workflow corrects a deliberately rewound stream and preserves canonical session', { timeout: 5000 }, async () => {
+    const { Readable } = require('node:stream');
+    const old = { config: Globals.config, post: axios.post, save: StrataImageContextCache.prototype.save, restore: StrataImageContextCache.prototype.restore };
+    const endpoint = 'http://127.0.0.1:8080/v1/chat/completions';
+    Globals.config = { ai: { backend: 'openai_compatible', endpoint, apiKey: 'fixture', model: 'model', stream: true,
+        retryAttempts: 0, max_concurrent_requests: 1, suppress_seed: true, stream_start_timeout: 5, stream_continue_timeout: 5, strata_cache_guard: true,
+        shared_prefix_cache: { provider: 'strata', endpoint, prime_base_context: false },
+        image_generation_handoff: { provider: 'strata', mode: 'elastic' }, strata_context_cache_directory: '/private',
+        strata_runtime: { executable: '/opt/strata', profile: 'profile', resources: { memory_max_mib: 100, memlock_mib: 50, shm_size_mib: 10 } } } };
+    LLMClient.resetModelSwitchTracking();
+    LLMClient.setComfyModelCleanupHandler(async () => {});
+    LLMClient.setManagedStrataRuntimeHandler(async () => ({ ownerId: 'fixture', instanceId: 'fixture', hostPid: 1, apiStarted: 1 }));
+    const events = [], payloads = [];
+    StrataImageContextCache.prototype.save = async function () { events.push('SAVE'); this.snapshot = {}; return { saved: true }; };
+    StrataImageContextCache.prototype.restore = async function () { events.push('RESTORE'); this.snapshot = null; };
+    const chunk = (token, id, alternatives = [], finish = null) => ({ choices: [{ delta: { content: token }, finish_reason: finish,
+        logprobs: { content: [{ id, token, bytes: [...Buffer.from(token)], logprob: -0.1,
+            top_logprobs: [{ id, token, logprob: -0.1 }, ...alternatives] }] } }] });
+    const stream = chunks => { const body = new Readable({ read() {} }); process.nextTick(() => {
+        for (const value of chunks) { if (body.destroyed) break; body.push(`data: ${JSON.stringify(value)}\n\n`); }
+        if (!body.destroyed) { body.push('data: [DONE]\n\n'); body.push(null); }
+    }); return body; };
+    axios.post = async (_url, payload) => {
+        payloads.push(structuredClone(payload));
+        const n = payloads.length;
+        const chunks = n === 1 ? [chunk('Canonical.', 1, [], 'stop')]
+            : n === 2 ? [chunk('<answer>', 2), chunk('Bad', 3, [{ id: 22, token: 'Good', logprob: -0.2 }]), chunk(' ', 4)]
+                : n === 3 ? [chunk(' answer</answer>', 5, [], 'stop')] : [chunk('Side.', 6, [], 'stop')];
+        return { status: 200, statusText: 'OK', data: stream(chunks) };
+    };
+    const prefix = `World.\n<contextUpdate>\n</contextUpdate>\n${LLMClient.getBaseContextEndMarker()}`;
+    const base = { runtimeGeneration: 'runtime_1', turnToken: 'turn_1', revision: 0, generationPrefix: prefix };
+    const options = { baseContext: base, metadataLabel: 'player_action', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true };
+    try {
+        await LLMClient.chatCompletion({ ...options, messages: [{ role: 'user', content: `${prefix}First task` }] });
+        let corrected = false;
+        const result = await LLMClient.withProtectedStrataWorkflow(() => LLMClient.withPromptQueueReservation(queueReservation =>
+            LLMClient.chatCompletion({ ...options, queueReservation, messages: [{ role: 'user', content: `${prefix}TinyBrain checkpoint` }],
+                additionalPayload: { logprobs: true, top_logprobs: 20 },
+                onStreamToken: async ({ responseText, tokenRecords }) => {
+                    if (corrected || responseText !== '<answer>Bad ') return null;
+                    corrected = true;
+                    const bad = tokenRecords.find(record => record.token === 'Bad');
+                    return { rewindOffset: bad.start, alternative: { id: 22, token: 'Good', logprob: -0.2, top_logprobs: bad.top_logprobs }, disableTools: false };
+                } })));
+        assert.equal(result, '<answer>Good answer</answer>');
+        assert.equal(payloads.length, 3);
+        assert.equal(payloads[2].messages.at(-1).content, '<answer>Good');
+        await LLMClient.withProtectedStrataWorkflow(() => LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'side workflow' }],
+            metadataLabel: 'generic_prompt', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true }));
+        assert.deepEqual(events, ['SAVE', 'RESTORE']);
+        axios.post = async () => { throw new Error('genuine transport failure'); };
+        await LLMClient.withProtectedStrataWorkflow(async () => {
+            await assert.rejects(LLMClient.chatCompletion({ ...options, messages: [{ role: 'user', content: `${prefix}Broken transport` }] }), /genuine transport failure/);
+            axios.post = async () => ({ status: 200, statusText: 'OK', data: stream([chunk('Recovered.', 7, [], 'stop')]) });
+            assert.equal(await LLMClient.chatCompletion({ ...options, messages: [{ role: 'user', content: `${prefix}Unrelated later request` }] }), 'Recovered.');
+        });
+    } finally {
+        Globals.config = old.config; axios.post = old.post; StrataImageContextCache.prototype.save = old.save; StrataImageContextCache.prototype.restore = old.restore;
+        LLMClient.setManagedStrataRuntimeHandler(null); LLMClient.setComfyModelCleanupHandler(null); LLMClient.resetModelSwitchTracking();
+    }
+});
+
+for (const guard of [undefined, false]) {
+    test(`disabled cache guard (${guard === undefined ? 'omitted' : 'false'}) abandons ambiguous state and reestablishes canonical cache`, { timeout: 5000 }, async () => {
+        const old = { config: Globals.config, post: axios.post, save: StrataImageContextCache.prototype.save, restore: StrataImageContextCache.prototype.restore };
+        const endpoint = 'http://127.0.0.1:8080/v1/chat/completions';
+        Globals.config = { ai: { backend: 'openai_compatible', endpoint, apiKey: 'fixture', model: 'model', stream: false,
+            retryAttempts: 0, max_concurrent_requests: 1, suppress_seed: true,
+            ...(guard === undefined ? {} : { strata_cache_guard: guard }),
+            shared_prefix_cache: { provider: 'strata', endpoint, prime_base_context: false },
+            image_generation_handoff: { provider: 'strata', mode: 'elastic' }, strata_context_cache_directory: '/private',
+            strata_runtime: { executable: '/opt/strata', profile: 'profile', resources: { memory_max_mib: 100, memlock_mib: 50, shm_size_mib: 10 } } } };
+        LLMClient.resetModelSwitchTracking(); LLMClient.setComfyModelCleanupHandler(async () => {});
+        LLMClient.setManagedStrataRuntimeHandler(async () => ({ ownerId: 'fixture', instanceId: 'fixture', hostPid: 1, apiStarted: 1 }));
+        const events = [], payloads = []; let fail = false;
+        StrataImageContextCache.prototype.save = async function () { events.push('SAVE'); this.snapshot = {}; return { saved: true }; };
+        StrataImageContextCache.prototype.restore = async function () { events.push('RESTORE'); this.snapshot = null; };
+        axios.post = async (_url, payload) => { payloads.push(structuredClone(payload)); if (fail) { fail = false; throw new Error('transport interrupted'); }
+            return { status: 200, data: { model: payload.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] } }; };
+        const prefix = `World.\n<contextUpdate>\n</contextUpdate>\n${LLMClient.getBaseContextEndMarker()}`;
+        const base = { runtimeGeneration: 'runtime_1', turnToken: 'turn_1', revision: 0, generationPrefix: prefix };
+        const canonical = task => LLMClient.chatCompletion({ messages: [{ role: 'user', content: `${prefix}${task}` }], baseContext: base,
+            metadataLabel: 'player_action', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+        const side = text => LLMClient.chatCompletion({ messages: [{ role: 'user', content: text }],
+            metadataLabel: 'generic_prompt', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+        try {
+            await canonical('first');
+            await LLMClient.withProtectedStrataWorkflow(() => side('safe side'));
+            assert.deepEqual(events, ['SAVE', 'RESTORE']);
+            fail = true;
+            await LLMClient.withProtectedStrataWorkflow(async () => {
+                await assert.rejects(canonical('interrupted'), /transport interrupted/);
+                await side('continue after interruption');
+            });
+            assert.deepEqual(events, ['SAVE', 'RESTORE'], 'unknown state must not create or restore an invented snapshot');
+            await canonical('new canonical');
+            await LLMClient.withProtectedStrataWorkflow(() => side('safe side again'));
+            assert.deepEqual(events, ['SAVE', 'RESTORE', 'SAVE', 'RESTORE']);
+            assert.ok(payloads.at(-2).strata_prefix, 'new canonical request is pinned');
+            StrataImageContextCache.prototype.save = async () => { throw StrataImageContextCache.cacheError(new Error('cache disk failure')); };
+            assert.equal(await LLMClient.withProtectedStrataWorkflow(() => side('failed save')), 'ok');
+            assert.equal(await LLMClient.withProtectedStrataWorkflow(() => side('after failed save')), 'ok');
+        } finally {
+            Globals.config = old.config; axios.post = old.post; StrataImageContextCache.prototype.save = old.save; StrataImageContextCache.prototype.restore = old.restore;
+            LLMClient.setManagedStrataRuntimeHandler(null); LLMClient.setComfyModelCleanupHandler(null); LLMClient.resetModelSwitchTracking();
+        }
+    });
+}
+
+for (const guard of [false, true]) {
+    test(`missing captured Strata cache target continues with guard ${guard}`, { timeout: 5000 }, async () => {
+        const old = { config: Globals.config, post: axios.post, realtimeHub: Globals.realtimeHub };
+        const endpoint = 'http://127.0.0.1:8080/v1/chat/completions';
+        Globals.config = { ai: { backend: 'openai_compatible', endpoint, apiKey: 'fixture', model: 'model', stream: false,
+            retryAttempts: 0, max_concurrent_requests: 1, suppress_seed: true, strata_cache_guard: guard,
+            shared_prefix_cache: { provider: 'strata', endpoint, prime_base_context: false } } };
+        LLMClient.resetModelSwitchTracking();
+        const payloads = [], notifications = [];
+        Globals.realtimeHub = { emit(_audience, type, value) { if (type === 'prompt_failed') notifications.push(value); } };
+        axios.post = async (_url, payload) => { payloads.push(structuredClone(payload));
+            return { status: 200, data: { model: payload.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] } }; };
+        const prefix = `World.\n<contextUpdate>\n</contextUpdate>\n${LLMClient.getBaseContextEndMarker()}`;
+        const base = { runtimeGeneration: 'runtime_1', turnToken: 'turn_1', revision: 0, generationPrefix: prefix };
+        const canonical = () => LLMClient.chatCompletion({ messages: [{ role: 'user', content: `${prefix}canonical` }], baseContext: base,
+            metadataLabel: 'player_action', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+        const side = () => LLMClient.withProtectedStrataWorkflow(() => LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'side' }],
+            metadataLabel: 'generic_prompt', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true }));
+        try {
+            await canonical();
+            await side();
+            assert.equal(payloads.length, 2);
+            assert.equal(notifications.length, guard ? 1 : 0);
+            if (guard) assert.match(notifications[0].message, /no captured managed elastic cache target/);
+            await canonical();
+            assert.ok(payloads.at(-1).strata_prefix);
+        } finally { Globals.config = old.config; Globals.realtimeHub = old.realtimeHub; axios.post = old.post; LLMClient.resetModelSwitchTracking(); }
+    });
+}

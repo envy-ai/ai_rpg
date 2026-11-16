@@ -21,7 +21,7 @@ function createExtensionFieldAccess({ entityType, label }) {
         if (!registry || typeof registry.getEntityFields !== 'function') {
             return [];
         }
-        return registry.getEntityFields(entityType);
+        return registry.getEntityFields(entityType, { resolveDynamicText: false });
     }
 
     function getRegisteredField(fieldName) {
@@ -33,7 +33,7 @@ function createExtensionFieldAccess({ entityType, label }) {
         if (!registry || typeof registry.getEntityField !== 'function') {
             return null;
         }
-        return registry.getEntityField(entityType, normalized);
+        return registry.getEntityField(entityType, normalized, { resolveDynamicText: false });
     }
 
     function getRequiredField(fieldName) {

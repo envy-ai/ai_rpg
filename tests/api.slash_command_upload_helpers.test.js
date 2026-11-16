@@ -6,7 +6,7 @@ const vm = require('vm');
 function loadSlashCommandUploadHelpers() {
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
     const start = source.indexOf('        function createSlashCommandHttpError(message, statusCode = 400) {');
-    const end = source.indexOf("\n        app.post('/api/slash-command', async (req, res) => {", start);
+    const end = source.indexOf("\n        app.post('/api/slash-command',", start);
     if (start < 0 || end < 0) {
         throw new Error('Unable to locate slash command upload helpers in api.js');
     }

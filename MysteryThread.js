@@ -78,6 +78,7 @@ class MysteryThread {
     try {
       Globals.queueContextUpdate(pending.input);
       Globals.releaseContextBeforeChange(pending.capture);
+      Globals.releaseSettledContextOperationReceipt(pending.input);
       this.#pendingContextNotification = null;
     } catch (cause) {
       const error = new Error(`Mystery thread ${this.id} committed, but its context notification failed: ${cause.message}`, { cause });

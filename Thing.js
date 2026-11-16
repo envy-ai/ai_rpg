@@ -53,6 +53,8 @@ class Thing {
   #ammoType;
   #extensionFields;
   #registered = false;
+  #contextExtensionVersion = 0;
+  #pendingContextExtensionNotification = null;
   #hiddenFromPlayer = false;
   #discoveryDifficulty = null;
   static #booleanFlagMap = Object.freeze({
@@ -1070,7 +1072,87 @@ class Thing {
 
   setExtensionField(fieldName, value) {
     const field = thingExtensionFields.getRequiredField(fieldName);
-    this.#setExtensionFieldValue(field, value, { updateTimestamp: true });
+    this.#retryContextExtensionNotification();
+    const linkedBaseId = field.fieldName === 'moduleType'
+      && thingExtensionFields.getRegisteredField('moduleInstalledOnItemId')
+      ? this.getExtensionField('moduleInstalledOnItemId') : null;
+    const linkedBase = typeof linkedBaseId === 'string' && linkedBaseId.trim()
+      ? Thing.getById(linkedBaseId) : null;
+    const linkedBaseIds = linkedBase && thingExtensionFields.getRegisteredField('installedModuleIds')
+      ? linkedBase.getExtensionField('installedModuleIds') : null;
+    const visibleLinkedBase = Array.isArray(linkedBaseIds) && linkedBaseIds.includes(this.#id)
+      ? linkedBase : null;
+    const projected = field.fieldName === 'installedModuleIds'
+      || field.fieldName === 'moduleInstalledOnItemId' || Boolean(visibleLinkedBase);
+    if (!projected || !Globals.contextPublicationReady || Thing.getById(this.#id) !== this) {
+      this.#setExtensionFieldValue(field, value, { updateTimestamp: true });
+      return;
+    }
+    const previous = JSON.stringify(this.getExtensionField(field.fieldName));
+    const version = this.#contextExtensionVersion + 1;
+    const identity = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: `thing_extension:${this.#id}`, operationVersion: String(version) };
+    const holderScope = field.fieldName === 'moduleInstalledOnItemId'
+      ? Globals.resolveContextEntityScope('thing', this.#id) : null;
+    const targetId = visibleLinkedBase?.id || this.#id;
+    const paths = visibleLinkedBase
+      ? [{ path: 'modPromptXml', value: 'changed' }]
+      : field.fieldName === 'installedModuleIds'
+      ? [{ path: 'installedModuleIds', value: [] }, { path: 'modPromptXml', value: 'changed' }]
+      : holderScope.kind === 'holder' ? [{ path: 'holderId', value: holderScope.holderId }] : [];
+    const capture = Globals.captureContextBeforeChange({ ...identity, changes: [paths.length
+      ? { type: 'entity', projection: 'item', id: targetId, set: paths }
+      : { type: 'remove', projection: 'item', id: targetId }
+    ] });
+    try {
+      this.#setExtensionFieldValue(field, value, { updateTimestamp: true });
+    } catch (error) {
+      Globals.releaseContextBeforeChange(capture);
+      throw error;
+    }
+    if (JSON.stringify(this.getExtensionField(field.fieldName)) === previous) {
+      Globals.releaseContextBeforeChange(capture);
+      return;
+    }
+    this.#contextExtensionVersion = version;
+    let change;
+    if (field.fieldName === 'installedModuleIds' || visibleLinkedBase) {
+      change = { type: 'entity', projection: 'item', id: targetId, set: paths };
+    } else {
+      const installedOn = String(this.getExtensionField('moduleInstalledOnItemId') || '').trim().toLowerCase();
+      if (installedOn && !['n/a', 'none', 'null'].includes(installedOn)) {
+        change = { type: 'remove', projection: 'item', id: this.#id };
+      } else {
+        change = holderScope.kind === 'holder'
+          ? { type: 'entity', projection: 'item', id: this.#id,
+              set: [{ path: 'holderId', value: holderScope.holderId }] }
+          : { type: 'remove', projection: 'item', id: this.#id };
+      }
+    }
+    this.#pendingContextExtensionNotification = {
+      input: { ...identity, changes: [change] }, capture
+    };
+    this.#retryContextExtensionNotification();
+  }
+
+  #retryContextExtensionNotification() {
+    const pending = this.#pendingContextExtensionNotification;
+    if (!pending) return;
+    if (pending.input.runtimeGeneration !== Globals.getTurnPromptContext()?.runtimeGeneration) {
+      this.#pendingContextExtensionNotification = null; // A replaced world owns a new transient journal.
+      return;
+    }
+    try {
+      Globals.queueContextUpdate(pending.input);
+      Globals.releaseContextBeforeChange(pending.capture);
+      Globals.releaseSettledContextOperationReceipt(pending.input);
+      this.#pendingContextExtensionNotification = null;
+    } catch (cause) {
+      const error = new Error(`Thing ${this.#id} extension change committed, but context publication failed: ${cause.message}`, { cause });
+      error.committedOperationId = pending.input.operationId;
+      error.committedOperationVersion = pending.input.operationVersion;
+      throw error;
+    }
   }
 
   getExtensionFields({ includeDefaults = false } = {}) {
@@ -1498,6 +1580,9 @@ class Thing {
     if (newShortDescription === null || newShortDescription === undefined) {
       this.#shortDescription = '';
       this.#lastUpdated = new Date().toISOString();
+      if (Globals.contextPublicationReady && Thing.getById(this.#id) === this) {
+        Globals.notifyContextSummaryFinalized('item', this.#id);
+      }
       return;
     }
     if (typeof newShortDescription !== 'string') {
@@ -1505,6 +1590,9 @@ class Thing {
     }
     this.#shortDescription = newShortDescription.trim();
     this.#lastUpdated = new Date().toISOString();
+    if (Globals.contextPublicationReady && Thing.getById(this.#id) === this) {
+      Globals.notifyContextSummaryFinalized('item', this.#id);
+    }
   }
 
   set thingType(newThingType) {
@@ -1985,6 +2073,7 @@ class Thing {
     if (this.isContainer && this.#containedThingIds.size > 0) {
       throw new Error(`Cannot delete non-empty container "${this.#name}". Empty it first.`);
     }
+    return require('./ItemPlacementContext.js').runPlacement(this, [], () => {
     if (remember) ItemCatalogue.remember(this, { retain: true });
     this.removeFromWorld();
     ItemCatalogue.forget(this);
@@ -1992,6 +2081,7 @@ class Thing {
     Thing.#indexByID.delete(this.#id);
     Thing.#removeThingFromNameIndex(this, this.#name);
     this.#registered = false;
+    }, { mergeStacks: false });
   }
 
   replaceStateFrom(candidate, { preserveCreatedAt = true, restoreLastUpdated = false } = {}) {
@@ -2809,6 +2899,7 @@ class Thing {
       return false;
     }
 
+    return require('./ItemPlacementContext.js').runPlacement(resolved, [], () => {
     const removed = this.#containedThingIds.delete(resolved.id);
     if (removed) {
       const metadata = resolved.metadata || {};
@@ -2836,10 +2927,12 @@ class Thing {
       }
     }
     return removed;
+    }, { mergeStacks: false });
   }
 
   clearInventory() {
     const contained = this.getInventoryItems();
+    return require('./ItemPlacementContext.js').runAffectedItems(contained, () => {
     for (const thing of contained) {
       this.removeInventoryItem(thing, { updateTimestamp: false });
     }
@@ -2847,6 +2940,7 @@ class Thing {
       this.#containedThingIds.clear();
     }
     this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   clearContainerContents() {
@@ -2859,12 +2953,15 @@ class Thing {
     if (!Array.isArray(items)) {
       throw new Error('Container inventory must be provided as an array.');
     }
+    const affected = [...this.getInventoryItems(), ...items.map(entry => this.#resolveInventoryThing(entry)).filter(Boolean)];
+    return require('./ItemPlacementContext.js').runAffectedItems(affected, () => {
     this.clearInventory();
     for (const entry of items) {
       this.addInventoryItem(entry, { updateTimestamp: false, mergeStacks: false });
     }
     this.#lastUpdated = new Date().toISOString();
     return this.getInventoryItems();
+    });
   }
 
   captureInventoryOrderRollback() {
@@ -2993,6 +3090,7 @@ class Thing {
 
   // Remove this thing from all locations and inventories
   removeFromWorld() {
+    return require('./ItemPlacementContext.js').runPlacement(this, [], () => {
     const Player = require('./Player.js');
     const Location = require('./Location.js');
 
@@ -3021,6 +3119,7 @@ class Thing {
       }
       container.removeInventoryItem(this.#id);
     }
+    }, { mergeStacks: false });
   }
 
   static removeFromWorldById(thingId) {
@@ -3032,6 +3131,7 @@ class Thing {
 
   // Remove from all inventories and place in the current location
   drop(locationIdOverride = null) {
+    return require('./ItemPlacementContext.js').runPlacement(this, [], () => {
     console.log(`Dropping thing ${this.#name} (${this.#id}) from world`);
     // set locationId to the current location
     const equippedPlayer = this.equippedBy;
@@ -3074,6 +3174,7 @@ class Thing {
     const Location = require('./Location.js');
     const location = Location.get(locationId);
     location.addThingId(this.#id);
+    }, { mergeStacks: false });
   }
 
   static dropById(thingId) {

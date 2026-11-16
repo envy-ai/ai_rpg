@@ -1,0 +1,2 @@
+{% from "_includes/base-context-macros.njk" import renderShortAbilityRow, renderTechniqueSummaryRow, renderNeedSentenceRow, renderRelationshipRow with context %}
+{% if rowKind == 'ability' %}{{ renderShortAbilityRow(row) }}{% elif rowKind == 'technique' %}{{ renderTechniqueSummaryRow(row) }}{% elif rowKind == 'need' %}{{ renderNeedSentenceRow(row) }}{% elif rowKind == 'relationship' %}{{ renderRelationshipRow(row) }}{% endif %}

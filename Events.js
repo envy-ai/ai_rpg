@@ -13795,26 +13795,22 @@ class Events {
                     if (existingQuest) {
                         require('./QuestRewardStateGuard.js').assertEditable(existingQuest,{rewardBenefits,rewardLargeItems},{player});
                         Globals.sealQuestOfferDecisions?.({ questId: existingQuest.id });
-                        existingQuest.relativeLevel = levelData.relativeLevel;
-                        existingQuest.description = questDescription;
-                        if (typeof questData.secretNotes === "string") {
-                            existingQuest.secretNotes = questData.secretNotes;
-                        }
-                        existingQuest.rewardLargeItems = rewardLargeItems;
-                        existingQuest.rewardItems = rewardItems.slice();
-                        existingQuest.rewardCurrency = rewardCurrency;
-                        existingQuest.rewardXp = rewardXp;
-                        existingQuest.rewardFactionReputation = {
-                            ...rewardFactionReputation,
+                        const editableQuestFields = {
+                            relativeLevel: levelData.relativeLevel,
+                            description: questDescription,
+                            rewardLargeItems,
+                            rewardItems: rewardItems.slice(),
+                            rewardCurrency,
+                            rewardXp,
+                            rewardFactionReputation: { ...rewardFactionReputation },
+                            rewardNpcDispositions,
+                            rewardBenefits,
+                            rewardNotes
                         };
-                        existingQuest.rewardNpcDispositions = rewardNpcDispositions;
-                        existingQuest.rewardBenefits = rewardBenefits;
-                        existingQuest.rewardNotes = rewardNotes;
-                        if (questOptions.giver) {
-                            existingQuest.giver = questOptions.giver;
-                        } else if (questOptions.giverName) {
-                            existingQuest.giverName = questOptions.giverName;
+                        if (typeof questData.secretNotes === "string") {
+                            editableQuestFields.secretNotes = questData.secretNotes;
                         }
+                        if (questOptions.giverName) editableQuestFields.giverName = questOptions.giverName;
 
                         const existingObjectiveStates = new Map();
                         if (Array.isArray(existingQuest.objectives)) {
@@ -13879,7 +13875,8 @@ class Events {
                             addObjective(state.description, state.optional, true);
                             seenKeys.add(key);
                         }
-                        existingQuest.replaceObjectives(nextObjectives);
+                        editableQuestFields.objectives = nextObjectives;
+                        existingQuest.commitEditableFields(editableQuestFields, { giver: questOptions.giver });
 
                         if (!Array.isArray(context.updatedQuests)) {
                             context.updatedQuests = [];

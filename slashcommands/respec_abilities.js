@@ -122,6 +122,8 @@ const derivePositionalRespecInput = ({
 };
 
 class RespecAbilitiesCommand extends SlashCommandBase {
+  static #contextVersions = new Map();
+  static #pendingContext = new Map();
   static get name() {
     return 'respec_abilities';
   }
@@ -353,17 +355,16 @@ class RespecAbilitiesCommand extends SlashCommandBase {
     }
 
     const snapshot = target.getAbilities();
-    try {
-      target.setAbilities(keptAbilities);
-    } catch (error) {
-      await interaction.reply({
-        content: `Failed to prepare ${target.name} for respec: ${error.message}`,
-        ephemeral: true
-      });
-      return;
-    }
-
     if (!target.isNPC) {
+      try {
+        target.setAbilities(keptAbilities);
+      } catch (error) {
+        await interaction.reply({
+          content: `Failed to prepare ${target.name} for respec: ${error.message}`,
+          ephemeral: true
+        });
+        return;
+      }
       if (typeof target.clearPendingAbilityOptionsForLevel === 'function') {
         for (let level = effectiveStartLevel; level <= effectiveEndLevel; level += 1) {
           try {
@@ -387,11 +388,6 @@ class RespecAbilitiesCommand extends SlashCommandBase {
 
     const regenerateFn = Globals.generateLevelUpAbilitiesForCharacter;
     if (typeof regenerateFn !== 'function') {
-      try {
-        target.setAbilities(snapshot);
-      } catch (_) {
-        // Ignore rollback error and still report command failure.
-      }
       await interaction.reply({
         content: 'Ability regeneration is not available on this server.',
         ephemeral: true
@@ -399,55 +395,85 @@ class RespecAbilitiesCommand extends SlashCommandBase {
       return;
     }
 
-    try {
-      await regenerateFn(target, {
-        previousLevel: effectiveStartLevel - 1,
-        newLevel: effectiveEndLevel,
-        requireAbilityAddition: removedAbilities.length > 0
-      });
-    } catch (error) {
-      try {
-        target.setAbilities(snapshot);
-      } catch (_) {
-        // Ignore rollback error and still report regeneration failure.
+    const restoreSnapshot = error => {
+      try { target.setAbilities(snapshot); }
+      catch (rollbackError) {
+        throw new AggregateError([error, rollbackError],
+          `Ability respec for ${target.name} failed and its native rollback failed.`, { cause: error });
       }
+      return { error: error.message };
+    };
+    const runNpcRespec = async () => {
+      target.setAbilities(keptAbilities);
+      try {
+        await regenerateFn(target, {
+          previousLevel: effectiveStartLevel - 1,
+          newLevel: effectiveEndLevel,
+          requireAbilityAddition: removedAbilities.length > 0
+        });
+        const finalAbilities = Array.isArray(target.getAbilities()) ? target.getAbilities() : [];
+        finalAbilities.sort((a, b) => {
+          const levelA = Number.isFinite(Number(a?.level)) ? Number(a.level) : 0;
+          const levelB = Number.isFinite(Number(b?.level)) ? Number(b.level) : 0;
+          if (levelA !== levelB) return levelA - levelB;
+          const nameA = typeof a?.name === 'string' ? a.name.toLowerCase() : '';
+          const nameB = typeof b?.name === 'string' ? b.name.toLowerCase() : '';
+          return nameA.localeCompare(nameB);
+        });
+        target.setAbilities(finalAbilities);
+        const regenerated = finalAbilities.filter(ability => {
+          const abilityLevel = Number.isFinite(Number(ability?.level)) ? Number(ability.level) : 1;
+          return abilityLevel >= effectiveStartLevel && abilityLevel <= effectiveEndLevel;
+        });
+        if (removedAbilities.length && !regenerated.length) {
+          return restoreSnapshot(new Error('Generated replacements could not be applied; original abilities were restored.'));
+        }
+        return { regenerated };
+      } catch (error) {
+        return restoreSnapshot(error);
+      }
+    };
+    let outcome;
+    if (Globals.contextPublicationReady) {
+      const runtimeGeneration = Globals.getTurnPromptContext().runtimeGeneration;
+      let pending = this.#pendingContext.get(target.id);
+      if (pending && pending.runtimeGeneration !== runtimeGeneration) {
+        this.#pendingContext.delete(target.id);
+        pending = null;
+      }
+      if (pending) {
+        const replayed = Globals.retryStagedContextUpdates(pending);
+        this.#pendingContext.delete(target.id);
+        if (pending.startLevel === effectiveStartLevel && pending.endLevel === effectiveEndLevel) outcome = replayed;
+      }
+      if (!outcome) {
+        const operationVersion = String((this.#contextVersions.get(target.id) || 0) + 1);
+        const identity = { runtimeGeneration, operationId: `respec_abilities:${target.id}`, operationVersion };
+        const changes = [{ type: 'entity', projection: 'actor', id: target.id,
+          set: [{ path: 'abilities', value: [] }, { path: 'statusEffects', value: [] },
+            { path: 'techniques', value: [] }, { path: 'needs', value: [] }] }];
+        try {
+          outcome = await Globals.withStagedContextUpdates({ ...identity, changes }, runNpcRespec);
+          this.#contextVersions.set(target.id, Number(operationVersion));
+        } catch (error) {
+          if (error.committedOperationId === identity.operationId) {
+            this.#contextVersions.set(target.id, Number(operationVersion));
+            this.#pendingContext.set(target.id, { ...identity,
+              startLevel: effectiveStartLevel, endLevel: effectiveEndLevel });
+          }
+          throw error;
+        }
+      }
+    } else outcome = await runNpcRespec();
+
+    if (outcome.error) {
       await interaction.reply({
-        content: `Error while regenerating abilities for ${target.name}: ${error.message}`,
+        content: `Error while regenerating abilities for ${target.name}: ${outcome.error}`,
         ephemeral: true
       });
       return;
     }
-
-    const finalAbilities = Array.isArray(target.getAbilities()) ? target.getAbilities() : [];
-    finalAbilities.sort((a, b) => {
-      const levelA = Number.isFinite(Number(a?.level)) ? Number(a.level) : 0;
-      const levelB = Number.isFinite(Number(b?.level)) ? Number(b.level) : 0;
-      if (levelA !== levelB) {
-        return levelA - levelB;
-      }
-      const nameA = typeof a?.name === 'string' ? a.name.toLowerCase() : '';
-      const nameB = typeof b?.name === 'string' ? b.name.toLowerCase() : '';
-      return nameA.localeCompare(nameB);
-    });
-    target.setAbilities(finalAbilities);
-
-    const regenerated = finalAbilities.filter(ability => {
-      const abilityLevel = Number.isFinite(Number(ability?.level)) ? Number(ability.level) : 1;
-      return abilityLevel >= effectiveStartLevel && abilityLevel <= effectiveEndLevel;
-    });
-
-    if (removedAbilities.length > 0 && regenerated.length === 0) {
-      try {
-        target.setAbilities(snapshot);
-      } catch (_) {
-        // Ignore rollback failure and report the underlying respec issue.
-      }
-      await interaction.reply({
-        content: `Error while regenerating abilities for ${target.name}: generated replacements could not be applied; original abilities were restored.`,
-        ephemeral: true
-      });
-      return;
-    }
+    const { regenerated } = outcome;
 
     const summaryList = regenerated.map(ability => {
       const label = ability?.name || 'Unnamed Ability';

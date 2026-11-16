@@ -1,0 +1,7 @@
+# ThingFieldRegistry
+
+`ThingFieldRegistry` combines built-in Thing fields with registered mod fields for field lookup, patch normalization, application and tool/schema consumers. An optional `getModExtensionRegistry` constructor callback supplies the registry; otherwise it reads `Globals.modExtensionRegistry`.
+
+`getFields(filter = {}, { resolveDynamicText = true } = {})` returns matching field metadata. Filter keys match metadata properties exactly, with `undefined` ignored. `resolveDynamicText` must be a boolean and is forwarded to `ModExtensionRegistry.getEntityFields`; its default preserves dynamic descriptions for prompt and schema consumers. `false` retains registered static descriptions/placeholders without invoking text providers. `ItemCatalogue.blueprintFrom` uses this option for pure data projection. This does not cache metadata or bypass field-value validation.
+
+`getFieldMap(filter)` includes canonical names and aliases. `normalizePatch` rejects unsupported names and duplicate alias/canonical inputs unless unknown fields are explicitly allowed. `applyPatchToData` returns detached patched data and the normalized patch, preserves metadata storage mappings, and clears the normal equipment slot when a populated extension field requests it. Persistence and value validation remain with native Thing mutation paths. See [ModExtensionRegistry](ModExtensionRegistry.md) and [ItemCatalogue](ItemCatalogue.md).

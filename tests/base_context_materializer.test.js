@@ -86,12 +86,14 @@ test('extracted server admission captures the native builder and template once',
     const player = { id: 'player_1', name: 'Tester', currentQuests: [], getAbilities: () => [], getPartyMembers: () => [],
         getStatus() { return { name: this.name, description: 'A player.', inventory: [], gear: {}, skills: [] }; } };
     const realBuild = loadBuildBasePromptContext({ currentPlayer: player, config: { soft_quest_limit: 10 }, globals: { currentPlayer: player, getWorldTimeContext: () => buildBaseRenderContext().worldTime },
-        sandbox: { promptEnv: env, buildSettingPromptContext: () => buildBaseRenderContext().setting } });
+        sandbox: { promptEnv: env, buildSettingPromptContext: () => buildBaseRenderContext().setting,
+            TechniqueService: { getTechniqueSummaries: () => ({}) } } });
     let builds = 0, currentOwner = null, installedSchemas;
     const registry = new (require('../ModExtensionRegistry.js'))();
     registry.registerEntityField({ modName: 'fixture', entityType: 'player', fieldName: 'modText', type: 'string', defaultValue: '' });
     const adapters = [];
     const Globals = {
+        retryPendingContextStages: () => {},
         getTurnPromptContext: () => currentOwner,
         rotateContextRuntime: (token, { projectChange, schemas }) => {
             installedSchemas = schemas;
@@ -101,8 +103,9 @@ test('extracted server admission captures the native builder and template once',
         }
     };
     const context = { require: require('node:module').createRequire(require.resolve('../server.js')), Globals,
-        nativeBaseContextProjection: null, baseContextMaterializer: null, runtimeGenerationId: 'world_1',
+        nativeBaseContextProjection: null, baseContextMaterializer: null, contextEntityReadiness: null, runtimeGenerationId: 'world_1',
         getRegisteredPlayerEntityFields: () => registry.getEntityFields('player'), flushPendingContextHistoryPublications: () => {},
+        flushPendingContextMemoryPublications: () => {},
         NATIVE_BASE_CONTEXT_BUILD: Symbol('native'), promptEnv: env, config: {},
         buildBasePromptContext: options => { builds++; const dto = realBuild(options); adapters.push(dto.nativeProjection); return dto; },
         populateNpcSelectedMemoriesSync: () => null, populateNpcSelectedMemories: () => {}, scheduleChooseImportantMemoriesJob: () => {},
@@ -124,4 +127,60 @@ test('extracted server admission captures the native builder and template once',
     assert.equal(builds, 2);
     assert.notEqual(adapters[0], adapters[1]);
     assert.equal(context.nativeBaseContextProjection, adapters[1]);
+});
+
+test('extracted render wrapper keeps canonical core and rebuilds standalone self-excluded policy variants', () => {
+    const fs = require('node:fs'), vm = require('node:vm'), path = require('node:path');
+    const nunjucks = require('nunjucks');
+    const { loadBuildBasePromptContext, buildBaseRenderContext } = require('./helpers/baseContextFixtures.js');
+    const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
+    const start = source.indexOf('const renderNativePromptTemplate ='), end = source.indexOf('\n// Add JSON escape filter', start);
+    assert.ok(start > 0 && end > start);
+    const env = nunjucks.configure(path.join(__dirname, '..', 'prompts'), { autoescape: false });
+    require('../nunjucks_filters.js').addXmlTextFilter(env); require('../nunjucks_filters.js').addItemContextFilter(env);
+    const player = { id: 'player_1', name: 'Initial', currentQuests: [], getAbilities: () => [], getPartyMembers: () => [],
+        getStatus() { return { name: this.name, description: 'A player.', inventory: [], gear: {}, skills: [] }; } };
+    const realBuild = loadBuildBasePromptContext({ currentPlayer: player, config: { soft_quest_limit: 10 },
+        globals: { currentPlayer: player, getWorldTimeContext: () => buildBaseRenderContext().worldTime },
+        sandbox: { promptEnv: env, buildSettingPromptContext: () => buildBaseRenderContext().setting } });
+    let builds = 0;
+    const build = options => {
+        builds++; const dto = realBuild(options);
+        dto.mainQuest = { title: 'Signal', premise: 'Find it.', currentStage: 'Search', hiddenDirection: 'Secret', prominence: 'normal' };
+        dto.tonalScaleEvaluation = 'Previous tone assessment.';
+        return dto;
+    };
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: () => ({ components: [] }) });
+    const materializer = new BaseContextMaterializer({ getOwner: () => owner, buildContext: build,
+        prepareSelection: () => null, captureBaseline: () => new Map(), refreshTaskContext: context => context,
+        resolveSystemPrefix: () => '', renderSnapshot: context => {
+            const rendered = env.render('base-context.xml.njk', { ...context, promptType: 'external-task', externalTaskPrompt: '', baseContextEndMarker: 'PRIVATE_BOUNDARY' });
+            const systemPrompt = rendered.match(/<systemPrompt><!\[CDATA\[([\s\S]*?)]]><\/systemPrompt>/)[1];
+            const generation = rendered.match(/<generationPrompt><!\[CDATA\[([\s\S]*?)]]><\/generationPrompt>/)[1];
+            return { systemPrompt, generationPrefix: generation.split('PRIVATE_BOUNDARY')[0] };
+        } });
+    materializer.beginTurn('turn_1');
+    env.addGlobal('getSystemPromptPrefix', () => '');
+    env.addGlobal('selectFrozenBaseContext', (candidate, type, prefix) => materializer.selectFrozen(candidate, type, prefix));
+    const sandbox = { promptEnv: env, getBaseContextMaterializer: () => materializer, resolveSystemPromptPrefix: (_type, options) => options.explicitPrefix || '',
+        config: {}, require: require('node:module').createRequire(require.resolve('../server.js')), buildBasePromptContext: build,
+        populateNpcSelectedMemoriesSync: () => {}, NATIVE_BASE_CONTEXT_BUILD: Symbol('native') };
+    vm.runInNewContext(source.slice(start, end), sandbox);
+    const task = materializer.prepare();
+    player.name = 'Updated';
+    const canonical = env.render('base-context.xml.njk', { ...task, promptType: 'question', question: 'What now?' });
+    assert.match(canonical, /<name>Initial<\/name>/);
+    assert.doesNotMatch(canonical, /<name>Updated<\/name>/);
+    assert.equal(builds, 1);
+    assert.match(canonical, /<mainQuest prominence=/);
+    assert.match(canonical, /<tonalScaleEvaluation>/);
+    for (const extra of [{ promptType: 'tonal-scale-evaluation' }, { promptType: 'main-quest-check' },
+        { promptType: 'question', question: 'What now?', systemPromptPrefix: 'Alternate policy.' }]) {
+        const variant = env.render('base-context.xml.njk', { ...task, ...extra });
+        assert.match(variant, /<name>Updated<\/name>/);
+        assert.doesNotMatch(variant, /<contextUpdate>/);
+        if (extra.promptType === 'main-quest-check') assert.doesNotMatch(variant, /<mainQuest prominence=/);
+        if (extra.promptType === 'tonal-scale-evaluation') assert.doesNotMatch(variant, /Previous tone assessment\./);
+    }
+    assert.equal(builds, 4);
 });

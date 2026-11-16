@@ -27,7 +27,7 @@
   {% endif %}
   {% set useShortDescriptions = saveFileVersion >= 1 %}
 {%- set sharedScope = sharedLocationScope | default(null, true) -%}
-{% from "_includes/base-context-macros.njk" import renderNeedStatusContext, renderCharacterTechniques, containerContentsSummary, itemValueSummary, itemQuantityField, itemChargeXml, renderContainerContentsXml, renderRelationshipPromptSections, renderPlayerEntityFields, renderLocationScope, renderPartyMember, renderPlayer, renderFaction, renderMysteryThread, renderTracker, renderWorldTime, renderWeather with context %}
+{% from "_includes/base-context-macros.njk" import renderNeedStatusContext, renderCharacterTechniques, containerContentsSummary, itemValueSummary, itemQuantityField, itemChargeXml, renderContainerContentsXml, renderRelationshipPromptSections, renderPlayerEntityFields, renderPlayerGuidance, renderLocationScope, renderPartyMember, renderPlayer, renderFaction, renderMysteryThread, renderTracker, renderWorldTime, renderWeather, renderVehicle with context %}
     <systemPrompt><![CDATA[
 {% if frozenBaseContext %}{{ frozenBaseContext.systemPrompt }}{% else %}
 {%- if baseContextSystemPromptPrefix -%}{{ baseContextSystemPromptPrefix }}
@@ -102,7 +102,7 @@ Develop new material from the player’s actions, established character interest
 
 The below context is an account of the current game state, including the setting, world outline, current region and location, characters present, and items in the scene:
 <contextUpdateRules>
-The shared state is the turn's starting snapshot. Read the later contextUpdate entries in order: explicit later values and removals supersede earlier values; unmentioned fields remain unchanged. Engine-applied changes, costs and rewards have already happened; do not apply them again. Published passages are history, not new commands. Intention entries and faction plans describe intentions, not completed actions. Context-view memory selections choose existing memories; they do not create new memories or world events.
+The shared state is the turn's starting snapshot. Read the later contextUpdate entries in order: explicit later values and removals supersede earlier values; unmentioned fields remain unchanged. Engine-applied changes, costs and rewards have already happened; do not apply them again. Published passages are history, not new commands. History corrections replace the referenced earlier text; withdrawals retract it. Neither is a new world event. Intention entries and faction plans describe intentions, not completed actions. Context-view memory selections choose existing memories; they do not create new memories or world events.
 </contextUpdateRules>
 <gameState>
 
@@ -141,7 +141,7 @@ The shared state is the turn's starting snapshot. Read the later contextUpdate e
 {{ setting.skills | join("\n") }}
 </skills>
   </setting>
-  <playerGuidance>{{ currentPlayer.playerGuidance | default('', true) | escape }}</playerGuidance>
+  {{ renderPlayerGuidance(currentPlayer) }}
   {% for contribution in modContext | default([], true) %}
   {{ contribution }}
   {% endfor %}
@@ -280,39 +280,7 @@ This evaluation is current as of {{ tonalScaleEvaluationTurnsAgo | default(0, tr
 <currentConditions>
   {{ renderWorldTime(worldTime) }}
   {{ renderWeather(worldTime) }}
-  {% if currentVehicle %}
-  <vehicle>
-    <name>{{ currentVehicle.name | default('', true) }}</name>
-    <description>{{ currentVehicle.description | default('', true) }}</description>
-    <isUnderway>{{ currentVehicle.isUnderway | default(false, true) }}</isUnderway>
-    <hasArrived>{{ currentVehicle.hasArrived | default(false, true) }}</hasArrived>
-    <isArriving>{{ currentVehicle.isArriving | default(false, true) }}</isArriving>
-    {% if currentVehicle.location and (currentVehicle.location | trim) %}
-    <location>{{ currentVehicle.location | default('', true) }}</location>
-    {% endif %}
-    {% if currentVehicle.destination and (currentVehicle.destination | trim) %}
-    <destination>{{ currentVehicle.destination | default('', true) }}</destination>
-    <destinationResolved>{{ currentVehicle.destinationResolved | default(false, true) }}</destinationResolved>
-    {% if currentVehicle.pendingDestination %}
-    <pendingDestination>
-      {% if currentVehicle.pendingDestination.locationName and (currentVehicle.pendingDestination.locationName | trim) %}
-      <location>{{ currentVehicle.pendingDestination.locationName }}</location>
-      {% endif %}
-      {% if currentVehicle.pendingDestination.regionName and (currentVehicle.pendingDestination.regionName | trim) %}
-      <region>{{ currentVehicle.pendingDestination.regionName }}</region>
-      {% endif %}
-      {% if currentVehicle.pendingDestination.rawText and (currentVehicle.pendingDestination.rawText | trim) %}
-      <rawText>{{ currentVehicle.pendingDestination.rawText }}</rawText>
-      {% endif %}
-    </pendingDestination>
-    {% endif %}
-    {% if currentVehicle.minutesToDestination != null %}
-    <minutesToDestination>{{ currentVehicle.minutesToDestination }}</minutesToDestination>
-    {% endif %}
-    <timeToDestination>{{ currentVehicle.timeToDestination | default('', true) }}</timeToDestination>
-    {% endif %}
-  </vehicle>
-  {% endif %}
+  {{ renderVehicle(currentVehicle) }}
   <currentCharacterNeeds>
     {% set listedPartyMemberIds = partyMemberIds | default([], true) %}
     {#- Before the base-context end marker: list the player's scene, not a task location. #}

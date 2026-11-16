@@ -65,7 +65,10 @@ function loadGenerateRegionExitStubs(options = {}) {
     }
 
     const context = {
+        runtimeGenerationId: 0,
         console: options.console || console,
+        Globals: { registerContextGeneratedEntity() {}, markContextGenerationFailure() {} },
+        commitCurrentRegionConnectionChange: (_id, callback) => callback(),
         getBannedLocationNameSet: () => new Set(),
         isLocationNameBanned: () => false,
         Region: { getByName: options.getRegionByName || (() => null) },
@@ -114,6 +117,7 @@ function loadConnectExistingRegion() {
     const gameLocations = new Map();
 
     const context = {
+        runtimeGenerationId: 0,
         console,
         chooseExistingRegionExit: async () => ({ name: 'Remote Gate' }),
         normalizeRegionLocationName: (value) => String(value || '').trim().toLowerCase(),
@@ -206,7 +210,9 @@ function loadRegionInstantiationHelpers(options = {}) {
     }
 
     const context = {
+        runtimeGenerationId: 0,
         console: options.console || console,
+        Globals: { registerContextGeneratedEntity() {}, markContextGenerationFailure() {} },
         gameLocations,
         gameLocationExits,
         pendingLocationImages: new Map(),

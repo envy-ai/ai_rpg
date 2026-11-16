@@ -4,7 +4,7 @@ const axios = require('axios');
 const { createHash } = require('crypto');
 const StrataVramClient = require('./StrataVramClient.js');
 const { DEFAULT_STRATA_CONTEXT_CACHE_DIRECTORY } = require('./ImageGenerationHandoff.js');
-const { throwIfAborted } = require('./image_client_utils.js');
+const { throwIfAborted, isAbortError } = require('./image_client_utils.js');
 
 // Stable for this installation across normal restarts, including when the
 // configured cache directory is shared with unrelated applications.
@@ -42,6 +42,28 @@ class StrataImageContextCache {
 
     static get installationFilename() { return INSTALLATION_CACHE_FILENAME; }
 
+    static cacheError(cause, message = cause?.message || 'Strata context cache operation failed.') {
+        const error = new Error(message, { cause });
+        error.code = 'STRATA_CONTEXT_CACHE_ERROR';
+        return error;
+    }
+
+    static isRecoverableError(error) {
+        if (error?.code !== 'STRATA_CONTEXT_CACHE_ERROR') return false;
+        const pending = [error];
+        const seen = new Set();
+        while (pending.length) {
+            const current = pending.pop();
+            if (!current || typeof current !== 'object' || seen.has(current)) continue;
+            seen.add(current);
+            if (isAbortError(current) || current.code === 'PROMPT_CANCELLED'
+                || current.name === 'PromptCancellationError'
+                || current.code === 'STRATA_CONTEXT_CACHE_RUNTIME_IDENTITY') return false;
+            pending.push(current.cause, ...(Array.isArray(current.errors) ? current.errors : []));
+        }
+        return true;
+    }
+
     options({ recovery = false, dispatchedSave = false } = {}) {
         return { headers: { ...this.headers }, timeout: this.timeoutMs,
             ...(!recovery && !dispatchedSave && this.signal ? { signal: this.signal } : {}) };
@@ -63,24 +85,30 @@ class StrataImageContextCache {
 
     async verifyIdentity({ recovery = false } = {}) {
         if (!recovery) throwIfAborted(this.signal, 'Strata image context save cancelled.');
-        const ownership = await this.ensureRuntimeReady(recovery ? {} : { signal: this.signal });
-        if (!ownership || typeof ownership.ownerId !== 'string' || !ownership.ownerId
-            || typeof ownership.instanceId !== 'string' || !ownership.instanceId
-            || !Number.isSafeInteger(ownership.hostPid) || ownership.hostPid <= 0
-            || !Number.isSafeInteger(ownership.apiStarted) || ownership.apiStarted < 0) {
-            throw new Error('Strata image context cache requires verified managed runtime ownership and API start identity.');
+        try {
+            const ownership = await this.ensureRuntimeReady(recovery ? {} : { signal: this.signal });
+            if (!ownership || typeof ownership.ownerId !== 'string' || !ownership.ownerId
+                || typeof ownership.instanceId !== 'string' || !ownership.instanceId
+                || !Number.isSafeInteger(ownership.hostPid) || ownership.hostPid <= 0
+                || !Number.isSafeInteger(ownership.apiStarted) || ownership.apiStarted < 0) {
+                throw new Error('Strata image context cache requires verified managed runtime ownership and API start identity.');
+            }
+            if (this.ownership && ['ownerId', 'instanceId', 'hostPid', 'apiStarted'].some(key => ownership[key] !== this.ownership[key])) {
+                throw new Error('Strata managed runtime identity changed during image context caching; refusing session restore.');
+            }
+            const { data } = await this.httpClient.get(`${this.apiBaseUrl}/status`, this.options({ recovery }));
+            if (data?.service !== 'strata' || data.model !== this.model || data.loaded !== true
+                || !Number.isSafeInteger(data.started) || data.started < 0 || data.started !== ownership.apiStarted) {
+                throw new Error(`Strata image context cache status must identify the loaded owned model "${this.model}" and its API start identity.`);
+            }
+            if (this.identity !== null && data.started !== this.identity) throw new Error('Strata server changed during image context caching.');
+            this.identity = data.started;
+            this.ownership = { ...ownership };
+        } catch (cause) {
+            const error = new Error(cause?.message || 'Strata runtime identity verification failed.', { cause });
+            error.code = 'STRATA_CONTEXT_CACHE_RUNTIME_IDENTITY';
+            throw error;
         }
-        if (this.ownership && ['ownerId', 'instanceId', 'hostPid', 'apiStarted'].some(key => ownership[key] !== this.ownership[key])) {
-            throw new Error('Strata managed runtime identity changed during image context caching; refusing session restore.');
-        }
-        const { data } = await this.httpClient.get(`${this.apiBaseUrl}/status`, this.options({ recovery }));
-        if (data?.service !== 'strata' || data.model !== this.model || data.loaded !== true
-            || !Number.isSafeInteger(data.started) || data.started < 0 || data.started !== ownership.apiStarted) {
-            throw new Error(`Strata image context cache status must identify the loaded owned model "${this.model}" and its API start identity.`);
-        }
-        if (this.identity !== null && data.started !== this.identity) throw new Error('Strata server changed during image context caching.');
-        this.identity = data.started;
-        this.ownership = { ...ownership };
     }
 
     validateResponse(data, action) {
@@ -147,7 +175,8 @@ class StrataImageContextCache {
             await this.verifyIdentity({ recovery: true });
             return { saved: true, filename: this.filename, tokens: data.n_saved, bytes: data.n_written };
         } catch (cause) {
-            throw new Error(`Failed to save Strata image context at ${this.filePath}: ${cause.message}`, { cause });
+            throw StrataImageContextCache.cacheError(cause,
+                `Failed to save Strata image context at ${this.filePath}: ${cause.message}`);
         }
     }
 
@@ -171,7 +200,8 @@ class StrataImageContextCache {
             this.snapshot = null;
             return data;
         } catch (cause) {
-            throw new Error(`Failed to restore Strata image context; snapshot retained at ${this.filePath}: ${cause.message}`, { cause });
+            throw StrataImageContextCache.cacheError(cause,
+                `Failed to restore Strata image context; snapshot retained at ${this.filePath}: ${cause.message}`);
         }
     }
 }

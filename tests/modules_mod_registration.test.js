@@ -13,7 +13,7 @@ function createModulesScope(registry, options = {}) {
         modExtensionRegistry: registry,
         things: options.things || new Map(),
         getCurrentPlayer: () => null,
-        getActiveSettingSnapshot: () => ({
+        currentSetting: {
             modSettings: {
                 modules: {
                     displayLabel: 'Modules',
@@ -24,7 +24,7 @@ function createModulesScope(registry, options = {}) {
                     ]
                 }
             }
-        }),
+        },
         findActorByName: () => null
     };
     return loader.createModScope(
@@ -647,4 +647,29 @@ test('modules mod contributes installed-module XML for full base-context item ou
         resolveThing: (id) => (id === 'mod_x' ? spicyModule : null)
     })[0];
     assert.match(spicyXml, /<name>A &amp; B &lt;chip&gt;<\/name>/);
+});
+
+test('module field descriptions read live world settings without snapshots and honor explicit context', () => {
+    const registry = new ModExtensionRegistry();
+    const scope = createModulesScope(registry);
+    let settings = { displayLabel: 'Gems', itemLabel: 'Gem', slotTypes: [{ id: 'ruby', label: 'Ruby' }] };
+    const makeSetting = () => ({ getModSetting(namespace, key) {
+        assert.equal(namespace, 'modules');
+        return settings[key];
+    } });
+    scope.currentSetting = makeSetting();
+    scope.getActiveSettingSnapshot = () => { throw new Error('unexpected whole-setting snapshot'); };
+    require('../mods/modules/mod.js').register(scope);
+    const description = () => registry.getEntityField('thing', 'moduleType').description;
+    assert.match(description(), /ruby/i);
+    settings.slotTypes = [{ id: 'sapphire', label: 'Sapphire' }];
+    assert.match(description(), /sapphire/i);
+    settings = { displayLabel: 'Runes', itemLabel: 'Rune', slotTypes: [{ id: 'onyx', label: 'Onyx' }] };
+    scope.currentSetting = makeSetting();
+    assert.match(description(), /onyx/i);
+    const explicit = registry.getEntityField('thing', 'moduleType', {
+        descriptionContext: { setting: { modSettings: { modules: { slotTypes: [{ id: 'jade', label: 'Jade' }] } } } }
+    });
+    assert.match(explicit.description, /jade/i);
+    assert.doesNotMatch(explicit.description, /onyx/i);
 });

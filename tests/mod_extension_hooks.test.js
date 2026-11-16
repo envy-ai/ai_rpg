@@ -1289,6 +1289,64 @@ test('ActorAttachmentSystem installs, removes, syncs, and rejects invalid implan
     }
 });
 
+test('attachment install retries committed publication without repeating native installation', () => {
+    const registry = new ModExtensionRegistry();
+    registry.registerEntityField({ modName: 'implants', entityType: 'thing', fieldName: 'implantSlot', type: 'string' });
+    const old = { registry: Globals.modExtensionRegistry, player: Globals.currentPlayer, ready: Globals.contextPublicationReady,
+        capture: Globals.captureContextBefore, release: Globals.releaseContextBefore, append: Globals.appendContextUpdate, installed: Globals.isContextEntityInstalled };
+    Globals.modExtensionRegistry = registry;
+    const actor = makeActor('Attachment Replay');
+    const item = makeThing({ id: 'implant-replay', name: 'Lattice', implantSlot: 'neural' });
+    actor.addInventoryItem(item);
+    const system = new ActorAttachmentSystem({ namespace: 'implants', itemSlotFieldName: 'implantSlot' });
+    Globals.currentPlayer = actor;
+    Globals.rotateContextRuntime('attachment_world', { projectChange: () => ({ components: [] }) });
+    Globals.installTurnPromptContext({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Base.' }, baselineCoverage: new Map() });
+    Globals.contextPublicationReady = true; Globals.isContextEntityInstalled = () => true;
+    Globals.captureContextBefore = () => {}; Globals.releaseContextBefore = () => {};
+    let appends = 0; Globals.appendContextUpdate = () => { if (++appends === 1) throw new Error('append fault'); };
+    try {
+        assert.throws(() => system.install({ actor, itemName: 'Lattice' }), /append fault/);
+        assert.deepEqual(actor.getModState('implants').slots.neural, [item.id]);
+        const result = system.install({ actor, itemName: 'Lattice' });
+        assert.equal(result.item.id, item.id);
+        assert.deepEqual(actor.getModState('implants').slots.neural, [item.id]);
+        assert.equal(appends, 2);
+    } finally {
+        Globals.modExtensionRegistry = old.registry; Globals.currentPlayer = old.player; Globals.contextPublicationReady = old.ready;
+        Globals.captureContextBefore = old.capture; Globals.releaseContextBefore = old.release; Globals.appendContextUpdate = old.append;
+        Globals.isContextEntityInstalled = old.installed; Player.clearRuntimeRegistries(); Thing.clear();
+    }
+});
+
+test('attachment late native failure rolls back installed state without publication', () => {
+    const registry = new ModExtensionRegistry();
+    registry.registerEntityField({ modName: 'implants', entityType: 'thing', fieldName: 'implantSlot', type: 'string' });
+    const old = { registry: Globals.modExtensionRegistry, player: Globals.currentPlayer, ready: Globals.contextPublicationReady,
+        capture: Globals.captureContextBefore, release: Globals.releaseContextBefore, append: Globals.appendContextUpdate, installed: Globals.isContextEntityInstalled };
+    Globals.modExtensionRegistry = registry;
+    const actor = makeActor('Attachment Rollback');
+    const item = makeThing({ id: 'implant-rollback', name: 'Lattice', implantSlot: 'neural' }); actor.addInventoryItem(item);
+    const before = actor.toJSON(), system = new ActorAttachmentSystem({ namespace: 'implants', itemSlotFieldName: 'implantSlot' });
+    Globals.currentPlayer = actor;
+    Globals.rotateContextRuntime('attachment_rollback_world', { projectChange: () => ({ components: [] }) });
+    Globals.installTurnPromptContext({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Base.' }, baselineCoverage: new Map() });
+    Globals.contextPublicationReady = true; Globals.isContextEntityInstalled = () => true;
+    Globals.captureContextBefore = () => {}; Globals.releaseContextBefore = () => {};
+    let appends = 0, fail = true; Globals.appendContextUpdate = () => { appends++; };
+    const setState = actor.setModState.bind(actor);
+    actor.setModState = (...args) => { const result = setState(...args); if (fail) { fail = false; throw new Error('late install fault'); } return result; };
+    try {
+        assert.throws(() => system.install({ actor, itemName: 'Lattice' }), /late install fault/);
+        assert.deepEqual(actor.toJSON(), before);
+        assert.equal(appends, 0);
+    } finally {
+        actor.setModState = setState; Globals.modExtensionRegistry = old.registry; Globals.currentPlayer = old.player; Globals.contextPublicationReady = old.ready;
+        Globals.captureContextBefore = old.capture; Globals.releaseContextBefore = old.release; Globals.appendContextUpdate = old.append;
+        Globals.isContextEntityInstalled = old.installed; Player.clearRuntimeRegistries(); Thing.clear();
+    }
+});
+
 test('ActorAttachmentSystem transfers the original implant atomically before installing it', () => {
     const registry = new ModExtensionRegistry();
     registry.registerEntityField({ modName: 'implants', entityType: 'thing', fieldName: 'implantSlot', type: 'string' });
@@ -1636,4 +1694,56 @@ test('ModLoader scopes bind gameplay and reset hook registrations to their mod n
     } finally {
         fs.rmSync(tempBaseDir, { recursive: true, force: true });
     }
+});
+
+test('entity field snapshots resolve dynamic text only when requested and remain detached', () => {
+    const registry = new ModExtensionRegistry();
+    let calls = 0;
+    registry.registerEntityField({
+        modName: 'test', entityType: 'thing', fieldName: 'testOptions', type: 'array', exposeToGeneratorPrompt: true,
+        defaultValue: ['default'], description: 'static description',
+        descriptionProvider: context => { calls++; return `description ${context.label}`; },
+        xmlPrompt: { placeholder: 'static placeholder' },
+        xmlPromptPlaceholderProvider: context => { calls++; return `placeholder ${context.label}`; }
+    });
+    assert.throws(() => registry.getEntityField('thing', 'testOptions', { resolveDynamicText: 'false' }), /resolveDynamicText.*boolean/i);
+    assert.throws(() => registry.getEntityFields('thing', { resolveDynamicText: null }), /resolveDynamicText.*boolean/i);
+    const cheap = registry.getEntityField('thing', 'testOptions', { resolveDynamicText: false });
+    const cheapList = registry.getEntityFields('thing', { resolveDynamicText: false });
+    assert.equal(calls, 0);
+    assert.equal(cheap.description, 'static description');
+    assert.equal(cheap.xmlPrompt.placeholder, 'static placeholder');
+    cheap.xmlPrompt.placeholder = 'changed';
+    assert.equal(cheapList[0].xmlPrompt.placeholder, 'static placeholder');
+    const dynamic = registry.getEntityField('thing', 'testOptions', { descriptionContext: { label: 'current' } });
+    assert.equal(dynamic.description, 'description current');
+    assert.equal(dynamic.xmlPrompt.placeholder, 'placeholder current');
+    assert.equal(calls, 2);
+});
+
+test('Thing extension hydration, access and serialization skip text providers but retain validation', () => {
+    const registry = new ModExtensionRegistry();
+    let calls = 0;
+    registry.registerEntityField({
+        modName: 'test', entityType: 'thing', fieldName: 'testOptions', type: 'array', exposeToGeneratorPrompt: true, defaultValue: ['default'],
+        descriptionProvider: () => { calls++; throw new Error('unexpected description'); },
+        xmlPrompt: { placeholder: 'static' },
+        xmlPromptPlaceholderProvider: () => { calls++; throw new Error('unexpected placeholder'); },
+        validateValue(value) { if (value.includes('invalid')) throw new Error('invalid option'); }
+    });
+    const previous = Globals.modExtensionRegistry;
+    Globals.modExtensionRegistry = registry;
+    try {
+        const thing = new Thing({ id: 'cheap-thing', name: 'Thing', description: 'Test', thingType: 'item' });
+        assert.deepEqual(thing.testOptions, ['default']);
+        thing.testOptions = ['valid'];
+        assert.throws(() => { thing.testOptions = ['invalid']; }, /invalid option/);
+        const saved = thing.toJSON();
+        assert.deepEqual(saved.testOptions, ['valid']);
+        saved.testOptions.push('external');
+        assert.deepEqual(thing.testOptions, ['valid']);
+        assert.deepEqual(Thing.fromJSON(thing.toJSON()).testOptions, ['valid']);
+        assert.throws(() => registry.getEntityField('thing', 'testOptions'), /unexpected description/);
+        assert.equal(calls, 1);
+    } finally { Globals.modExtensionRegistry = previous; }
 });

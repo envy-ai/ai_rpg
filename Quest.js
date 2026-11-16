@@ -59,6 +59,7 @@ class Quest {
     try {
       Globals.queueContextUpdate(pending.input);
       Globals.releaseContextBeforeChange(pending.capture);
+      Globals.releaseSettledContextOperationReceipt(pending.input);
       this.#pendingContextNotification = null;
     } catch (cause) {
       const error = new Error(`Quest ${this.#id} committed, but its context notification failed: ${cause.message}`, { cause });
@@ -75,8 +76,10 @@ class Quest {
       operationId: `quest:${this.#id}`, operationVersion: String(version),
       changes: [remove ? { type: 'remove', projection: 'quest', id: this.#id }
         : { type: 'entity', projection: 'quest', id: this.#id,
-          set: paths.map(path => ({ path, value: ['objectives', 'rewards'].includes(path) ? []
-            : ['level', 'rewardXp'].includes(path) ? 0 : 'changed' })) }] };
+          set: paths.map(path => ({ path, value: ['objectives', 'rewards', 'rewardNotes'].includes(path) ? []
+            : ['level', 'rewardXp'].includes(path) ? 0 : 'changed' })) },
+        ...(remove ? [{ type: 'entity', projection: 'actor', id: Globals.currentPlayer.id,
+          set: [{ path: 'activeQuestCount', value: 0 }] }] : [])] };
     const capture = Globals.captureContextBeforeChange(input);
     let result;
     try { result = mutator(); }
@@ -559,7 +562,7 @@ class Quest {
     });
   }
 
-  commitEditableFields(fields) {
+  commitEditableFields(fields, { giver = undefined } = {}) {
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
       throw new TypeError('Quest editable fields must be an object.');
     }
@@ -569,6 +572,11 @@ class Quest {
       'paused', 'giverName']);
     for (const key of Object.keys(fields)) if (!allowed.has(key)) {
       throw new TypeError(`Quest editable field ${key} is unsupported; supply only validated quest editor fields.`);
+    }
+    if (giver !== undefined && (!giver || typeof giver.id !== 'string' || !giver.id.trim()
+      || typeof giver.name !== 'string' || !giver.name.trim()
+      || require('./Player.js').getById(giver.id) !== giver)) {
+      throw new TypeError('Quest editable giver must be the exact installed canonical character; supply a resolved character or omit giver.');
     }
     const prepared = { ...fields };
     if (Object.hasOwn(prepared, 'objectives')) prepared.objectives = this.#prepareObjectiveList(prepared.objectives);
@@ -586,13 +594,18 @@ class Quest {
     const finalObjectives = prepared.objectives || this.objectives;
     const completed = finalObjectives.every(objective => objective.completed || objective.optional);
     const snapshot = Object.fromEntries(Object.keys(prepared).map(key => [key, this[key]]));
+    const previousGiverId = this.giverId;
     return this.#commitObjectiveChange({ remove: completed, paths: [...projected] }, () => {
-      try { Object.assign(this, prepared); }
+      try {
+        Object.assign(this, prepared);
+        if (giver) this.giver = giver;
+      }
       catch (error) {
         for (const [key, value] of Object.entries(snapshot)) {
           if (key === 'relativeLevel') this.#relativeLevel = value;
           else this[key] = value;
         }
+        this.giverId = previousGiverId;
         throw error;
       }
       return this;

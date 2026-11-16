@@ -30,7 +30,8 @@ function requireOwnedAbility(actor, abilityId) {
     return ability;
 }
 
-function parseAbilityAttachmentDraft(response, { actor, abilityId, pendingAbility = null, selectedTechniqueIds = null, selectedTechniqueRevisions = null }) {
+function parseAbilityAttachmentDraft(response, { actor, abilityId, pendingAbility = null, selectedTechniqueIds = null,
+    selectedTechniqueRevisions = null, reviewedCatalogueTechniqueIds = [] }) {
     const xml = extractTinyBrainXmlResponse(response, 'abilityAttachments');
     let document;
     try { document = Utils.parseXmlDocumentStrict(xml, 'text/xml'); }
@@ -43,15 +44,27 @@ function parseAbilityAttachmentDraft(response, { actor, abilityId, pendingAbilit
     }
     const { statusEffects = [] } = parseTechniqueXmlValue(root, attachmentSchema, 'abilityAttachments');
     const stagedDisciplines = TechniqueService.getDisciplines();
+    const needsConfirmation = new Set(reviewedCatalogueTechniqueIds);
     const selected = selectedTechniqueIds === null ? null : new Set(selectedTechniqueIds);
     const assertSelected = (id, path) => {
-        if (selected && !selected.has(id)) throw new Error(`${path} references existing technique ${id}, which was not selected for lookup. Select that ID in the catalogue lookup before reusing it, or remove the grant if it is unrelated to this ability. Available selected IDs: ${[...selected].join(', ') || 'none'}. Do not invent a new identity or change equivalent mechanics to bypass this check.`);
+        if (selected && !selected.has(id)) {
+            const error = new Error(`${path} references existing technique ${id}, whose mechanics have not been supplied for this ability. Review that exact catalogue entry before confirming the reference, or remove the grant if it is unrelated. Do not invent a new identity or change equivalent mechanics to bypass review.`);
+            error.code = 'ABILITY_ATTACHMENT_CATALOGUE_REVIEW_REQUIRED';
+            error.attachmentCatalogueReference = Object.freeze({ techniqueId: id, path });
+            throw error;
+        }
     };
-    const validateReference = (entry, path) => {
+    const validateReference = (entry, path, explicitReference = true) => {
         if (!entry.techniqueId) throw new Error(`${path}.techniqueId is required.`);
         const definition = TechniqueService.getDefinition(entry.techniqueId);
         if (!definition) throw new Error(`${path}.techniqueId references unknown technique ${entry.techniqueId}. Choose an existing selected catalogue ID.`);
         assertSelected(entry.techniqueId, `${path}.techniqueId`);
+        if (needsConfirmation.has(entry.techniqueId) && !explicitReference) {
+            const error = new Error(`${path}.techniqueId resolves to reviewed catalogue technique ${entry.techniqueId}, but this grant did not explicitly confirm that identity. Its full mechanics were already supplied above. To confirm, replace this candidate with an existing technique reference using exactly that techniqueId; otherwise remove or revise the grant. Do not repeat or clone the candidate to bypass confirmation.`);
+            error.code = 'ABILITY_ATTACHMENT_CATALOGUE_CONFIRMATION_REQUIRED';
+            error.attachmentCatalogueReference = Object.freeze({ techniqueId: entry.techniqueId, path: `${path}.techniqueId` });
+            throw error;
+        }
         if (selected) {
             const revision = selectedTechniqueRevisions?.[entry.techniqueId] ?? definition.revisions.at(-1).revision;
             if (entry.definitionRevision !== undefined && entry.definitionRevision !== revision) {
@@ -113,7 +126,9 @@ function parseAbilityAttachmentDraft(response, { actor, abilityId, pendingAbilit
     for (const [index, effect] of preview.resolvedEntries[0].statusEffects.entries()) {
         for (const [grantIndex, grant] of (effect.techniqueGrants || []).entries()) {
             if (TechniqueService.getDefinition(grant.techniqueId)) {
-                validateReference(grant, `statusEffects[${index}].techniqueGrants[${grantIndex}]`);
+                const proposedEntry = statusEffects[index].techniqueEntries?.[grantIndex];
+                validateReference(grant, `statusEffects[${index}].techniqueGrants[${grantIndex}]`,
+                    proposedEntry?.techniqueId === grant.techniqueId);
                 if (selected && statusEffects[index].techniqueEntries?.[grantIndex]?.candidate) {
                     // Semantic reuse resolved this candidate to known mechanics.
                     // Keep that selected revision pinned through later previews.
@@ -125,6 +140,69 @@ function parseAbilityAttachmentDraft(response, { actor, abilityId, pendingAbilit
         }
     }
     return { statusEffects };
+}
+
+function catalogueReferencesRequiringReview(error) {
+    const pending = [error];
+    const seen = new Set();
+    const references = new Map();
+    while (pending.length) {
+        const current = pending.pop();
+        if (!current || typeof current !== 'object' || seen.has(current)) continue;
+        seen.add(current);
+        if (current.code === 'ABILITY_ATTACHMENT_CATALOGUE_REVIEW_REQUIRED') {
+            const reference = current.attachmentCatalogueReference;
+            if (!reference || typeof reference.techniqueId !== 'string' || typeof reference.path !== 'string') {
+                throw new Error('Ability catalogue review error requires an exact techniqueId and field path.', { cause: current });
+            }
+            if (!references.has(reference.techniqueId)) references.set(reference.techniqueId, new Set());
+            references.get(reference.techniqueId).add(reference.path);
+        }
+        pending.push(current.cause, ...(Array.isArray(current.issues) ? current.issues : []),
+            ...(Array.isArray(current.errors) ? current.errors : []));
+    }
+    return references;
+}
+
+/** One ability's read-only follow-up lookups; no earlier checkpoint is rewritten. */
+function createCatalogueReferenceReview(ids, revisions) {
+    const pending = new Map();
+    const reviewedIds = [...ids];
+    const reviewedRevisions = { ...revisions };
+    const initialIds = new Set(ids);
+    return {
+        delivered(messages) {
+            for (const [id, review] of pending) {
+                if (!messages.some(message => message.role === 'user'
+                    && typeof message.content === 'string' && message.content.includes(review.feedback))) continue;
+                if (!reviewedIds.includes(id)) reviewedIds.push(id);
+                reviewedRevisions[id] = review.revision;
+                pending.delete(id);
+            }
+        },
+        parse(response, options) {
+            try {
+                return parseAbilityAttachmentDraft(response, {
+                    ...options, selectedTechniqueIds: reviewedIds, selectedTechniqueRevisions: reviewedRevisions,
+                    reviewedCatalogueTechniqueIds: reviewedIds.filter(id => !initialIds.has(id))
+                });
+            } catch (cause) {
+                const references = catalogueReferencesRequiringReview(cause);
+                if (!references.size) throw cause;
+                const feedback = [];
+                for (const [id, paths] of references) {
+                    const definition = TechniqueService.getDefinition(id);
+                    if (!definition) throw new Error(`${[...paths].join(', ')} references technique ${id}, which is no longer in the catalogue. Remove it or use a current catalogue identity.`, { cause });
+                    const revision = definition.revisions.at(-1).revision;
+                    const details = renderSelectedCatalogueTechniqueDetails([id], { definitions: [definition] });
+                    const question = `Follow-up catalogue review for this ability only, requested by ${[...paths].join(', ')}:\n${details}\nDid you mean this exact technique ${id}, and do its actual mechanics follow directly from the current ability description? Read its identity and mechanics above before deciding. To answer YES, retain that exact techniqueId in your complete corrected <abilityAttachments> response; doing so explicitly confirms this reviewed identity and its relevance. The server pins definition revision ${revision}; omit definitionRevision or use ${revision}. To answer NO, remove that reference and revise the attachment to represent only supported benefits. Do not clone or rename equivalent mechanics to evade catalogue reuse. This follow-up supplies the exact entry now; do not return to the earlier selection checkpoint or output techniqueSelections. It does not grant the technique by itself and does not change any earlier ability.`;
+                    pending.set(id, { revision, feedback: question });
+                    feedback.push(question);
+                }
+                throw new Error(`${cause.message}\n\n${feedback.join('\n\n')}`, { cause });
+            }
+        }
+    };
 }
 
 function actorFacts(actor) {
@@ -246,6 +324,7 @@ async function generateAbilityAttachmentDraftOwned({ actor, abilityId, pendingAb
     }
     const built = buildAbilityAttachmentPrompt({ actor, ability, setting, pendingAbility: Boolean(pendingAbility), selectedTechniqueIds });
     const { selectedDetailsPrompt, selectedTechniqueRevisions, abilityTaskPrompt } = built;
+    const catalogueReview = createCatalogueReferenceReview(selectedTechniqueIds, selectedTechniqueRevisions);
     // The stable actor/catalogue context follows the shared base context so the cached prefix is reused.
     const wrapped = await wrapTaskInBaseContext({ systemPrompt: built.systemPrompt, taskPrompt: built.stableContextPrompt });
     const systemPrompt = wrapped.systemPrompt;
@@ -260,11 +339,13 @@ async function generateAbilityAttachmentDraftOwned({ actor, abilityId, pendingAb
         complete: async ({ messages: current }) => {
             attemptMessages = current;
             try {
-                return await LLMClient.chatCompletion({
+                const response = await LLMClient.chatCompletion({
                     messages: current, metadataLabel: LABEL, metadata: { clientId, phase: 'authoring' }, queueReservation,
                     validateXML: false, xmlSchema: 'ability-attachments-selected.schema.xml', throwOnError: true, allowToolCalls: false,
                     additionalPayload: { tools: [], tool_choice: 'none' }
                 });
+                catalogueReview.delivered(current);
+                return response;
             } catch (cause) {
                 await LLMClient.logPrompt({ prefix: LABEL, metadataLabel: LABEL, systemPrompt, generationPrompt,
                     response: '', sections: [{ title: 'Transport failure', content: cause.stack || cause.message },
@@ -272,7 +353,7 @@ async function generateAbilityAttachmentDraftOwned({ actor, abilityId, pendingAb
                 throw cause;
             }
         },
-        parse: response => parseAbilityAttachmentDraft(response, { actor, abilityId, pendingAbility, selectedTechniqueIds, selectedTechniqueRevisions }),
+        parse: response => catalogueReview.parse(response, { actor, abilityId, pendingAbility }),
         buildRetryInstruction: error => `Ability attachment validation failed: ${error.message}\n${buildAttachmentAuthoringPhaseInstruction({ catalogueLookupCompleted: definitions.length > 0 })}\nNo catalogue or actor changes were applied.`,
         onAttempt: ({ response, error, accepted, attempt }) => LLMClient.logPrompt({
             prefix: LABEL, metadataLabel: LABEL, systemPrompt, generationPrompt, response,
@@ -366,6 +447,7 @@ async function generateTinyBrainAbilityAttachmentBatch({ actor, requests, pendin
                     metadataLabel: LABEL, metadata: { clientId, phase: authoring ? 'authoring' : 'catalogue_selection' },
                     validateXML: false, throwOnError: true, allowToolCalls: false,
                     additionalPayload: { tools: [], tool_choice: 'none' } });
+                if (authoring) selections.get(checkpoint.parserArgs[0])?.review.delivered(messages);
                 return { aiResponse, conversationMessages: [...messages, { role: 'assistant', content: aiResponse }], toolInvocations: [] };
             },
             parsers: {
@@ -380,16 +462,21 @@ async function generateTinyBrainAbilityAttachmentBatch({ actor, requests, pendin
                         if (!definition) throw new Error(`Selected technique ${id} is no longer in the catalogue. Select a current catalogue ID or omit it.`);
                         return [id, definition.revisions.at(-1).revision];
                     }));
-                    selections.set(index, { ids, details, revisions });
+                    selections.set(index, { ids, details, revisions,
+                        review: createCatalogueReferenceReview(ids, revisions) });
                     return { value: ids };
                 },
                 ability_attachment_draft: (response, index) => {
                     const request = requests[index];
                     if (!request) throw new Error(`Unknown ability attachment authoring index ${index}.`);
-                    const selected = selections.get(index) || (!definitions.length ? { ids: [], revisions: {} } : null);
+                    let selected = selections.get(index);
+                    if (!selected && !definitions.length) {
+                        selected = { ids: [], revisions: {}, review: createCatalogueReferenceReview([], {}) };
+                        selections.set(index, selected);
+                    }
                     if (!selected) throw new Error('The current ability requires a successful catalogue lookup before authoring.');
-                    const draft = parseAbilityAttachmentDraft(response, { actor, abilityId: request.abilityId,
-                        pendingAbility: request.pendingAbility, selectedTechniqueIds: selected.ids, selectedTechniqueRevisions: selected.revisions });
+                    const draft = selected.review.parse(response, { actor, abilityId: request.abilityId,
+                        pendingAbility: request.pendingAbility });
                     const entries = pending ? [{ abilityId: request.abilityId, statusEffects: draft.statusEffects }]
                         : [...accepted.values()].map(entry => ({ abilityId: entry.abilityId, statusEffects: entry.draft.statusEffects }))
                             .concat({ abilityId: request.abilityId, statusEffects: draft.statusEffects });

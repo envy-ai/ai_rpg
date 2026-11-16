@@ -1,5 +1,7 @@
 'use strict';
 
+const PromptFailureReporter = require('./PromptFailureReporter.js');
+
 /** Native HTTP settlement adapter; the runtime remains the sole admission owner. */
 function create({ runtime, getPlayer, getNativeGeneration, waitForContextWork, reconcile } = {}) {
     if (!runtime || typeof runtime.wrap !== 'function' || typeof runtime.assertCurrent !== 'function') {
@@ -39,11 +41,15 @@ function create({ runtime, getPlayer, getNativeGeneration, waitForContextWork, r
                         runtime.assertCurrent();
                         reconcile();
                     } catch (settlementError) {
+                        PromptFailureReporter.reportIndependent(settlementError, {
+                            metadataLabel: 'turn_postprocessing', kind: 'gameplay'
+                        });
+                        let failure = settlementError;
                         if (operationError && operationError !== settlementError) {
-                            throw new AggregateError([operationError, settlementError],
+                            failure = new AggregateError([operationError, settlementError],
                                 'Gameplay failed and its tracked continuation also failed.', { cause: operationError });
                         }
-                        throw settlementError;
+                        throw failure;
                     }
                 }
             }

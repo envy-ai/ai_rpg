@@ -558,9 +558,18 @@ function createMainQuestRuntime(deps) {
         throw new TypeError('Main quest runtime requires assertCurrent().');
     }
     let chain = Promise.resolve();
+    let pendingCompletedTurnPublication = null;
+    let completedTurnReceipt = null;
+    const flushCompletedTurnPublication = () => {
+        if (!pendingCompletedTurnPublication) return;
+        pendingCompletedTurnPublication.publish();
+        completedTurnReceipt = pendingCompletedTurnPublication;
+        pendingCompletedTurnPublication = null;
+    };
     const exclusive = (operation) => {
         const perform = () => {
             deps.assertCurrent();
+            flushCompletedTurnPublication();
             return typeof deps.withContextUpdates === 'function'
                 ? deps.withContextUpdates(operation) : operation();
         };
@@ -944,17 +953,33 @@ function createMainQuestRuntime(deps) {
      */
     function noteCompletedTurn() {
         deps.assertCurrent();
+        const turnToken = typeof deps.getTurnToken === 'function' ? deps.getTurnToken() : null;
+        if (pendingCompletedTurnPublication) {
+            const previous = pendingCompletedTurnPublication;
+            flushCompletedTurnPublication();
+            if (turnToken === null || previous.turnToken === turnToken) return previous.result;
+        }
+        if (turnToken !== null && completedTurnReceipt?.turnToken === turnToken) return completedTurnReceipt.result;
         const config = settings();
         const mainQuest = MainQuest.getActive();
         const signal = pendingSignal?.mainQuestId === mainQuest?.id ? pendingSignal : null;
         pendingSignal = null;
         if (!config.enabled || !mainQuest) return null;
-        mainQuest.turnsSinceProgress += 1;
+        const nextTurns = mainQuest.turnsSinceProgress + 1;
         const stage = mainQuest.currentStage;
         const quest = stage?.questId ? deps.getQuestById(stage.questId) : null;
-        if (quest && quest.completed) return { reason: 'stage-quest-completed', signal };
-        if (signal) return { reason: 'event-signal', signal };
-        return mainQuest.turnsSinceProgress % config.fullCheckInterval === 0 ? { reason: 'interval', signal: null } : null;
+        const result = quest && quest.completed ? { reason: 'stage-quest-completed', signal }
+            : signal ? { reason: 'event-signal', signal }
+                : nextTurns % config.fullCheckInterval === 0 ? { reason: 'interval', signal: null } : null;
+        const publish = prominenceFor(nextTurns) !== prominenceFor(mainQuest.turnsSinceProgress)
+            && typeof deps.prepareCompletedTurnContext === 'function'
+            ? deps.prepareCompletedTurnContext(mainQuest) : null;
+        mainQuest.turnsSinceProgress = nextTurns;
+        if (publish) {
+            pendingCompletedTurnPublication = { publish, result, turnToken };
+            flushCompletedTurnPublication();
+        } else completedTurnReceipt = { result, turnToken };
+        return result;
     }
 
     return { start, runCheck, generateCurrentStageQuest, abandon, declineOffer, noteCompletedTurn, noteProgressSignal, applyPressure, stopPressure };

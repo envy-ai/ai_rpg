@@ -435,11 +435,10 @@ class ModExtensionRegistry {
         return value.trim();
     }
 
-    static #cloneEntityField(field, { descriptionContext = {} } = {}) {
+    static #cloneEntityField(field, { descriptionContext = {}, resolveDynamicText = true } = {}) {
         if (!field) {
             return null;
         }
-        const providerResults = new Map();
         const cloned = {
             ...field,
             edit: field.edit ? { ...field.edit } : null,
@@ -452,23 +451,28 @@ class ModExtensionRegistry {
             } : null,
             toolSchema: field.toolSchema ? ModExtensionRegistry.#cloneJsonish(field.toolSchema) : null
         };
-        cloned.description = ModExtensionRegistry.#resolveDynamicEntityFieldText(
-            field.descriptionProvider,
-            field.description,
-            descriptionContext,
-            field,
-            'description',
-            providerResults
-        );
-        if (cloned.xmlPrompt) {
-            cloned.xmlPrompt.placeholder = ModExtensionRegistry.#resolveDynamicEntityFieldText(
-                field.xmlPrompt?.placeholderProvider,
-                field.xmlPrompt.placeholder,
+        if (resolveDynamicText) {
+            const providerResults = new Map();
+            cloned.description = ModExtensionRegistry.#resolveDynamicEntityFieldText(
+                field.descriptionProvider,
+                field.description,
                 descriptionContext,
                 field,
-                'xmlPrompt.placeholder',
+                'description',
                 providerResults
             );
+            if (cloned.xmlPrompt) {
+                cloned.xmlPrompt.placeholder = ModExtensionRegistry.#resolveDynamicEntityFieldText(
+                    field.xmlPrompt?.placeholderProvider,
+                    field.xmlPrompt.placeholder,
+                    descriptionContext,
+                    field,
+                    'xmlPrompt.placeholder',
+                    providerResults
+                );
+            }
+        }
+        if (cloned.xmlPrompt) {
             delete cloned.xmlPrompt.placeholderProvider;
         }
         delete cloned.descriptionProvider;
@@ -1573,7 +1577,10 @@ class ModExtensionRegistry {
         return fields;
     }
 
-    getEntityField(entityType, fieldName) {
+    getEntityField(entityType, fieldName, { descriptionContext = {}, resolveDynamicText = true } = {}) {
+        if (typeof resolveDynamicText !== 'boolean') {
+            throw new TypeError('getEntityField resolveDynamicText must be a boolean. Use true to resolve text providers or false to retain static text.');
+        }
         const normalizedEntityType = typeof entityType === 'string' && entityType.trim()
             ? entityType.trim().toLowerCase()
             : '';
@@ -1582,7 +1589,7 @@ class ModExtensionRegistry {
             return null;
         }
         const field = this.#entityFieldsByType.get(normalizedEntityType)?.get(normalizedFieldName) || null;
-        return ModExtensionRegistry.#cloneEntityField(field);
+        return ModExtensionRegistry.#cloneEntityField(field, { descriptionContext, resolveDynamicText });
     }
 
     getEntityFields(entityType, {
@@ -1591,8 +1598,12 @@ class ModExtensionRegistry {
         exposeToGeneratorPrompt = undefined,
         exposeToXmlParser = undefined,
         exposeToEditModal = undefined,
-        descriptionContext = {}
+        descriptionContext = {},
+        resolveDynamicText = true
     } = {}) {
+        if (typeof resolveDynamicText !== 'boolean') {
+            throw new TypeError('getEntityFields resolveDynamicText must be a boolean. Use true to resolve text providers or false to retain static text.');
+        }
         const normalizedEntityType = typeof entityType === 'string' && entityType.trim()
             ? entityType.trim().toLowerCase()
             : '';
@@ -1618,7 +1629,7 @@ class ModExtensionRegistry {
                 }
                 return true;
             })
-            .map(field => ModExtensionRegistry.#cloneEntityField(field, { descriptionContext }));
+            .map(field => ModExtensionRegistry.#cloneEntityField(field, { descriptionContext, resolveDynamicText }));
     }
 
     registerThingImageBadge({

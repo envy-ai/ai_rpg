@@ -114,7 +114,7 @@ test('slash-command interaction exposes the actual faction generator and normali
     const vm = require('node:vm');
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
     const start = source.indexOf('        function buildSlashCommandInteractionContext({');
-    const end = source.indexOf("\n        app.post('/api/slash-command', async (req, res) => {", start);
+    const end = source.indexOf("\n        app.post('/api/slash-command',", start);
     assert.ok(start >= 0 && end > start, 'slash interaction builder must exist');
     const generateFactionImage = async () => ({ success: true });
     const context = {

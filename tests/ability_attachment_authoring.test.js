@@ -56,7 +56,10 @@ test('TinyBrain batch keeps catalogue selections isolated across abilities and r
             const results = await generateAbilityAttachmentDraftBatch({ actor: player, abilities: [{ abilityId: 'sturdy' }, { abilityId: 'second' }], config: { ai: { tinybrain: true, retryAttempts: 1 } } });
             assert.equal(mock.calls.length, 5);
             assert.deepEqual(mock.calls.map(call => call.metadata.phase), ['catalogue_selection', 'authoring', 'catalogue_selection', 'authoring', 'authoring']);
-            assert.match(mock.calls[4].messages.at(-1).content, /not selected|lookup/i);
+            assert.match(mock.calls[4].messages.at(-1).content, /mechanics have not been supplied|catalogue review/i);
+            assert.match(mock.calls[4].messages.at(-1).content, /confirm|did you mean/i,
+                'a lookup for the first ability does not authorize a grant for the second');
+            assert.match(mock.calls[4].messages.at(-1).content, /catalogue_first/);
             assert.equal(results[0].draft.statusEffects[0].techniqueEntries[0].techniqueId, 'catalogue_first');
             assert.equal(results[1].draft.statusEffects[0].techniqueEntries[0].techniqueId, 'catalogue_second');
             for (const call of mock.calls) {
@@ -79,6 +82,114 @@ test('TinyBrain batch cancellation after a valid draft installs nothing', async 
             await assert.rejects(authorNewAbilityAttachments({ actor: player, abilityIds: ['sturdy', 'second'], config: { ai: { tinybrain: true, retryAttempts: 0 } } }), error => error === cancelled);
             assert.deepEqual(player.getAbilities(), before);
             assert.deepEqual(TechniqueService.toJSON(), world);
+        } finally { mock.restore(); }
+    });
+});
+
+for (const tinybrain of [false, true]) {
+    test(`unselected existing technique receives its full current mechanics before explicit draft confirmation, tinybrain=${tinybrain}`, async () => {
+        const { addDefinition, mechanics, learn } = require('./helpers/techniqueIntegrationFixtures.js');
+        await withTechniqueWorld(async ({ player }) => {
+            player.setAbilities([ability]);
+            addDefinition('late-technique', mechanics({ effects: [{ id: 'old_effect', kind: 'healing', amount: 2 }] }));
+            learn(player, 'late-technique');
+            TechniqueService.reviseDefinition('late-technique', { ...mechanics({ effects: [{ id: 'current_effect', kind: 'healing', amount: 3 }] }), revision: 2 }, { origin: 'editor', actor: player });
+            const before = player.getAbilities(), world = TechniqueService.toJSON();
+            const grant = response('<statusEffect><name>Access</name><description>Grants a technique.</description><duration>-1</duration><techniques><technique><techniqueId>late-technique</techniqueId></technique></techniques></statusEffect>');
+            const mock = mockLlm(['<techniqueSelections/>', grant, grant], { rawSelection: true });
+            const previousRenderer = Globals.renderBaseContextTaskPrompt;
+            let baseRenderCount = 0;
+            Globals.renderBaseContextTaskPrompt = async ({ taskPrompt }) => {
+                baseRenderCount += 1;
+                return { systemPrompt: 'Shared system.', generationPrompt: `BASE CONTEXT\n${taskPrompt}` };
+            };
+            try {
+                const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: 'sturdy', config: { ai: { tinybrain, retryAttempts: 1 } } });
+                assert.equal(mock.calls.length, 3, 'one correction confirms the previously unselected identity');
+                assert.equal(baseRenderCount, tinybrain ? 1 : 2, 'confirmation does not rebuild base context');
+                const initialAuthoring = mock.calls[1].messages.map(message => message.content).join('\n');
+                const retry = mock.calls[2].messages.map(message => message.content).join('\n');
+                assert.doesNotMatch(initialAuthoring, /current_effect/);
+                assert.match(retry, /late-technique/);
+                assert.match(retry, /current_effect/);
+                assert.doesNotMatch(retry, /old_effect/);
+                assert.match(retry, /confirm|did you mean/i);
+                assert.match(retry, /current ability|this ability/i);
+                assert.ok(mock.calls[2].messages.some(message => message.role === 'assistant' && message.content === grant), 'the draft being confirmed remains in the same conversation');
+                assert.equal(draft.statusEffects[0].techniqueEntries[0].techniqueId, 'late-technique');
+                assert.equal(draft.statusEffects[0].techniqueEntries[0].definitionRevision, 2);
+                assert.deepEqual(player.getAbilities(), before);
+                assert.deepEqual(TechniqueService.toJSON(), world);
+            } finally { Globals.renderBaseContextTaskPrompt = previousRenderer; mock.restore(); }
+        });
+    });
+
+    test(`an unselected technique may be declined rather than granted, tinybrain=${tinybrain}`, async () => {
+        const { addDefinition, mechanics } = require('./helpers/techniqueIntegrationFixtures.js');
+        await withTechniqueWorld(async ({ player }) => {
+            player.setAbilities([ability]);
+            addDefinition('wrong-technique', mechanics({ effects: [{ id: 'wrong_effect', kind: 'healing', amount: 2 }] }));
+            const grant = response('<statusEffect><name>Access</name><description>Grants a technique.</description><duration>-1</duration><techniques><technique><techniqueId>wrong-technique</techniqueId></technique></techniques></statusEffect>');
+            const mock = mockLlm(['<techniqueSelections/>', grant, response('')], { rawSelection: true });
+            try {
+                const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: 'sturdy', config: { ai: { tinybrain, retryAttempts: 1 } } });
+                assert.deepEqual(draft, { statusEffects: [] });
+                assert.equal(mock.calls.length, 3);
+                assert.match(JSON.stringify(mock.calls[2].messages), /wrong_effect/);
+                assert.match(JSON.stringify(mock.calls[2].messages), /remove|revise/i);
+            } finally { mock.restore(); }
+        });
+    });
+
+    test(`unknown technique IDs remain validation errors without invented lookup details, tinybrain=${tinybrain}`, async () => {
+        const { addDefinition, mechanics } = require('./helpers/techniqueIntegrationFixtures.js');
+        await withTechniqueWorld(async ({ player }) => {
+            player.setAbilities([ability]);
+            addDefinition('real-technique', mechanics({ effects: [{ id: 'real_effect', kind: 'healing', amount: 2 }] }));
+            const grant = response('<statusEffect><name>Access</name><description>Technique access.</description><duration>-1</duration><techniques><technique><techniqueId>missing-technique</techniqueId></technique></techniques></statusEffect>');
+            const mock = mockLlm(['<techniqueSelections/>', grant, response('')], { rawSelection: true });
+            try {
+                const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: 'sturdy', config: { ai: { tinybrain, retryAttempts: 1 } } });
+                assert.deepEqual(draft, { statusEffects: [] });
+                assert.match(JSON.stringify(mock.calls[2].messages), /unknown technique missing-technique/i);
+                assert.doesNotMatch(mock.calls[2].messages.at(-1).content, /did you mean this exact technique/i);
+            } finally { mock.restore(); }
+        });
+    });
+}
+
+test('cancelling an unselected-ID confirmation preserves earlier accepted drafts without installing anything', async () => {
+    const { addDefinition, mechanics } = require('./helpers/techniqueIntegrationFixtures.js');
+    await withTechniqueWorld(async ({ player }) => {
+        player.setAbilities([ability, { ...ability, id: 'second', name: 'Second' }]);
+        addDefinition('late-technique', mechanics({ effects: [{ id: 'confirm_effect', kind: 'healing', amount: 2 }] }));
+        const before = player.getAbilities(), world = TechniqueService.toJSON();
+        const grant = response('<statusEffect><name>Access</name><description>Grants a technique.</description><duration>-1</duration><techniques><technique><techniqueId>late-technique</techniqueId></technique></techniques></statusEffect>');
+        const cancellation = Object.assign(new Error('confirmation cancelled'), { code: 'PROMPT_CANCELLED' });
+        const mock = mockLlm(['<techniqueSelections/>', response(statusXml), '<techniqueSelections/>', grant, cancellation], { rawSelection: true });
+        try {
+            await assert.rejects(authorNewAbilityAttachments({ actor: player, abilityIds: ['sturdy', 'second'], config: { ai: { tinybrain: true, retryAttempts: 1 } } }), error => error === cancellation);
+            assert.equal(mock.calls.length, 5);
+            assert.match(mock.calls[4].messages.at(-1).content, /confirm|did you mean/i);
+            assert.deepEqual(player.getAbilities(), before);
+            assert.deepEqual(TechniqueService.toJSON(), world);
+        } finally { mock.restore(); }
+    });
+});
+
+test('TinyBrain confirmation retains the reviewed entry across a later malformed XML correction', async () => {
+    const { addDefinition, mechanics } = require('./helpers/techniqueIntegrationFixtures.js');
+    await withTechniqueWorld(async ({ player }) => {
+        player.setAbilities([ability]);
+        addDefinition('late-technique', mechanics({ effects: [{ id: 'confirm_effect', kind: 'healing', amount: 2 }] }));
+        const grant = response('<statusEffect><name>Access</name><description>Grants a technique.</description><duration>-1</duration><techniques><technique><techniqueId>late-technique</techniqueId></technique></techniques></statusEffect>');
+        const mock = mockLlm(['<techniqueSelections/>', grant, '<abilityAttachments><statusEffects>', grant], { rawSelection: true });
+        try {
+            const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: 'sturdy', config: { ai: { tinybrain: true, retryAttempts: 2 } } });
+            assert.equal(mock.calls.length, 4);
+            assert.equal(draft.statusEffects[0].techniqueEntries[0].techniqueId, 'late-technique');
+            assert.match(mock.calls[3].messages.at(-1).content, /XML|markup|tags/i);
+            assert.match(JSON.stringify(mock.calls[3].messages), /confirm_effect/);
         } finally { mock.restore(); }
     });
 });
@@ -957,9 +1068,13 @@ test('an unselected catalogue identity cannot be granted through semantic candid
     const { addDefinition, mechanics } = require('./helpers/techniqueIntegrationFixtures.js');
     await withTechniqueWorld(async ({ player }) => {
         player.setAbilities([ability]);
-        addDefinition('known-semantic', mechanics({ effects: [{ id: 'heal', kind: 'healing', amount: 2 }] }), { semanticKey: 'shared-semantic' });
+        player.setSkillValue('Spellcasting', 3);
+        addDefinition('known-semantic', mechanics({ effects: [{ id: 'ward', kind: 'buff',
+            status: { name: 'Ward', description: 'Strengthens the user.', duration: 5, attributes: [{ attribute: 'Strength', modifier: 1 }] },
+            stacking: 'refresh', refreshPolicy: 'replace', potency: 1 }] }), { semanticKey: 'shared-semantic' });
         const actorBefore = player.getAbilities(), worldBefore = TechniqueService.toJSON();
-        const candidate = response('<statusEffect><name>Access</name><description>Grants a technique.</description><duration>-1</duration><disciplines><discipline><disciplineId>discipline-integration</disciplineId><techniques><technique><candidate><name>Proposed Heal</name><description>A restorative action.</description><semanticKey>shared-semantic</semanticKey><revisions><revision><target><kind>self</kind></target><check><kind>automatic</kind></check><costs/><effects><effect><id>heal</id><kind>healing</kind><amount>2</amount></effect></effects></revision></revisions></candidate></technique></techniques></discipline></disciplines></statusEffect>');
+        const candidate = response('<statusEffect><name>Access</name><description>Grants a technique.</description><duration>-1</duration><disciplines><discipline><disciplineId>discipline-integration</disciplineId><techniques><technique><candidate><name>Proposed Ward</name><description>A defensive practice.</description><semanticKey>shared-semantic</semanticKey><revisions><revision><target><kind>self</kind></target><check><kind>automatic</kind></check><costs/><effects><effect><id>ward</id><kind>buff</kind><status><name>Ward</name><description>Strengthens the user.</description><duration>5</duration><attributes><attribute><attribute>Strength</attribute><modifier>1</modifier></attribute></attributes></status><stacking>refresh</stacking><refreshPolicy>replace</refreshPolicy><potency>1</potency></effect></effects></revision></revisions></candidate></technique></techniques></discipline></disciplines></statusEffect>');
+        assert.throws(() => parseAbilityAttachmentDraft(candidate, { actor: player, abilityId: 'sturdy', selectedTechniqueIds: [] }), /mechanics have not been supplied/);
         const mock = mockLlm(['<techniqueSelections/>', candidate, response('')], { rawSelection: true });
         try {
             const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: 'sturdy', config: { ai: { retryAttempts: 1 } } });
@@ -969,6 +1084,16 @@ test('an unselected catalogue identity cannot be granted through semantic candid
             assert.deepEqual(player.getAbilities(), actorBefore);
             assert.deepEqual(TechniqueService.toJSON(), worldBefore);
         } finally { mock.restore(); }
+        const explicit = response('<statusEffect><name>Access</name><description>Grants a technique.</description><duration>-1</duration><techniques><technique><techniqueId>known-semantic</techniqueId></technique></techniques></statusEffect>');
+        const confirmation = mockLlm(['<techniqueSelections/>', candidate, candidate, explicit], { rawSelection: true });
+        try {
+            const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: 'sturdy', config: { ai: { retryAttempts: 2 } } });
+            assert.equal(confirmation.calls.length, 4, 'repeating the semantic candidate is not exact-ID confirmation');
+            assert.match(confirmation.calls[3].messages.at(-1).content, /explicit|techniqueId|reference/i);
+            assert.equal(draft.statusEffects[0].techniqueEntries[0].techniqueId, 'known-semantic');
+            assert.deepEqual(player.getAbilities(), actorBefore);
+            assert.deepEqual(TechniqueService.toJSON(), worldBefore);
+        } finally { confirmation.restore(); }
     });
 });
 

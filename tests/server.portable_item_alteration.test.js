@@ -20,7 +20,7 @@ function harness(responses = [], { extensionPool = null } = {}) {
     assert.ok(start >= 0 && end > start);
     const calls = [], contexts = [], queue = [...responses], extensionCalls = [], things = new Map();
     const context = { things, sharedItemReuseService: new (require('../ItemReuseService.js'))({ authorFamily: async () => null }), Thing, Player: require('../Player.js'), Location: require('../Location.js'), ItemCatalogue, CanonicalItemFamilyService, runtimeGenerationId: 1, createHash, config: { ai: {} },
-        hasConfiguredAiBackend: () => true, Globals: { location: null, region: null }, prepareBasePromptContext: async () => ({}),
+        hasConfiguredAiBackend: () => true, Globals: { location: null, region: null, registerContextGeneratedEntity() {} }, prepareBasePromptContext: async () => ({}),
         itemFamilyXmlValue: xmlValue, promptEnv: { render(_template, values) { contexts.push(values); return 'fixture'; } },
         parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'task' }),
         runPromptWithParseRetries, resolveConfiguredPromptMaxAttempts,
@@ -28,8 +28,8 @@ function harness(responses = [], { extensionPool = null } = {}) {
         runGenerationPromptCompletion: async ({ requestOptions }) => { calls.push(requestOptions); return queue.shift(); },
         getThingGenerationSchemaExtensions: () => ({ thingFields: [] }), parseItemAlterationPlan, parseItemModification, loadXmlGenerationSchema,
         scaleAttributeBonusesForItem: scaler, thingMutationService: new ThingMutationService(),
-        authorStandardItemFamily: async request => { extensionCalls.push(request); const family = request.existingFamily; return { ...family,
-            maximumRarity: tiers[1], rarities: tiers, variants: [...family.variants, { ...family.variants[0], rarity: tiers[1], description: 'Rare design.', ...(extensionPool ? { chargePool: extensionPool } : {}) }], expectedFingerprint: ItemCatalogue.familyFingerprint(family) }; },
+        authorStandardItemFamily: async request => { extensionCalls.push(request); const family = request.existingFamily; return {
+            maximumRarity: tiers[1], minimumRarity: tiers[0], variants: [{ ...family.variants[0], rarity: tiers[1], description: 'Rare design.', ...(extensionPool ? { chargePool: extensionPool } : {}) }] }; },
         parseThingsXml: async xml => { const node = require('../Utils.js').parseXmlDocumentStrict(xml).documentElement.getElementsByTagName('item')[0]; return [{ name: node.getElementsByTagName('name')[0].textContent, rarity: node.getElementsByTagName('rarity')[0].textContent, description: node.getElementsByTagName('description')[0].textContent, itemOrScenery: 'item', attributeBonuses: [] }]; }
     };
     vm.createContext(context); vm.runInContext(`${source.slice(start, end)}\nthis.prepare = preparePortableAlterationByPrompt;`, context);

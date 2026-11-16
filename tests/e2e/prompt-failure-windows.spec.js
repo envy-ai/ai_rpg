@@ -608,6 +608,55 @@ test.describe('terminal prompt failure windows in an isolated rendered Play page
         await assertIsolated(fixture);
     });
 
+    test('a late gameplay settlement failure remains visible after a successful HTTP response', async ({ page }) => {
+        const fixture = await installIsolatedPlayFixture(page);
+        fixture.chatResponses.push({ status: 200, body: { success: true, response: 'The journey continues.' } });
+        await page.evaluate(() => window.AIRPG_CHAT.submitChatMessage('Continue the journey.'));
+        const failure = makeFailure('late-turn-settlement', {
+            metadataLabel: 'turn_postprocessing', kind: 'gameplay',
+            message: 'Failed to move for travel prose.',
+            stack: 'Error: Failed to move for travel prose.\n    at moveFixture\n\nCaused by:\nError: Native techniques row is absent.\n    at projectorFixture'
+        });
+        await dispatchFailure(page, failure);
+        const viewer = page.locator('.prompt-failure-viewer[data-failure-id="late-turn-settlement"]');
+        await expect(viewer).toBeVisible();
+        await expect(viewer).toContainText(failure.message);
+        await viewer.locator('.prompt-failure-viewer__details summary').click();
+        await expect(viewer.locator('pre')).toHaveText(failure.stack);
+        await expect(page.locator('#messageInput')).toBeEnabled();
+        await assertIsolated(fixture);
+    });
+
+    test('recoverable cache errors remain separate while the prompt continues and a later failure is shown', async ({ page }) => {
+        const fixture = await installIsolatedPlayFixture(page);
+        await page.evaluate(() => window.AIRPG_CHAT.renderPromptProgress([{
+            id: 'cache-fixture-progress', label: 'player_action', model: 'fixture-model',
+            promptText: 'Active prompt.', previewText: 'Working.', receivedCount: 8, progressFraction: 0.3
+        }]));
+        const first = makeFailure('cache-save-failure', { metadataLabel: 'strata_cache', kind: 'cache', recoverable: true,
+            message: 'Snapshot save failed.', stack: 'Error: Snapshot save failed.\n    at saveFixture (<literal>)' });
+        const second = makeFailure('cache-restore-failure', { metadataLabel: 'strata_cache', kind: 'cache', recoverable: true,
+            message: 'Snapshot restore failed.', stack: 'Error: Snapshot restore failed.\n    at restoreFixture (<literal>)' });
+        await dispatchFailure(page, first);
+        await dispatchFailure(page, second);
+        const windows = page.locator('.prompt-failure-viewer');
+        await expect(windows).toHaveCount(2);
+        for (const failure of [first, second]) {
+            const viewer = page.locator(`.prompt-failure-viewer[data-failure-id="${failure.id}"]`);
+            await expect(viewer).toContainText('Cache error (continuing)');
+            await expect(viewer).toContainText(failure.message);
+            await viewer.focus();
+            await viewer.locator('.prompt-failure-viewer__details summary').click();
+            await expect(viewer.locator('pre')).toHaveText(failure.stack);
+        }
+        await expect(page.locator('#promptProgressDock')).toContainText('player_action');
+        await expect(page.locator('#messageInput')).toBeEnabled();
+        await dispatchFailure(page, makeFailure('later-terminal-failure', { message: 'The model transport failed.' }));
+        await expect(windows).toHaveCount(3);
+        await expect(page.locator('.prompt-failure-viewer[data-failure-id="later-terminal-failure"]')).toContainText('The model transport failed.');
+        await assertIsolated(fixture);
+    });
+
     test('a travel chat HTTP failure opens a visible prompt window without realtime delivery', async ({ page }) => {
         const fixture = await installIsolatedPlayFixture(page);
         const failure = makeFailure('travel-http-failure', {

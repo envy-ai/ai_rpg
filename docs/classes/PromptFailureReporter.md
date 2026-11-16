@@ -81,3 +81,23 @@ expandable stack details. Unknown tool counts say `Not recorded`. Text is insert
 literally. Windows cascade, drag, resize, and close with their X or Escape while
 focused; opening a failure does not move focus or block the page. Events and
 windows are ephemeral, with no save-state fields or missed-event backlog API.
+
+## Recoverable cache diagnostics
+
+`reportRecoverable(error, { metadataLabel, kind: "cache" })` reuses the existing
+`prompt_failed` delivery and modeless window shell with `recoverable: true`. Each
+occurrence receives an independent sequential ID and preserves stack, cause and
+AggregateError details. Its window says **Cache error (continuing)**. It does not
+mark an active prompt owner reported, attach a terminal `promptFailure` envelope,
+record terminal audit failure, or alter an ongoing request. A genuine later
+prompt failure still receives its ordinary independent terminal notification.
+
+## Independent gameplay failures
+
+`reportIndependent(error, { metadataLabel: "turn_postprocessing", kind: "gameplay" })`
+reports genuine native postprocessing/settlement failures outside a model prompt.
+It uses the ordinary persistent failure window and terminal audit record, without
+inventing model-attempt or tool counts. An existing envelope anywhere in the cause
+chain is reused and forwarded onto a contextual wrapper, preventing duplicate
+HTTP/realtime reporting. Explicit prompt cancellation is excluded. Terminal and
+recoverable diagnostics both preserve nested AggregateError member stacks.

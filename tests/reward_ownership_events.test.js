@@ -96,3 +96,12 @@ test('failed ownership commit restores native state and releases before-capture 
         Globals.releaseContextBeforeChange = old.release; Globals.queueContextUpdate = old.queue;
     }
 });
+
+// These fixtures replace the active owner; release receipts through that same fixture owner.
+let savedContextReceiptRelease;
+test.beforeEach(() => {
+    const globals = require('../Globals.js');
+    savedContextReceiptRelease = globals.releaseSettledContextOperationReceipt;
+    globals.releaseSettledContextOperationReceipt = input => globals.getTurnPromptContext()?.releaseOperationReceipts?.([input.operationId]);
+});
+test.afterEach(() => { require('../Globals.js').releaseSettledContextOperationReceipt = savedContextReceiptRelease; });

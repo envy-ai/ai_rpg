@@ -423,3 +423,28 @@ test('NPC XML parser maps registered Player XML fields onto parsed NPC data', ()
         Globals.config = previousConfig;
     }
 });
+
+test('Player extension hydration, access and serialization skip text providers but retain validation', () => {
+    withTempPlayerEnvironment(() => {
+        const registry = new ModExtensionRegistry();
+        let calls = 0;
+        registry.registerEntityField({
+            modName: 'test', entityType: 'player', fieldName: 'testOptions', type: 'array', exposeToGeneratorPrompt: true, defaultValue: ['default'],
+            descriptionProvider: () => { calls++; throw new Error('unexpected description'); },
+            xmlPrompt: { placeholder: 'static' },
+            xmlPromptPlaceholderProvider: () => { calls++; throw new Error('unexpected placeholder'); },
+            validateValue(value) { if (value.includes('invalid')) throw new Error('invalid option'); }
+        });
+        Globals.modExtensionRegistry = registry;
+        const player = new Player({ id: 'cheap-player', name: 'Test', isNPC: true });
+        assert.deepEqual(player.testOptions, ['default']);
+        player.testOptions = ['valid'];
+        assert.throws(() => { player.testOptions = ['invalid']; }, /invalid option/);
+        const saved = player.toJSON();
+        assert.deepEqual(saved.testOptions, ['valid']);
+        saved.testOptions.push('external');
+        assert.deepEqual(player.testOptions, ['valid']);
+        assert.deepEqual(Player.fromJSON(player.toJSON()).testOptions, ['valid']);
+        assert.equal(calls, 0);
+    });
+});

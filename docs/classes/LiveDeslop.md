@@ -4,6 +4,8 @@
 
 `LiveDeslop.js` maps slop detected in player-facing prose back to sampled OpenAI-compatible backend tokens. It handles both plain TinyBrain drafts and family-specific final XML prose, chooses a higher-probability safe branch, tells `LLMClient` where to rewind, and retains correction diagnostics for the normal slop-removal attachment. Live requests prefer streamed prose-token logprobs while retaining tools.
 
+When `ai.live_deslop: true`, the shared post-generation `applySlopRemoval(...)` function returns its original non-empty input unchanged, with `ran: false` and empty detection arrays for diagnostic callers. It skips scrubbing, detection, prompt auditing and rewrite requests for every caller, including later transformations and prose outside live inspection. Live correction diagnostics remain in the normal response/attachment data. With live deslop off or omitted, post-generation slop removal keeps its existing behavior.
+
 ## Local Strata backend
 
 The local custom Strata build adds the generated-token `logprobs` and

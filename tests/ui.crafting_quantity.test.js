@@ -17,7 +17,7 @@ function harness(mode = 'craft') {
     const context = {
         craftingInventoryLookup: new Map([[thing.id, thing]]), thingDataCache: new Map([[thing.id, thing]]),
         craftingSlotAssignments: new Map(), craftingQuantitySelections: new Map(),
-        craftingQuantitySelectionEnabled: true, currentCraftingMode: mode, currentCraftingTargetType: 'item',
+        craftingQuantitySelectionEnabled: true, familyQuantitySelectionEnabled: false, currentCraftingMode: mode, currentCraftingTargetType: 'item',
         currentCraftingSlotCount: 2, craftingSourceThing: null, craftingNotesInput: null,
         craftingSlotSession: {}, craftingIsOpen: true, indexedSlotViewsDisposed: false,
         craftingSlotsContainer: null, barterQuantityDialogState: null,
@@ -29,6 +29,7 @@ function harness(mode = 'craft') {
     };
     vm.createContext(context);
     vm.runInContext(`${part('        function normalizeThingDisplayCount(', '        function getThingCountBadgeText(')}
+${part('        function craftingAssignmentMembers(', '        function familyQuantityEligible(')}
 ${part('        function assignItemToCraftingSlot(', '        async function assignDraggedItemToCraftingSlot(')}
 ${part('        function buildCraftingPayload(', '        async function refreshCraftingRelatedViews(')}
 this.assign = assignItemToCraftingSlot; this.payload = buildCraftingPayload; this.key = buildCraftingRequestKey;`, context);

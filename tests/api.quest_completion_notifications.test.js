@@ -77,6 +77,7 @@ function makeSummaryRecorder() {
     const history = [];
     const context = {
         chatHistory: history, console, Date, Map, Set,
+        RewardEventPresentation: require('../RewardEventPresentation.js'),
         SanitizedStringSet: require('../SanitizedStringSet.js'),
         ItemSummaryPresentation: require('../public/js/item-summary-presentation.js'),
         Globals: { currentPlayer: null, region: null },
@@ -174,6 +175,7 @@ function createManualQuestCheckHarness({ noChange = false, partialError = false 
     const objective = { questId: 'q1', questName: 'River Watch', objectiveNumber: 1, objectiveDescription: 'Return the seal', reason: 'The seal was returned.', questJustCompleted: true };
     const reward = { questId: 'q1', questName: 'River Watch', message: 'The reeve thanks you.', rewards: ['11 XP', '60 gold coins', 'Silver key'], rewardSummaryEntries: [{ kind: 'xp', text: '11 XP' }, { kind: 'currency', text: '60 gold coins' }, { kind: 'item', text: 'Silver key' }] };
     const context = {
+        RewardEventPresentation: require('../RewardEventPresentation.js'),
         Globals: { config: { quest_checks: { enabled: true } } }, currentPlayer: player,
         Quest: { filterActiveQuests: () => ['q1'] }, Location: { get: id => ({ id, regionId: 'region' }) }, Region: { get: id => ({ id }) },
         Events: {

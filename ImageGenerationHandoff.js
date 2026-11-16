@@ -5,6 +5,13 @@ const { resolveStrataRuntimeConfiguration } = require('./StrataRuntime.js');
 const DEFAULT_STRATA_MIN_FREE_VRAM_MIB = 12288;
 const DEFAULT_STRATA_CONTEXT_CACHE_DIRECTORY = '/tmp';
 
+function resolveStrataCacheGuard(aiConfig) {
+    const value = aiConfig?.strata_cache_guard;
+    if (value === undefined) return false;
+    if (typeof value !== 'boolean') throw new Error('ai.strata_cache_guard must be a boolean when provided.');
+    return value;
+}
+
 /** Resolve an effective AI profile's optional handoff without changing legacy modes. */
 function resolveImageGenerationHandoff(aiConfig) {
     const value = aiConfig?.image_generation_handoff;
@@ -91,6 +98,7 @@ function validateImageGenerationHandoffs(configuration, resolveEffectiveAiConfig
             const ai = promptLabel === undefined
                 ? directAi
                 : resolveEffectiveAiConfiguration(promptLabel, configuration).aiConfig;
+            resolveStrataCacheGuard(ai);
             if (!resolveImageGenerationHandoff(ai)) continue;
             if (typeof ai.model !== 'string' || !ai.model.trim()) {
                 throw new Error('Strata image_generation_handoff requires a configured AI model.');
@@ -117,6 +125,7 @@ function validateImageGenerationHandoffs(configuration, resolveEffectiveAiConfig
 module.exports = {
     DEFAULT_STRATA_MIN_FREE_VRAM_MIB,
     DEFAULT_STRATA_CONTEXT_CACHE_DIRECTORY,
+    resolveStrataCacheGuard,
     resolveImageGenerationHandoff,
     validateImageGenerationHandoffs
 };

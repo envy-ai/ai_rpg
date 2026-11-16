@@ -9,6 +9,7 @@ class CharacterOwnershipService {
         try {
             Globals.queueContextUpdate(pending.input);
             Globals.releaseContextBeforeChange(pending.capture);
+            Globals.releaseSettledContextOperationReceipt(pending.input);
             this.#pendingContextNotifications.delete(operationId);
         } catch (cause) {
             const error = new Error(`Ownership operation ${operationId} committed, but its context notification failed: ${cause.message}`, {cause});

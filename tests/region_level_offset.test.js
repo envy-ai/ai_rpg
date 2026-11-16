@@ -50,6 +50,8 @@ function createStubHarness() {
     let serial = 0, calls = 0, request = async () => 2;
     const normal = value => String(value || '').trim().toLowerCase();
     const context = { console, pendingRegionStubs: pending, gameLocations: locations, regions, currentPlayer: { level: 30 }, runtimeGenerationId: 1,
+        Globals: { registerContextGeneratedEntity() {}, markContextGenerationFailure() {} },
+        commitCurrentRegionConnectionChange: (_id, callback) => callback(),
         normalizeDuplicateName: normal, clampLevel: value => Math.max(1, Math.round(value)),
         findRegionByNameLoose: name => [...regions.values()].find(region => normal(region.name) === normal(name)) || null,
         findLocationByNameLoose: () => null, findPendingRegionByNameLoose: name => [...pending.values()].find(region => normal(region.originalName) === normal(name)) || null,

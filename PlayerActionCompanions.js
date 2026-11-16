@@ -484,6 +484,7 @@ function movePlayerActionAccompanyingCharacters({
     });
 
     for (const { actor, isPartyMember, name } of movementPlan) {
+        const commitPlacement = () => {
         for (const candidateLocation of gameLocations.values()) {
             if (candidateLocation && typeof candidateLocation.removeNpcId === 'function') {
                 candidateLocation.removeNpcId(actor.id);
@@ -504,6 +505,9 @@ function movePlayerActionAccompanyingCharacters({
             }
             destination.addNpcId(actor.id);
         }
+        };
+        if (isPartyMember) commitPlacement();
+        else require('./Player.js').withNpcPlacementContext(actor, commitPlacement);
     }
 
     return allMovementNames;

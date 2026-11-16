@@ -36,7 +36,6 @@ class TechniqueService {
     static #receiptObserver = null;
     static #undeliveredReceipts = new Set();
     static #pendingContextReceipts = new Map();
-    static #presentationContextVersions = new Map();
     static #pendingAttachmentContext = new Map();
 
     static #captureActorTechniqueContext(operationId, actor) {
@@ -66,6 +65,7 @@ class TechniqueService {
         try {
             Globals.queueContextUpdate(pending.input);
             Globals.releaseContextBeforeChange(pending.capture);
+            Globals.releaseSettledContextOperationReceipt(pending.input);
             this.#pendingContextReceipts.delete(operationId);
         } catch (cause) {
             const error = new Error(`Technique operation ${operationId} committed, but its context notification failed: ${cause.message}`, { cause });
@@ -135,6 +135,30 @@ class TechniqueService {
         };
     }
 
+    static #canPublishPaidCosts(actor) {
+        const Globals = require('./Globals.js');
+        if (actor.id === Globals.currentPlayer?.id) return true;
+        if (actor.hiddenFromPlayer || Globals.isContextEntityPending?.('npc', actor.id)) return false;
+        const scope = Globals.resolveContextEntityScope('npc', actor.id);
+        return scope.kind === 'party' || scope.kind === 'local';
+    }
+
+    static #paidCostEvidence(receipt, needNames) {
+        return receipt.costs.filter(cost => cost.amount > 0).map(cost => {
+            const resourceName = cost.resource === 'health' ? 'Health'
+                : cost.resource === 'charge' ? cost.unit : needNames.get(cost.needId);
+            Technique.text(resourceName, `technique paid cost ${cost.key} resource name`);
+            const resourceIdentity = cost.resource === 'charge'
+                ? `${cost.key}; item ${cost.itemId}; mode ${cost.mode}` : cost.key;
+            return {
+                type: 'evidence', evidenceKind: 'native-receipt',
+                evidenceId: `technique-payment:${JSON.stringify([receipt.operationId, cost.key])}`,
+                sourceIds: [receipt.actorId, receipt.techniqueId, ...(cost.resource === 'charge' ? [cost.itemId] : [])],
+                text: `${receipt.display.actorName} [${receipt.actorId}] paid ${cost.amount} ${resourceName} for ${receipt.display.techniqueName} [${receipt.techniqueId}]; at payment ${cost.previousValue} -> ${cost.newValue} (${resourceIdentity}; payment direction ${cost.direction}; ${receipt.costOutcome} cost; operation ${receipt.operationId}). Already applied; do not charge this cost again. These are payment-time values, not a statement of the current balance after other changes.`
+            };
+        });
+    }
+
     static reset() {
         require('./TechniqueUtilityEffects.js').reset();
         this.#disciplines = new Map();
@@ -144,7 +168,6 @@ class TechniqueService {
         this.#receipts = new Map();
         this.#undeliveredReceipts = new Set();
         this.#pendingContextReceipts = new Map();
-        this.#presentationContextVersions = new Map();
         this.#pendingAttachmentContext = new Map();
         this.#pending = new Map();
         this.#prepared = new WeakMap();
@@ -496,30 +519,8 @@ class TechniqueService {
     static setDefinitionShortDescription(id, value) {
         const definition = this.#requireDefinition(id);
         const summary = Technique.normalizeShortDescription(value);
-        const operationId = `technique_presentation:${id}`;
-        this.#publishContextReceipt(operationId);
         if (definition.shortDescription === summary) return definition.toJSON();
-        const Globals = require('./Globals.js');
-        let context = null;
-        let nextVersion = null;
-        if (Globals.contextPublicationReady) {
-            const actors = require('./Player.js').getAll().filter(actor => this.#knownTechniqueIds(actor).includes(id));
-            if (actors.length) {
-                nextVersion = (this.#presentationContextVersions.get(id) || 0) + 1;
-                const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
-                    operationId, operationVersion: String(nextVersion),
-                    changes: actors.map(actor => ({ type: 'entity', projection: 'actor', id: actor.id,
-                        set: [{ path: 'techniques', value: [] }] })) };
-                context = { input, capture: Globals.captureContextBeforeChange(input) };
-            }
-        }
-        try { definition.shortDescription = summary; }
-        catch (error) { this.#abortActorTechniqueContext(context); throw error; }
-        if (context) {
-            this.#presentationContextVersions.set(id, nextVersion);
-            this.#pendingContextReceipts.set(operationId, context);
-            this.#publishContextReceipt(operationId);
-        }
+        definition.shortDescription = summary;
         return definition.toJSON();
     }
 
@@ -1330,11 +1331,19 @@ class TechniqueService {
                     identitiesByName.get(key).add(definition.id);
                 }
             }
-            return [actor.id, definitions.map(definition => ({
-                name: definition.name,
-                shortDescription: definition.shortDescription,
-                ...(identitiesByName.get(definition.name.trim().toLowerCase()).size > 1 ? { techniqueId: definition.id } : {})
-            }))];
+            return [actor.id, definitions.map(definition => {
+                const summary = {
+                    name: definition.name,
+                    shortDescription: definition.shortDescription,
+                    ...(identitiesByName.get(definition.name.trim().toLowerCase()).size > 1 ? { techniqueId: definition.id } : {})
+                };
+                // Internal projection metadata stays out of public summary DTOs.
+                Object.defineProperties(summary, {
+                    sourceId: { value: definition.id },
+                    sourceDescription: { value: definition.description }
+                });
+                return summary;
+            })];
         }));
     }
 
@@ -2272,6 +2281,8 @@ class TechniqueService {
                     ...(target === actor ? [{ path: 'techniques', value: [] }] : [])
                 ] }))
         } : null;
+        const publishPaidCosts = contextInput && costs.some(cost => cost.amount > 0) && this.#canPublishPaidCosts(actor);
+        const needNames = publishPaidCosts ? new Map(actor.getNeedBars({ scope: 'active' }).map(bar => [bar.id, bar.name])) : null;
         const contextCapture = contextInput && Globals.captureContextBeforeChange(contextInput);
         let committed = false;
         try {
@@ -2339,6 +2350,10 @@ class TechniqueService {
                 receipt.effects.push(result);
             }
             this.#normalizeReceipt(receipt);
+            // The paid vector is authoritative even when later effects or
+            // capacity reconciliation change these same pools again. Build its
+            // evidence inside the transaction, but publish only after commit.
+            if (publishPaidCosts) contextInput.changes.push(...this.#paidCostEvidence(receipt, needNames));
             this.#receipts.set(prepared.operationId, receipt);
             this.#prepared.delete(prepared);
             committed = true;

@@ -75,8 +75,9 @@ Reference for the systems that reduce repeated phrasing, configured slop words, 
 ### Runtime Behavior
 
 - `config.default.yaml` enables `slop_buster: true`.
+- When `ai.live_deslop: true`, the shared `applySlopRemoval(...)` entry point returns the original non-empty prose unchanged before scrubbing, detection, prompt auditing, or model calls. Diagnostic callers receive empty word/regex/n-gram arrays and `ran: false`; live correction diagnostics remain available separately. This applies to every caller, including quest rewards and later transformed prose.
 - The slop pipeline checks visible prose for configured slop words, configured regex names, configured n-grams, and repeated n-grams from prose history.
-- When anything is detected, `applySlopRemoval(...)` asks the slop-remover prompt to rewrite the prose while preserving meaning, paragraph breaks, and hidden-note blocks.
+- When live deslop is off or omitted and anything is detected, `applySlopRemoval(...)` asks the slop-remover prompt to rewrite the prose while preserving meaning, paragraph breaks, and hidden-note blocks.
 - Detection ignores `<hidden>...</hidden>` text in both the current response and historical analysis when deciding whether visible prose needs cleanup. The rewrite prompt asks the model to preserve hidden blocks in the current response exactly.
 - Call sites that request and record diagnostics store them as `type: "slop-remover"` chat entries and render them in the chat UI with the broom insight.
 
@@ -164,7 +165,7 @@ Reference for the systems that reduce repeated phrasing, configured slop words, 
 - Live checks cover normal player/creative `<prose>` and travel fields plus family-profiled TinyBrain finals for quest rewards, intros, random/creative/NPC actions, crafting/location narration, checked containers, while-away prose, scheduled events, and interruption rewrites. TinyBrain first/second drafts and the non-XML player-action final-prose checkpoints are checked as plain prose. The locally assembled player-action result makes no LLM request and needs no live pass; planning, destination, hidden-note, state, summary, timing, tool, analysis, question, and generic-prompt content is excluded.
 - XML tag names and attributes are excluded from live word/regex checks. `<hidden>` contents are excluded as in the completed-response pass, incomplete streamed tags are ignored, and every tag is a hard boundary for configured and repeated n-grams. The same segmentation is applied while indexing XML-bearing history.
 - Word-by-word rewind search stops at the preceding XML boundary (or the start of a plain draft) so correction cannot overwrite structural markup or earlier checkpoint messages.
-- The final parsed prose still passes through `applySlopRemoval(...)`, both as verification and to cover prose introduced by later scheduled-event rewrites.
+- With live deslop enabled, final parsed prose is not checked or rewritten by `applySlopRemoval(...)`; the shared entry point preserves its input unchanged. This also disables post-generation slop rewrites for later transformations and prose outside live inspection. With live deslop off or omitted, the existing completed-response pipeline remains active.
 - Live correction details are added to `slopRemoval.liveCorrections`; the existing broom attachment continues using the unioned word, regex, and n-gram diagnostics.
 - See [LiveDeslop.md](classes/LiveDeslop.md) and the `ai.live_deslop` section in [config.md](config.md).
 

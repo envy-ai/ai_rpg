@@ -49,6 +49,8 @@ function buildAbilityXml(abilities, { skill = '' } = {}) {
 }
 
 function runFunctions(functionNames, context, expression) {
+    if (!context.Globals) context.Globals = { contextPublicationReady: false,
+        runContextGeneration: callback => callback(), registerContextGeneratedEntity() {}, markContextGenerationFailure() {} };
     vm.createContext(context);
     vm.runInContext(`${functionNames.map(extractFunction).join('\n')}\n${expression}`, context);
     return context;

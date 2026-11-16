@@ -188,6 +188,17 @@ test('post-event housekeeping failures remain visible without discarding event r
     assert.match(chatSource, /this\.showChatErrorPopup\(postProcessingErrorMessage\)/);
 });
 
+test('player-action event exceptions escape the optional event block with their travel cause intact', () => {
+    const start = apiSource.indexOf('} catch (eventError) {', apiSource.indexOf("stream.status('player_action:event_checks'"));
+    const end = apiSource.indexOf('if (!playerMovementSummary && eventResult?.playerMovementParticipants)', start);
+    assert.ok(start >= 0 && end > start);
+    const eventCatch = apiSource.slice(start, end);
+    assert.match(eventCatch, /throw eventError;/);
+    assert.doesNotMatch(eventCatch, /console\.warn\('Failed to run event checks:/);
+    assert.match(apiSource, /Failed to move for travel prose:.*\{\s*cause:\s*travelMoveError/s);
+    assert.match(apiSource, /PromptFailureReporter\.reportIndependent\(error,\s*\{\s*metadataLabel:\s*'turn_postprocessing'/);
+});
+
 test('auxiliary NPC, random-event, and while-away item-application failures reach the shared chat error payload', () => {
     const chatSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'js', 'chat.js'), 'utf8');
 
@@ -217,7 +228,7 @@ test('auxiliary NPC, random-event, and while-away item-application failures reac
 test('slash command context exposes housekeeping prompt runner with instructions and stream', () => {
     const source = sourceBetween(
         'function buildSlashCommandInteractionContext({',
-        "\n        app.post('/api/slash-command', async (req, res) => {"
+        "\n        app.post('/api/slash-command',"
     );
 
     assert.match(source, /runHousekeepingPrompt:\s*async\s*\(\{\s*instructions\s*=\s*''\s*\} = \{\}\) => \{/);

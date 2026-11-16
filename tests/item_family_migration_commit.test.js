@@ -412,3 +412,43 @@ for (const mode of ['location', 'actor', 'barter']) test(`post-merge rollback re
         assert.deepEqual(entries.map(item => item.toJSON()), before); assert.deepEqual(chatHistory[0].metadata.salvageRecoveredItemIds, [middle.id]);
     } finally { Thing.unregisterRuntimeRegistry(things); Thing.clear(); ItemCatalogue.clear(); Player.clearRuntimeRegistries(); Location.clear(); Region.clear(); }
 }));
+
+test('native migration merges source in one staged context batch and rolls back without publication on failure', () => {
+    const Globals = require('../Globals.js');
+    const old = { ready: Globals.contextPublicationReady, capture: Globals.captureContextBefore, release: Globals.releaseContextBefore,
+        append: Globals.appendContextUpdate, scope: Globals.resolveContextEntityScope };
+    const run = fail => {
+        Globals.contextPublicationReady = false;
+        const f = fixture();
+        Globals.rotateContextRuntime(`migration_world_${fail}`, { projectChange: () => ({ components: [] }) });
+        Globals.installTurnPromptContext({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Base.\n' }, baselineCoverage: new Map() });
+        Globals.contextPublicationReady = true;
+        Globals.captureContextBefore = () => {}; Globals.releaseContextBefore = () => {};
+        Globals.resolveContextEntityScope = () => ({ kind: 'holder', holderId: f.holder.id });
+        const batches = []; Globals.appendContextUpdate = input => { batches.push(input.changes); return { disposition: 'appended', revision: 1 }; };
+        try {
+            const before = f.merge.toJSON();
+            if (fail) {
+                const has = f.holder.hasInventoryItem.bind(f.holder); let injected = false;
+                f.holder.hasInventoryItem = id => {
+                    if (!injected && Thing.getById(f.merge.id) === null) { injected = true; throw new Error('post-merge failure'); }
+                    return has(id);
+                };
+                assert.throws(() => commitReviewedItemFamilyMigration(f.options), /post-merge failure/);
+                assert.deepEqual(f.merge.toJSON(), before);
+                assert.equal(batches.length, 0);
+            } else {
+                commitReviewedItemFamilyMigration(f.options);
+                assert.equal(batches.length, 1);
+                assert.equal(batches[0].some(change => change.type === 'entity' && change.id === f.merge.id), false);
+                assert.ok(batches[0].some(change => change.type === 'remove' && change.id === f.merge.id));
+                assert.ok(batches[0].some(change => change.type === 'entity' && change.id === f.keeper.id));
+            }
+        } finally { f.cleanup(); }
+    };
+    try { run(false); run(true); }
+    finally {
+        Globals.contextPublicationReady = old.ready; Globals.captureContextBefore = old.capture; Globals.releaseContextBefore = old.release;
+        Globals.appendContextUpdate = old.append; Globals.resolveContextEntityScope = old.scope;
+    }
+});

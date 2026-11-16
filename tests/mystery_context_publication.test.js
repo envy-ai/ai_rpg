@@ -59,3 +59,12 @@ test('attached box edits publish their thread and invalid keys leave both unchan
         MysteryThread.clear(); MysteryBox.clear();
     }
 });
+
+// These fixtures replace the active owner; release receipts through that same fixture owner.
+let savedContextReceiptRelease;
+test.beforeEach(() => {
+    const globals = require('../Globals.js');
+    savedContextReceiptRelease = globals.releaseSettledContextOperationReceipt;
+    globals.releaseSettledContextOperationReceipt = input => globals.getTurnPromptContext()?.releaseOperationReceipts?.([input.operationId]);
+});
+test.afterEach(() => { require('../Globals.js').releaseSettledContextOperationReceipt = savedContextReceiptRelease; });

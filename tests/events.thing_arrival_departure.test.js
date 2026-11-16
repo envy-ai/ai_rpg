@@ -2,6 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const Events = require('../Events.js');
+const Player = require('../Player.js');
+let nativeCapture;
+test.beforeEach(() => { nativeCapture = Player.captureNpcPlacementBefore; Player.captureNpcPlacementBefore = () => null; });
+test.afterEach(() => { Player.captureNpcPlacementBefore = nativeCapture; });
 
 function createLocation(id, name, things) {
     const thingIds = new Set();

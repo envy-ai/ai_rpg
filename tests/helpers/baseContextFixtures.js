@@ -183,6 +183,7 @@ function loadBuildBasePromptContext({
             })
         },
         currentTurnToken: null,
+        baseContextMemoryCache: { selections: new Map() },
         NATIVE_BASE_CONTEXT_BUILD: Symbol('native base capture'),
         createBaseContextProjection: require('../../BaseContextProjection.js').createBaseContextProjection,
         promptEnv: createPromptEnv(),
@@ -293,6 +294,19 @@ function loadBuildBasePromptContext({
         ...sandbox
     };
     vm.createContext(context);
+    const regionMapStart = source.indexOf('class PendingRegionStubMap extends Map');
+    const regionMapEnd = source.indexOf('\nconst pendingRegionStubs =', regionMapStart);
+    const connectionsStart = source.indexOf('function computeConnectedRegionsForRegion(');
+    const connectionsEnd = source.indexOf('\nfunction sanitizeShortDescriptionXml(', connectionsStart);
+    const selectedStart = source.indexOf('function createSelectedEntries(');
+    const selectedEnd = source.indexOf('\nfunction cloneSelectedEntries(', selectedStart);
+    const guidanceStart = source.indexOf('function findLatestPlotGuidance(');
+    const guidanceEnd = source.indexOf('\nfunction flushPendingContextHistoryPublications(', guidanceStart);
+    assert.ok(regionMapStart >= 0 && regionMapEnd > regionMapStart && connectionsStart >= 0 && connectionsEnd > connectionsStart);
+    vm.runInContext(`${source.slice(regionMapStart, regionMapEnd)}\nthis.PendingRegionStubMap = PendingRegionStubMap;\n${source.slice(connectionsStart, connectionsEnd)}\nthis.computeConnectedRegionsForRegion = computeConnectedRegionsForRegion;`, context);
+    if (!Object.hasOwn(sandbox, 'pendingRegionStubs')) context.pendingRegionStubs = new context.PendingRegionStubMap();
+    vm.runInContext(`${source.slice(selectedStart, selectedEnd)}\nthis.createSelectedEntries = createSelectedEntries;`, context);
+    vm.runInContext(`${source.slice(guidanceStart, guidanceEnd)}\nthis.findLatestPlotGuidance = findLatestPlotGuidance;`, context);
     vm.runInContext(
         `${source.slice(start, end)}
 this.buildBasePromptContext = buildBasePromptContext;`,

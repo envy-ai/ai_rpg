@@ -154,7 +154,7 @@ test('native technique normalization reserves novel IDs across corrections and c
         assert.throws(() => session.normalizeNative(badMechanics, correctedKey));
         assert.throws(() => session.assertComplete(), /target|kind|invalid/i);
         const operation = session.normalizeNative(raw, correctedKey);
-        assert.equal(operation.techniqueId, 'technique_field_mend', 'the readable candidate name supplies the identity');
+        assert.match(operation.techniqueId, /^technique_\d+$/, 'server allocates a sequential technique ID');
         assert.equal(operation.candidate.id, operation.techniqueId);
         assert.ok(operation.candidateDiscipline.id);
         assert.equal(operation.candidate.disciplineId, operation.candidateDiscipline.id);
@@ -232,7 +232,7 @@ test('malformed pre-name attempts do not lock a fabricated candidate identity', 
         const corrected = parsePlayerActionResolutionPlan(correctedXml, { parseTechnique: (node, index) => plan.parseNode(node, `plan:initial:${index}`) });
         plan.finishPlan('plan:initial:');
         const correctedId = corrected.value[0].argumentsObject.techniqueId;
-        assert.equal(correctedId, 'technique_field_mend', 'malformed pre-name attempts do not reserve a placeholder ID');
+        assert.match(correctedId, /^technique_\d+$/, 'the accepted candidate receives a sequential technique ID');
         const changedIdentity = candidateFor(player);
         changedIdentity.semanticKey = 'different-field-technique';
         const changedXml = correctedXml.replace(groupedAuthoringXml(candidateFor(player), newDiscipline), groupedAuthoringXml(changedIdentity, newDiscipline));
@@ -358,8 +358,8 @@ test('TinyBrain player technique plans use the fixed read-only lookup tool allow
     assert.deepEqual(first, second, 'the standard native schema is static across player action sessions');
     const tinyBrainNames = [...TINY_BRAIN_LOOKUP_TOOL_NAMES].sort();
     assert.deepEqual(tinyBrainNames, [
-        'findMysteryBoxes', 'getFullScene', 'getHistory', 'getMysteryBox', 'getMysteryThread',
-        'getTravelTime', 'listLocationEntities', 'listMysteryBoxes', 'listMysteryThreads',
+        'findMysteryBoxes', 'getCharacterOwnership', 'getFullScene', 'getHistory', 'getMysteryBox', 'getMysteryThread',
+        'getTravelTime', 'listIndividualFavorProviders', 'listLocationEntities', 'listMysteryBoxes', 'listMysteryThreads', 'listOwnershipCandidates',
         'locateNpcs', 'locateThings', 'moreInfo'
     ]);
     assert.equal(tinyBrainNames.includes('useTechnique'), false, 'TinyBrain executes techniques through its resolution-plan adapter, not a new native tool');

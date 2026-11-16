@@ -6,6 +6,47 @@ const axios = require('axios');
 const nunjucks = require('nunjucks');
 const LLMClient = require('../LLMClient.js');
 const Globals = require('../Globals.js');
+// Each fixture uses a separate mocked provider session, so its held-cache
+// provenance must not carry into the next fixture's unrelated fake runtime.
+test.afterEach(() => LLMClient.resetModelSwitchTracking());
+
+test('queued TinyBrain checkpoint carries its rendered base identity to the latest admitted turn', { concurrency: false }, async () => {
+    const environment = createEnvironment('Write the final response.');
+    const renderState = TinyBrainPromptRunner.createRenderState();
+    const oldBase = { runtimeGeneration: 'world_1', turnToken: 'turn_1', revision: 0, systemPrompt: 'Test system prompt.', generationPrefix: 'Fixed base context. ' };
+    const latest = { ...oldBase, turnToken: 'turn_2', generationPrefix: 'Latest base and journal. ' };
+    const templateContext = { __tinyBrainState: renderState, frozenBaseContext: oldBase };
+    const initialRenderedTemplate = environment.render('wrapper.xml.njk', templateContext);
+    const oldReservation = LLMClient.withPromptQueueReservation, oldConfig = Globals.config, oldMaterializer = Globals.materializeBasePromptContext;
+    const oldPost = axios.post, oldLog = LLMClient.logPrompt; let enter, resume;
+    const entered = new Promise(resolve => { enter = resolve; }), gate = new Promise(resolve => { resume = resolve; });
+    const wire = [], seenBases = [];
+    LLMClient.withPromptQueueReservation = callback => oldReservation.call(LLMClient, async reservation => { enter(); await gate; return callback(reservation); });
+    Globals.config = buildTinyBrainProviderConfig();
+    Globals.materializeBasePromptContext = ({ messages, baseContext }) => {
+        seenBases.push(baseContext);
+        assert.ok(baseContext === oldBase || baseContext === latest);
+        return { baseContext: latest, messages: messages.map(message => message.role === 'user' && message.content.startsWith(oldBase.generationPrefix)
+            ? { ...message, content: latest.generationPrefix + message.content.slice(oldBase.generationPrefix.length) } : message) };
+    };
+    axios.post = async (_url, payload) => { wire.push(payload); return completionResponse({ content: 'Finished.' }); };
+    LLMClient.logPrompt = () => '/test/logs/tinybrain-queued.log';
+    try {
+        const runner = new TinyBrainPromptRunner({ promptEnv: environment, parseXMLTemplate: parseTemplate, retryAttempts: 0,
+            metadataLabel: 'queued_tinybrain', logPrompt: () => '/test/logs/tinybrain-queued.log',
+            async complete({ messages, queueReservation }) {
+                const response = await LLMClient.chatCompletion({ messages, queueReservation, metadataLabel: 'queued_tinybrain', validateXML: false, output: 'silent', retryAttempts: 0 });
+                return { aiResponse: response, conversationMessages: [...messages, { role: 'assistant', content: response }], toolInvocations: [] };
+            } });
+        const pending = runner.run({ initialRenderedTemplate, templateContext, renderState, programTemplateName: 'program.njk' });
+        await entered; resume(); await pending;
+        assert.equal(seenBases[0], oldBase);
+        assert.match(wire[0].messages.find(message => message.role === 'user').content, /^Latest base and journal\./);
+    } finally {
+        LLMClient.withPromptQueueReservation = oldReservation; Globals.config = oldConfig; Globals.materializeBasePromptContext = oldMaterializer;
+        axios.post = oldPost; LLMClient.logPrompt = oldLog;
+    }
+});
 const {
     CHAT_TOOL_DEFINITIONS,
     TINY_BRAIN_LOOKUP_TOOL_NAMES,
@@ -3145,5 +3186,79 @@ test('TinyBrain retries a failed nested parallel parse only after its sibling dr
     } finally {
         failRelease?.(); siblingRelease?.(); clearTimeout(deadline); abort.abort();
         axios.post = old.post; LLMClient.logPrompt = old.log; Globals.config = old.config;
+    }
+});
+
+test('TinyBrain retains an accepted lookup across a protected live-token rewind', { concurrency: false, timeout: 5000 }, async () => {
+    const { Readable } = require('node:stream');
+    const StrataImageContextCache = require('../StrataImageContextCache.js');
+    const old = { config: Globals.config, post: axios.post, log: LLMClient.logPrompt, save: StrataImageContextCache.prototype.save, restore: StrataImageContextCache.prototype.restore };
+    const endpoint = 'http://127.0.0.1:8080/v1/chat/completions';
+    Globals.config = buildTinyBrainProviderConfig();
+    Object.assign(Globals.config.ai, { endpoint, stream: false, stream_start_timeout: 5, stream_continue_timeout: 5,
+        shared_prefix_cache: { provider: 'strata', endpoint, prime_base_context: false },
+        image_generation_handoff: { provider: 'strata', mode: 'elastic' }, strata_context_cache_directory: '/private',
+        strata_runtime: { executable: '/opt/strata', profile: 'profile', resources: { memory_max_mib: 100, memlock_mib: 50, shm_size_mib: 10 } } });
+    LLMClient.resetModelSwitchTracking(); LLMClient.setComfyModelCleanupHandler(async () => {});
+    LLMClient.setManagedStrataRuntimeHandler(async () => ({ ownerId: 'fixture', instanceId: 'fixture', hostPid: 1, apiStarted: 1 }));
+    LLMClient.logPrompt = () => '/test/tinybrain-rewind.log';
+    const events = [], payloads = [];
+    StrataImageContextCache.prototype.save = async function () { events.push('SAVE'); this.snapshot = {}; return { saved: true }; };
+    StrataImageContextCache.prototype.restore = async function () { events.push('RESTORE'); this.snapshot = null; };
+    const chunk = (token, id, alternatives = [], finish = null) => ({ choices: [{ delta: { content: token }, finish_reason: finish,
+        logprobs: { content: [{ id, token, bytes: [...Buffer.from(token)], logprob: -0.1, top_logprobs: [{ id, token, logprob: -0.1 }, ...alternatives] }] } }] });
+    const stream = chunks => { const body = new Readable({ read() {} }); process.nextTick(() => {
+        for (const item of chunks) { if (body.destroyed) break; body.push(`data: ${JSON.stringify(item)}\n\n`); }
+        if (!body.destroyed) { body.push('data: [DONE]\n\n'); body.push(null); }
+    }); return body; };
+    axios.post = async (_url, payload) => {
+        payloads.push(structuredClone(payload));
+        if (payloads.length === 1) return completionResponse({ content: null, tool_calls: [{ id: 'lookup-once', type: 'function', function: { name: 'moreInfo', arguments: '{"name":"Unknown Site"}' } }] });
+        if (payloads.length === 2) return completionResponse({ content: 'LOOKUP_OK' });
+        const chunks = payloads.length === 3 ? [chunk('<answer>', 1), chunk('Bad', 2, [{ id: 22, token: 'Good', logprob: -0.2 }]), chunk(' ', 3)]
+            : payloads.length === 4 ? [chunk(' answer</answer>', 4, [], 'stop')] : [chunk('Side.', 5, [], 'stop')];
+        return { status: 200, statusText: 'OK', data: stream(chunks) };
+    };
+    const marker = LLMClient.getBaseContextEndMarker();
+    const prefix = `World.\n<contextUpdate>\n</contextUpdate>\n${marker}`;
+    const environment = new nunjucks.Environment(new MemoryLoader({
+        'wrapper.xml.njk': `<template><systemPrompt><![CDATA[Test system prompt.]]></systemPrompt><generationPrompt><![CDATA[${prefix}{{ __tinyBrainState.programStartMarker }}{% include "program.njk" %}]]></generationPrompt></template>`,
+        'program.njk': "Look up location. {% llmparse('lookup') as lookup %} Answer. {% llmparse('answer') as answer %}{% llmresult('result') %}"
+    }), { autoescape: false });
+    environment.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
+    const state = TinyBrainPromptRunner.createRenderState();
+    const base = { runtimeGeneration: 'runtime_1', turnToken: 'turn_1', revision: 0, systemPrompt: 'Test system prompt.', generationPrefix: prefix };
+    const templateContext = { __tinyBrainState: state, frozenBaseContext: base };
+    const initialRenderedTemplate = environment.render('wrapper.xml.njk', templateContext);
+    const runtime = createTinyBrainChatToolRuntime();
+    let corrected = false;
+    const runner = new TinyBrainPromptRunner({ promptEnv: environment, parseXMLTemplate: parseTemplate, retryAttempts: 0,
+        metadataLabel: 'player_action', toolDefinitions: [CHAT_TOOL_DEFINITIONS.find(tool => tool.function.name === 'moreInfo')],
+        parsers: { lookup: response => ({ value: response }), answer: response => ({ value: response }) },
+        resultBuilders: { result: ({ assignments }) => assignments.answer }, logPrompt: () => '/test/tinybrain-rewind.log',
+        async complete({ messages, checkpoint, queueReservation }) {
+            const isLookup = checkpoint.parserName === 'lookup';
+            Globals.config.ai.stream = !isLookup;
+            const completion = await runtime.runChatCompletionWithToolLoop({ requestOptions: { messages, queueReservation,
+                metadataLabel: 'player_action', validateXML: false, output: 'silent', retryAttempts: 0,
+                ...(isLookup ? {} : { additionalPayload: { logprobs: true, top_logprobs: 20 }, onStreamToken: async ({ responseText, tokenRecords }) => {
+                    if (corrected || responseText !== '<answer>Bad ') return null;
+                    corrected = true; const bad = tokenRecords.find(record => record.token === 'Bad');
+                    return { rewindOffset: bad.start, alternative: { id: 22, token: 'Good', logprob: -0.2, top_logprobs: bad.top_logprobs }, disableTools: false };
+                } }) }, metadataLabel: 'player_action', queueReservation, allowedToolNames: isLookup ? ['moreInfo'] : [] });
+            return { aiResponse: completion.aiResponse, conversationMessages: completion.conversationMessages, toolInvocations: completion.toolInvocations };
+        } });
+    try {
+        const result = await runner.run({ initialRenderedTemplate, templateContext, renderState: state, programTemplateName: 'program.njk' });
+        assert.equal(result.aiResponse, '<answer>Good answer</answer>');
+        assert.deepEqual(result.toolInvocations.map(tool => tool.name), ['moreInfo']);
+        assert.equal(payloads.length, 4);
+        const priorEvents = events.length;
+        await LLMClient.withProtectedStrataWorkflow(() => LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'side' }], metadataLabel: 'generic_prompt', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true }));
+        assert.deepEqual(events.slice(priorEvents), ['SAVE', 'RESTORE']);
+    } finally {
+        Globals.config = old.config; axios.post = old.post; LLMClient.logPrompt = old.log;
+        StrataImageContextCache.prototype.save = old.save; StrataImageContextCache.prototype.restore = old.restore;
+        LLMClient.setManagedStrataRuntimeHandler(null); LLMClient.setComfyModelCleanupHandler(null); LLMClient.resetModelSwitchTracking();
     }
 });

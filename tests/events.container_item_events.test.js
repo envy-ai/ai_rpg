@@ -392,6 +392,7 @@ test('consume_item snapshots each deleted same-name stack and rarity before muta
     assert.ok(begin >= 0 && end > begin);
     const history = [];
     const context = { chatHistory: history, console, Date, Map, Set,
+        RewardEventPresentation: require('../RewardEventPresentation.js'),
         ItemSummaryPresentation: require('../public/js/item-summary-presentation.js'),
         SanitizedStringSet: require('../SanitizedStringSet.js'), Globals: { currentPlayer: null, region: null },
         normalizeNewExitSummaryText: value => String(value || '').trim(), requireLocationId: id => id,

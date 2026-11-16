@@ -12,6 +12,7 @@ test('duplicate chat request is rejected before turn or world mutations', async 
     const before = JSON.stringify(history);
     let handler;
     const context = {
+        require: require('node:module').createRequire(require.resolve('../api.js')), rewardGameplayRuntime: { current: () => null },
         app: { post(path, fn) { assert.equal(path, '/api/chat'); handler = fn; } },
         withTurnPromptAudit: (_path, fn) => fn,
         chatHistory: history,
@@ -39,6 +40,7 @@ test('an in-flight request ID is rejected and released when its tracked turn end
     const activeChatRequestIds = new Set();
     const activeChatTurnPromises = new Set();
     const context = { app: { post(_path, fn) { handler = fn; } }, withTurnPromptAudit: (_path, fn) => fn,
+        require: require('node:module').createRequire(require.resolve('../api.js')), rewardGameplayRuntime: { current: () => null },
         activeChatRequestIds, activeChatTurnPromises, chatHistory: [], scope: {},
         getContextRuntimeGeneration: () => 1, gameLoadInProgress: true,
         modExtensionRegistry: null, currentPlayer: null, console };

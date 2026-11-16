@@ -44,13 +44,15 @@ test('direct elapsed-time assignment captures and publishes current conditions a
     const events = [];
     Globals.rotateContextRuntime('world_2', { projectChange: () => ({ components: [] }) });
     Globals.contextPublicationReady = true;
-    Globals.currentPlayer = { id: 'player_1', elapsedTime: 10 };
+    Globals.currentPlayer = { id: 'player_1', elapsedTime: 10, currentVehicle: { name: 'Ferry' } };
     Globals.worldTime = { dayIndex: 0, timeMinutes: 10 };
     Globals.ensureWorldTimeInitialized = () => {};
     Globals.getTimeConfig = () => ({ cycleLengthMinutes: 1440 });
     Globals.captureContextBeforeChange = () => { events.push(['capture', Globals.worldTime.timeMinutes]); return 'token'; };
     Globals.releaseContextBeforeChange = () => events.push(['release']);
-    Globals.queueContextUpdate = input => events.push(['publish', Globals.worldTime.timeMinutes, input.changes[0].projection]);
+    Globals.queueContextUpdate = input => { events.push(['publish', Globals.worldTime.timeMinutes, input.changes[0].projection]);
+        assert.ok(input.changes.some(change => change.projection === 'world' && change.id === 'world' && change.set.some(field => field.path === 'vehicle')));
+        assert.ok(input.changes.some(change => change.projection === 'rights' && change.set.some(field => field.path === 'repeatableFavors'))); };
     try {
         Globals.elapsedTime = 15;
         assert.equal(Globals.currentPlayer.elapsedTime, 15);

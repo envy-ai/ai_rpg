@@ -295,8 +295,8 @@ test('Region dangerModifier defaults to zero, accepts unbounded integers, and pe
 test('danger and violence ratings remain outside ordinary LLM base context', () => {
     const currentLocationContext = sourceBetween(
         serverSource,
-        'const currentLocationContext = location ? {',
-        '} : null;'
+        'const buildScopedLocationContext = (targetLocation,',
+        'const currentLocationContext = buildScopedLocationContext(location);'
     );
     const factionContext = sourceBetween(
         serverSource,

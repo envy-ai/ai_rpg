@@ -33,7 +33,7 @@ function fixture({ failInventory = false } = {}) {
     const location = { id: 'loc_1', name: 'Docks', npcIds: [], baseLevel: 1, addNpcId(id) { this.npcIds.push(id); } };
     const globals = { registerContextGeneratedEntity: (kind, value) => { readiness.register(kind, value); milestones.created.resolve(); },
         markContextGenerationFailure: error => readiness.fail(error) };
-    const sandbox = { console: { log() {}, warn() {} }, Object, String, Array, Map, Number, Boolean, Promise, Error,
+    const sandbox = { runtimeGenerationId: 'world_1', createAbortError: message => Object.assign(new Error(message), { name: 'AbortError' }), console: { log() {}, warn() {} }, Object, String, Array, Map, Number, Boolean, Promise, Error,
         Globals: globals, Player, players, gameLocations: new Map(), currentPlayer: { level: 1 }, npcGenerationPromises: new Map(),
         normalizeActorNameForDuplicateCheck: x => String(x || '').toLowerCase(), findSameLocationNpcByName: () => null,
         findActorByName: () => null, findActorByLooseName: () => null, findRegionByLocationId: () => null, getActiveSettingSnapshot: () => ({}), describeSettingForPrompt: () => '',
@@ -78,5 +78,17 @@ test('native NPC generation required inventory failure never publishes a ready N
     await f.milestones.attachment.promise; f.attachments.resolve();
     await f.milestones.technique.promise; f.techniques.resolve();
     await assert.rejects(result, /inventory failed/);
+    assert.equal(f.owner.compose().revision, 0);
+});
+
+test('native NPC completion from a replaced runtime cannot install an actor', async () => {
+    const f = fixture();
+    const pending = deferred();
+    f.sandbox.runNpcGenerationPromptWithParseRetries = () => pending.promise;
+    const result = f.sandbox.generate({ name: 'Ada', location: f.location });
+    f.sandbox.runtimeGenerationId = 'world_2';
+    pending.resolve({ response: '<npc/>', value: { npcs: [{ name: 'Ada', description: 'A scout.' }], memories: new Map() } });
+    await assert.rejects(result, /runtime changed/);
+    assert.equal(f.sandbox.players.size, 0);
     assert.equal(f.owner.compose().revision, 0);
 });

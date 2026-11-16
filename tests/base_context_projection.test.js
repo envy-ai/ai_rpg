@@ -36,6 +36,280 @@ test('partially covered local NPC publishes only its changed native component', 
     assert.doesNotMatch(update, /<class>Ranger<\/class>/);
 });
 
+test('NPC personality traits edit omits unchanged goals and notes', () => {
+    const { actor, projection } = fixture();
+    actor.personality = { type: 'Calm', traits: 'Alert', goals: ['Find home'], notes: 'Private note', aiNotes: 'GM note' };
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    actor.personality.traits = 'Curious';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'traits', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'personality', value: {} }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Curious/);
+    assert.doesNotMatch(update, /Find home|Private note|GM note/);
+});
+
+test('mod status entry edit emits changed fields without sibling or unchanged description', () => {
+    const { actor, projection } = fixture();
+    actor.modStatusSections = [{ key: 'spells', label: 'Spells', entries: [
+        { name: 'Ward', cost: '1 mana', description: 'Protects.', effectSummary: 'Shield.' },
+        { name: 'Dash', cost: '2 mana', description: 'Moves.', effectSummary: 'Speed.' }
+    ] }];
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    actor.modStatusSections[0].entries[0].cost = '3 mana';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'mod-status', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'modStatusSections', value: [] }] }] });
+    let update = owner.compose().generationPrefix;
+    assert.match(update, /Ward/); assert.match(update, /3 mana/);
+    assert.doesNotMatch(update, /Dash|Protects\.|Shield\./);
+    actor.modStatusSections = [];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'mod-status-clear', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'modStatusSections', value: [] }] }] });
+    update = owner.compose().generationPrefix;
+    assert.match(update, /remove/);
+});
+
+test('actor status duration change emits only its native identity and changed duration', () => {
+    const { actor, projection } = fixture();
+    actor.statusEffects = [{ name: 'Blessed', description: 'A durable blessing.', duration: 5 }, { name: 'Hidden', description: 'Other effect.', duration: 3 }];
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    actor.statusEffects[0].duration = 4;
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'status-duration', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'statusEffects', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Blessed/);
+    assert.match(update, /<duration>4<\/duration>/);
+    assert.doesNotMatch(update, /A durable blessing|Other effect|Hidden/);
+});
+
+test('quest objective flag edit emits only the changed native objective row', () => {
+    const { context, projection, targets } = fixture();
+    const quest = { id: 'quest_rows', name: 'Find keys', description: 'Search.', rewardXp: 0, giver: 'Mayor',
+        objectives: [{ description: 'Find first key.', completed: false, optional: false }, { description: 'Find second key.', completed: false, optional: false }] };
+    context.currentPlayer.currentQuests = [quest];
+    targets.set(`quest:${quest.id}`, { id: quest.id, scope: 'player', dto: quest });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    quest.objectives[0].completed = true;
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'objective', operationVersion: '1', changes: [{ type: 'entity', projection: 'quest', id: quest.id, set: [{ path: 'objectives', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /completed="true"/);
+    assert.doesNotMatch(update, /Find second key/);
+});
+
+test('region secret list preserves duplicate counts and emits only added or removed rows', () => {
+    const { context, projection, targets } = fixture();
+    context.config.regions = { secrets_enabled: true };
+    context.currentRegion = { name: 'Harbor', description: 'Coast.', secrets: ['A', 'A', 'B'], locations: [], connectedRegions: [] };
+    context.contextRegion = context.currentRegion;
+    context.regionContext = context.currentRegion;
+    if (context.sharedLocationScope) context.sharedLocationScope.regionContext = context.currentRegion;
+    targets.set('region:region_1', { id: 'region_1', scope: 'current', dto: context.currentRegion });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    context.currentRegion.secrets = ['A', 'B', 'C'];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'secret', operationVersion: '1', changes: [{ type: 'entity', projection: 'region', id: 'region_1', set: [{ path: 'secrets', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /C/);
+    assert.match(update, /remove/);
+    assert.doesNotMatch(update, /<secret>B<\/secret>/);
+});
+
+test('location exit replacement emits added and removed exits without unchanged siblings', () => {
+    const { context, projection, targets } = fixture();
+    const location = context.currentLocation;
+    const exit = (id, name) => ({ id, name, direction: id, description: `${name} path.`, travelTimeMinutes: 1, isVehicle: false });
+    location.exits = [exit('north', 'North'), exit('east', 'East')];
+    targets.set('location:location_1', { id: 'location_1', scope: 'current', dto: location, npcs: [], itemsInScene: [], partyMemberIds: [] });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    location.exits = [exit('north', 'North'), exit('south', 'South')];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'exits', operationVersion: '1', changes: [{ type: 'entity', projection: 'location', id: 'location_1', set: [{ path: 'exits', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /south/);
+    assert.match(update, /remove/);
+    assert.doesNotMatch(update, /North path/);
+});
+
+test('actor compact skills emit only a changed skill row and scoped removal', () => {
+    const { actor, projection } = fixture();
+    actor.skills = [{ name: 'Stealth', value: 3 }, { name: 'Athletics', value: 3 }];
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    actor.skills = [{ name: 'Stealth', value: 3 }, { name: 'Persuasion', value: 3 }];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'skills', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'skills', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Persuasion/);
+    assert.match(update, /Athletics/);
+    assert.match(update, /remove/);
+    assert.doesNotMatch(update, /Stealth/);
+});
+
+test('actor compact ability change emits only the changed ability row', () => {
+    const { actor, projection } = fixture();
+    actor.abilities = [{ name: 'Ward', level: 1, shortDescription: 'Protects.', description: 'Protects allies.' },
+        { name: 'Dash', level: 1, shortDescription: 'Moves.', description: 'Moves quickly.' }];
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    const baseline = projection.captureBaseline();
+    assert.ok(baseline.has('actor:local:npc_1:abilities'), JSON.stringify([...baseline.keys()]));
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: baseline });
+    actor.abilities[0].level = 2;
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'ability', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'abilities', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Ward/);
+    assert.match(update, /level 2/);
+    assert.doesNotMatch(update, /Dash|Moves\./);
+});
+
+test('actor need sentence change emits its native row without unrelated needs', () => {
+    const { actor, projection } = fixture();
+    actor.needs = ['Ada is rested.', 'Ada is hungry.'];
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    actor.needs = ['Ada is exhausted.\nShe needs sleep.', 'Ada is hungry.'];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'need', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'needs', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Ada is exhausted/);
+    assert.match(update, /She needs sleep/);
+    assert.doesNotMatch(update, /Ada is hungry/);
+});
+
+test('multiline compact ability text stays in its single native changed row', () => {
+    const { actor, projection } = fixture();
+    actor.abilities = [{ name: 'Ward', level: 1, shortDescription: 'Protects.', description: 'Protects allies.' },
+        { name: 'Dash', level: 1, shortDescription: 'Moves.', description: 'Moves quickly.' }];
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    actor.abilities[0].description = 'Protects allies.\nAlso guards doors.';
+    actor.abilities[0].shortDescription = 'Protects.\nGuards doors.';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'multiline-ability', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'abilities', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Ward/);
+    assert.match(update, /Guards doors/);
+    assert.doesNotMatch(update, /Dash|Moves\./);
+});
+
+test('v3 compact inventory quantity change identifies only the changed member', () => {
+    const { context, env, projection, targets } = fixture();
+    env.addGlobal('canonicalItemFamiliesV3', true);
+    const player = context.currentPlayer; player.id = 'player_1';
+    const item = id => ({ id, name: 'Potion', count: 1, value: 3, rarity: 'Common', level: 1,
+        description: 'Heals wounds.', shortDescription: 'Healing.', statusEffects: [] });
+    const first = item('potion_1'), second = item('potion_2');
+    player.inventory = [first, second];
+    targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: player });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    first.count = 2;
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'inventory', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /potion_1/);
+    assert.match(update, /2/);
+    assert.doesNotMatch(update, /potion_2|Heals wounds|Healing\./);
+});
+
+test('compact inventory ignores hidden weight and summary churn but publishes changed canonical description', () => {
+    const { context, env, projection, targets } = fixture();
+    env.addGlobal('canonicalItemFamiliesV3', true);
+    const player = context.currentPlayer; player.id = 'player_1';
+    const item = { id: 'potion_edge', name: 'Potion', count: 1, value: 3, rarity: 'Common', level: 1,
+        description: 'Heals wounds.', shortDescription: 'Healing.', weight: 1, statusEffects: [] };
+    player.inventory = [item]; targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: player });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    const change = operationId => owner.append({ runtimeGeneration: 'world_1', operationId, operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    item.weight = 9; item.shortDescription = 'Refined healing.';
+    assert.equal(change('representation-only').disposition, 'unchanged');
+    item.description = 'Restores vitality.'; item.shortDescription = 'Restores vitality.';
+    assert.equal(change('description-change').disposition, 'appended');
+    assert.match(owner.compose().generationPrefix, /Restores vitality/);
+    assert.doesNotMatch(owner.compose().generationPrefix, /Heals wounds|weight/);
+});
+
+test('compact container child count change omits unchanged sibling contents', () => {
+    const { context, env, projection, targets } = fixture();
+    env.addGlobal('canonicalItemFamiliesV3', true);
+    const player = context.currentPlayer; player.id = 'player_1';
+    const child = (id, name) => ({ id, name, count: 1, value: 1, rarity: 'Common', level: 1, description: `${name} detail.`, shortDescription: `${name} summary.`, statusEffects: [] });
+    const first = child('child_1', 'Key'), second = child('child_2', 'Gem');
+    const container = { ...child('chest_1', 'Chest'), isContainer: true, containerContents: [first, second] };
+    player.inventory = [container]; targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: player });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    first.count = 2;
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'container-child', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /child_1|Key/);
+    assert.doesNotMatch(update, /child_2|Gem/);
+});
+
+test('compact item module change emits only changed module identity', () => {
+    const { context, env, projection, targets } = fixture();
+    env.addGlobal('canonicalItemFamiliesV3', true);
+    const player = context.currentPlayer; player.id = 'player_1';
+    const item = { id: 'device_1', name: 'Device', count: 1, value: 1, rarity: 'Common', level: 1,
+        description: 'A device.', shortDescription: 'Device.', statusEffects: [], installedModuleIds: ['module_1'] };
+    player.inventory = [item]; targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: player });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    item.installedModuleIds = ['module_1', 'module_2'];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'module-add', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /module_2/);
+    assert.doesNotMatch(update, /module_1|Device\./);
+});
+
+test('v3 charge amount-only update omits unchanged capacity, unit and mode', () => {
+    for (const saveVersion of [0, 1]) {
+        const { context, env, projection, targets } = fixture();
+        env.addGlobal('canonicalItemFamiliesV3', true); context.Globals.saveFileSaveVersion = saveVersion;
+        const player = context.currentPlayer; player.id = 'player_1';
+        const item = { id: 'charge_1', name: 'Lantern', count: 1, value: 1, rarity: 'Common', level: 1,
+            description: 'A lantern.', shortDescription: 'Lantern.', statusEffects: [], chargePool: { amount: 3, capacity: 10, unit: 'energy', mode: 'continuous' } };
+        player.inventory = [item]; targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: player });
+        const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+        owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+        item.chargePool.amount = 2;
+        owner.append({ runtimeGeneration: 'world_1', operationId: 'charge', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+        const update = owner.compose().generationPrefix;
+        assert.match(update, /2/);
+        assert.doesNotMatch(update, /capacity|energy|continuous|<unit>|<mode>/);
+    }
+});
+
+test('full item mod contribution changes one installed module without replaying its sibling', () => {
+    const { context, env, projection, targets } = fixture();
+    env.addGlobal('canonicalItemFamiliesV3', true); context.Globals.saveFileSaveVersion = 0;
+    const item = { id: 'modded_item', name: 'Device', count: 1, value: 1, rarity: 'Common', level: 1,
+        description: 'A device.', shortDescription: 'Device.', statusEffects: [], installedModuleIds: ['mod_1', 'mod_2'],
+        modPromptXml: '<installedModules><module><name>Lens</name><effect>Bright</effect></module><module><name>Coil</name><effect>Warm</effect></module></installedModules>' };
+    context.currentPlayer.inventory.push(item);
+    targets.set(`item:${item.id}`, { id: item.id, scope: 'holder:player_1', dto: item });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    item.modPromptXml = '<installedModules><module><name>Lens</name><effect>Brighter</effect></module><module><name>Coil</name><effect>Warm</effect></module></installedModules>';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'module-edit', operationVersion: '1', changes: [{ type: 'entity', projection: 'item', id: item.id, set: [{ path: 'modPromptXml', value: item.modPromptXml }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Brighter/);
+    assert.doesNotMatch(update, /Coil|Warm|A device/);
+});
+
+test('v3 full inventory quantity change identifies one member without replaying its sibling', () => {
+    const { context, env, projection, targets } = fixture();
+    env.addGlobal('canonicalItemFamiliesV3', true); context.Globals.saveFileSaveVersion = 0;
+    const player = context.currentPlayer; player.id = 'player_1';
+    const item = id => ({ id, name: 'Potion', count: 1, value: 3, rarity: 'Common', level: 1,
+        description: 'Heals wounds.', shortDescription: 'Healing.', statusEffects: [] });
+    const first = item('potion_1'), second = item('potion_2'); player.inventory = [first, second];
+    targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: player });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    first.count = 2;
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'full-inventory', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /potion_1/);
+    assert.match(update, /2/);
+    assert.doesNotMatch(update, /potion_2|Heals wounds|Healing\./);
+});
+
 test('uncovered ready NPC uses the ordinary native actor representation', () => {
     const { actor, env, context, projection } = fixture();
     const native = env.render('base-context.xml.njk', context).match(/<npc>[\s\S]*?<\/npc>/)[0];
@@ -61,6 +335,133 @@ test('item quantity update retains the native compact holder format', () => {
     item.count = 2;
     owner.append({ runtimeGeneration: 'world_1', operationId: 'count', operationVersion: '1', changes: [{ type: 'entity', projection: 'item', id: item.id, set: [{ path: 'quantity', value: 2 }] }] });
     assert.match(owner.compose().generationPrefix, /Brass Compass: quantity 2;/);
+});
+
+test('item summary refinement appears on the next native base without changing this turn', () => {
+    const { context, env, projection, targets } = fixture();
+    const item = { id: 'item_summary', name: 'Compass', count: 1, rarity: 'Common', level: 1, value: 3,
+        shortDescription: 'Old compact description.', description: 'A detailed compass.', statusEffects: [] };
+    context.currentPlayer.inventory.push(item);
+    targets.set('item:item_summary', { id: item.id, scope: 'holder:player_1', dto: item });
+    const original = env.render('base-context.xml.njk', context);
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: original.split('[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]')[0] }, baselineCoverage: projection.captureBaseline() });
+    const frozen = owner.compose();
+    item.shortDescription = 'Refined compact description.';
+    assert.equal(owner.compose().revision, frozen.revision);
+    assert.equal(owner.compose().generationPrefix, frozen.generationPrefix);
+    const next = env.render('base-context.xml.njk', context);
+    assert.match(next, /Refined compact description/);
+    assert.doesNotMatch(next, /Old compact description/);
+    owner.installEpoch({ turnToken: 'turn_2', core: { systemPrompt: '', generationPrefix: next.split('[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]')[0] }, baselineCoverage: projection.captureBaseline() });
+    assert.match(owner.compose().generationPrefix, /Refined compact description/);
+});
+
+test('item ready refresh ignores generated or refined summaries of an already covered description', () => {
+    for (const initial of ['', 'Original compact summary.']) {
+        const { context, projection, targets } = fixture();
+        const item = { id: 'item_drift', name: 'Compass', count: 1, rarity: 'Common', level: 1, value: 3,
+            shortDescription: initial, description: 'A detailed compass.', statusEffects: [] };
+        context.currentPlayer.inventory.push(item);
+        targets.set('item:item_drift', { id: item.id, scope: 'holder:player_1', dto: item });
+        const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+        owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+        item.shortDescription = 'Generated compact summary.';
+        const scope = { kind: 'holder', holderId: 'player_1' };
+        const completion = owner.createCompletionHandle({ entityKind: 'thing', id: item.id, scope });
+        owner.completeCompletionHandle(completion);
+        const result = owner.append({ runtimeGeneration: 'world_1', operationId: 'ready-refresh', operationVersion: '1', changes: [{ type: 'entity-ready', entityKind: 'thing', id: item.id, scope, completion }] });
+        assert.equal(result.disposition, 'unchanged', `initial summary ${JSON.stringify(initial)}`);
+        assert.equal(owner.compose().revision, 0);
+    }
+});
+
+test('source edit waits for genuinely changed compact summary and resets at a new baseline', () => {
+    const { context, projection, targets } = fixture();
+    const item = { id: 'item_deferred_summary', name: 'Compass', count: 1, rarity: 'Common', level: 1, value: 3,
+        shortDescription: 'Points north.', description: 'Points north in all weather.', statusEffects: [] };
+    context.currentPlayer.inventory.push(item);
+    targets.set('item:item_deferred_summary', { id: item.id, scope: 'holder:player_1', dto: item });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    context.Globals.getTurnPromptContext = () => owner;
+    context.Globals.queueContextUpdate = input => owner.append(input);
+    context.Globals.releaseSettledContextOperationReceipt = input => owner.releaseOperationReceipts([input.operationId]);
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    item.shortDescription = 'Points north, reliably.';
+    assert.equal(projection.notifySummaryFinalized('item', item.id), false);
+    const changes = [{ type: 'entity', projection: 'item', id: item.id, set: [{ path: 'description', value: 'Points south in all weather.' }] }];
+    projection.captureBefore({ operationId: 'source-edit', operationVersion: '1', changes });
+    item.description = 'Points south in all weather.';
+    const result = owner.append({ runtimeGeneration: 'world_1', operationId: 'source-edit', operationVersion: '1', changes });
+    assert.equal(result.disposition, 'unchanged');
+    item.shortDescription = 'Points south.';
+    assert.equal(projection.notifySummaryFinalized('item', item.id), true);
+    assert.equal(owner.compose().revision, 1);
+    assert.match(owner.compose().generationPrefix, /Points south/);
+    assert.equal(projection.notifySummaryFinalized('item', item.id), false);
+    owner.installEpoch({ turnToken: 'turn_2', core: { systemPrompt: '', generationPrefix: 'Next base.' }, baselineCoverage: projection.captureBaseline() });
+    assert.equal(projection.notifySummaryFinalized('item', item.id), false);
+});
+
+test('failed multi-change projection discards its pending summary marker', () => {
+    const { context, projection, targets } = fixture();
+    const item = { id: 'item_marker', name: 'Compass', count: 1, rarity: 'Common', level: 1, value: 3,
+        shortDescription: 'Points north.', description: 'Points north in all weather.', statusEffects: [] };
+    context.currentPlayer.inventory.push(item); targets.set(`item:${item.id}`, { id: item.id, scope: 'holder:player_1', dto: item });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    context.Globals.getTurnPromptContext = () => owner; context.Globals.queueContextUpdate = input => owner.append(input);
+    context.Globals.releaseSettledContextOperationReceipt = input => owner.releaseOperationReceipts([input.operationId]);
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    const sourceChange = { type: 'entity', projection: 'item', id: item.id, set: [{ path: 'description', value: 'Points south.' }] };
+    projection.captureBefore({ operationId: 'bad-batch', operationVersion: '1', changes: [sourceChange] });
+    item.description = 'Points south.';
+    assert.throws(() => owner.append({ runtimeGeneration: 'world_1', operationId: 'bad-batch', operationVersion: '1', changes: [sourceChange,
+        { type: 'entity', projection: 'actor', id: 'missing', set: [{ path: 'name', value: 'Missing' }] }] }), /unavailable/);
+    assert.equal(owner.compose().revision, 0);
+    item.shortDescription = 'Points south.';
+    assert.equal(projection.notifySummaryFinalized('item', item.id), false);
+    item.description = 'Points north in all weather.'; item.shortDescription = 'Points north.';
+    projection.captureBefore({ operationId: 'corrected', operationVersion: '1', changes: [sourceChange] });
+    item.description = 'Points south.';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'corrected', operationVersion: '1', changes: [sourceChange] });
+    item.shortDescription = 'Points south.';
+    assert.equal(projection.notifySummaryFinalized('item', item.id), true);
+    assert.equal(owner.compose().revision, 1);
+});
+
+test('player guidance updates use the native direct tag and omit NPC guidance', () => {
+    const { actor, context, env, projection, targets } = fixture();
+    const player = context.currentPlayer;
+    player.id = 'player_1';
+    player.playerGuidance = '';
+    targets.set(`actor:${player.id}`, { id: player.id, scope: 'player', dto: player });
+    assert.match(env.render('base-context.xml.njk', context), /<playerGuidance><\/playerGuidance>/);
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    player.playerGuidance = 'Remember the oath.';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'guidance', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: player.id, set: [{ path: 'playerGuidance', value: player.playerGuidance }] }] });
+    assert.match(owner.compose().generationPrefix, /<playerGuidance>Remember the oath\.<\/playerGuidance>/);
+    player.playerGuidance = '';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'clear', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: player.id, remove: ['playerGuidance'], set: [] }] });
+    assert.match(owner.compose().generationPrefix, /<playerGuidance><\/playerGuidance>/);
+    actor.playerGuidance = 'NPC private guidance';
+    const result = owner.append({ runtimeGeneration: 'world_1', operationId: 'npc-guidance', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'playerGuidance', value: actor.playerGuidance }] }] });
+    assert.equal(result.disposition, 'unchanged');
+    assert.doesNotMatch(owner.compose().generationPrefix, /NPC private guidance/);
+});
+
+test('player currency and active quest count publish their changed native scalars only', () => {
+    const { context, projection, targets } = fixture();
+    const player = context.currentPlayer; player.id = 'player_1'; player.currency = 0; player.currentQuests = [];
+    targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: player });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    player.currency = 5; player.currentQuests = [{ id: 'quest_new', name: 'A quest', description: 'Do it.', rewardXp: 0, giver: 'Ada', objectives: [] }];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'player-scalars', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'currency', value: 5 }, { path: 'activeQuestCount', value: 1 }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /<currency>5<\/currency>/);
+    assert.match(update, /<activeQuestCount>1<\/activeQuestCount>/);
+    assert.doesNotMatch(update, /softQuestLimit/);
 });
 
 test('current location changes publish the native changed description without the unchanged name', () => {
@@ -111,6 +512,33 @@ test('world time delta uses native time components without repeating unchanged s
     assert.match(update, /<timeMinutes>780<\/timeMinutes>/);
     assert.match(update, /<currentTime>1:00 PM<\/currentTime>/);
     assert.doesNotMatch(update, /<season>Spring<\/season>/);
+});
+
+test('vehicle birth, ETA countdown, route change, arrival and removal use native scoped deltas', () => {
+    const { context, projection, targets } = fixture();
+    let vehicle = null;
+    const target = () => ({ id: 'world', scope: 'current', dto: context.worldTime, currentVehicle: vehicle });
+    targets.set('world:world', target());
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    const update = operationId => { targets.set('world:world', target()); return owner.append({ runtimeGeneration: 'world_1', operationId, operationVersion: '1', changes: [{ type: 'entity', projection: 'world', id: 'world', set: [{ path: 'vehicle', value: {} }] }] }); };
+    vehicle = { name: 'Ferry', description: 'A ferry.', isUnderway: true, hasArrived: false, isArriving: false,
+        destination: 'Harbor', destinationResolved: true, minutesToDestination: 5, timeToDestination: '5 minutes', vehicleInfo: { ETA: 100 } };
+    update('vehicle-birth');
+    assert.match(owner.compose().generationPrefix, /<name>Ferry<\/name>/);
+    const beforeTick = owner.compose().revision;
+    vehicle.minutesToDestination = 4; vehicle.timeToDestination = '4 minutes';
+    assert.equal(update('vehicle-tick').disposition, 'unchanged');
+    assert.equal(owner.compose().revision, beforeTick);
+    vehicle.destination = 'Island'; vehicle.vehicleInfo.ETA = 120;
+    update('vehicle-route');
+    const routeText = owner.compose().generationPrefix;
+    assert.match(routeText, /Island/);
+    vehicle.isUnderway = false; vehicle.hasArrived = true; vehicle.isArriving = true;
+    update('vehicle-arrive');
+    assert.match(owner.compose().generationPrefix, /<hasArrived>true<\/hasArrived>/);
+    vehicle = null; update('vehicle-remove');
+    assert.match(owner.compose().generationPrefix, /<vehicle><remove\/><\/vehicle>/);
 });
 
 test('sheltered weather update retains native outside-weather framing', () => {
@@ -392,6 +820,23 @@ test('main quest prominence change emits only changed native components', () => 
     assert.doesNotMatch(update, /<title>|<premise>|<currentStage>/);
 });
 
+test('main quest role and duplicate hook edits publish only changed native rows', () => {
+    const { context, projection, targets } = fixture();
+    const current = { title: 'Signal', premise: 'Search.', currentStage: 'Find beacon', hiddenDirection: 'Hidden.', prominence: 'normal',
+        hooks: ['Track a light', 'Track a light', 'Ask the mayor'], roles: [{ key: 'guide', name: 'Ada' }, { key: 'rival', name: 'Bea' }], lockedFacts: ['The beacon is old.'] };
+    context.mainQuest = current;
+    targets.set('continuity:main-quest', { sourceId: 'main-quest', dto: { mainQuest: current } });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    current.roles[0].name = 'Aria';
+    current.hooks = ['Track a light', 'Ask the mayor'];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'main-quest-rows', operationVersion: '1', changes: [{ type: 'guidance', guidanceKind: 'main-quest', sourceId: 'main-quest', text: projection.renderMainQuest() }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Aria/);
+    assert.match(update, /remove/);
+    assert.doesNotMatch(update, /Ask the mayor|The beacon is old|Bea/);
+});
+
 test('location scope transition publishes the new native scene and retires the old current coverage', () => {
     const { context, projection, targets } = fixture();
     const oldLocation = context.currentLocation;
@@ -446,6 +891,111 @@ test('known remote actor entering local scene adds only uncovered native compone
     const update = owner.compose().generationPrefix;
     assert.doesNotMatch(update, /<name>Ada<\/name>|<description>A scout\.<\/description>/);
     assert.match(update, /<class>Ranger<\/class>/);
+});
+
+test('remote actor summary refinement does not republish its unchanged canonical description', () => {
+    const { actor, context, projection, targets } = fixture();
+    context.npcs = [];
+    const remote = { name: actor.name, description: 'Old summary.', sourceFactDescription: 'A scout.' };
+    context.nativeRemoteActorIndex = new Map([[actor.id, remote]]);
+    targets.set('actor:npc_1', { id: actor.id, scope: 'remote', dto: remote });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    remote.description = 'Refined summary.';
+    const result = owner.append({ runtimeGeneration: 'world_1', operationId: 'actor-refresh', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'description', value: remote.description }] }] });
+    assert.equal(result.disposition, 'unchanged');
+    assert.equal(owner.compose().revision, 0);
+});
+
+test('faction ready refresh ignores summary refinement of an unchanged description', () => {
+    for (const [description, summary] of [['Defend the harbor.', 'Harbor guards.'], ['', '']]) {
+    const { context, projection, targets } = fixture();
+    const faction = { id: 'faction_summary', name: 'Wardens', description, shortDescription: summary, tags: [], goals: [] };
+    context.factions = [faction];
+    targets.set(`faction:${faction.id}`, { id: faction.id, scope: 'global', dto: faction });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    faction.shortDescription = 'Guards of the harbor.';
+    const scope = { kind: 'global' };
+    const completion = owner.createCompletionHandle({ entityKind: 'faction', id: faction.id, scope });
+    owner.completeCompletionHandle(completion);
+    const result = owner.append({ runtimeGeneration: 'world_1', operationId: 'faction-refresh', operationVersion: '1', changes: [{ type: 'entity-ready', entityKind: 'faction', id: faction.id, scope, completion }] });
+    assert.equal(result.disposition, 'unchanged');
+    assert.equal(owner.compose().revision, 0);
+    }
+});
+
+test('favor cooldown ticks are silent but availability transitions publish status only', () => {
+    const { context, projection, targets } = fixture();
+    const favor = { providerKind: 'individual', providerId: 'npc_1', favorId: 'favor_1', providerName: 'Ada', name: 'Healing', shortDescription: 'Heals.', status: 'ready in 5 minutes' };
+    const rights = { properties: [], recipients: [], individualEntitlements: [], individualProviders: [], factionFavors: [favor] };
+    context.rewardOwnershipContext = rights; context.factionFavors = rights.factionFavors;
+    targets.set('rights:player_1', { id: 'player_1', scope: 'current', dto: rights });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    const update = operationId => owner.append({ runtimeGeneration: 'world_1', operationId, operationVersion: '1', changes: [{ type: 'entity', projection: 'rights', id: 'player_1', set: [{ path: 'repeatableFavors', value: [] }] }] });
+    favor.status = 'ready in 4 minutes';
+    assert.equal(update('cooldown-tick').disposition, 'unchanged');
+    favor.status = 'available';
+    assert.equal(update('available').disposition, 'appended');
+    let text = owner.compose().generationPrefix;
+    assert.match(text, /available/);
+    assert.match(text, /<providerKind>individual<\/providerKind>/);
+    assert.match(text, /<providerId>npc_1<\/providerId>/);
+    assert.match(text, /<favorId>favor_1<\/favorId>/);
+    assert.doesNotMatch(text, /Healing|Heals\./);
+    favor.status = 'needs presence';
+    assert.equal(update('presence').disposition, 'appended');
+    text = owner.compose().generationPrefix;
+    assert.match(text, /needs presence/);
+    assert.doesNotMatch(text, /Healing|Heals\./);
+});
+
+test('native favor rights render numeric effect amount as scalar and update the affected row', () => {
+    const { context, env, projection, targets } = fixture();
+    const favor = { favorId: 'favor_money', providerCharacterId: 'npc_1', providerName: 'Ada', providerStatus: 'available',
+        name: 'Grant', description: 'A grant.', presence: 'anywhere', cooldownMinutes: 0, requiresTarget: false,
+        effect: { type: 'grant-currency', params: { amount: 0 } } };
+    const rights = { properties: [], recipients: [], individualEntitlements: [favor], individualProviders: [], factionFavors: [] };
+    context.rewardOwnershipContext = rights; context.factionFavors = [];
+    targets.set('rights:player_1', { id: 'player_1', scope: 'current', dto: rights });
+    const native = env.render('_includes/base-context-projection.njk', { ...context, targetKind: 'rights', target: rights });
+    assert.match(native, /<amount>0<\/amount>/);
+    assert.match(native, /<requiresTarget>false<\/requiresTarget>/);
+    assert.doesNotMatch(native, /\[object Object\]/);
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    favor.effect.params.amount = 5;
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'favor-amount', operationVersion: '1', changes: [{ type: 'entity', projection: 'rights', id: 'player_1', set: [{ path: 'entitlements', value: [] }] }] });
+    assert.match(owner.compose().generationPrefix, /<amount>5<\/amount>/);
+    assert.doesNotMatch(owner.compose().generationPrefix, /\[object Object\]/);
+});
+
+test('removing the final faction tag emits its removal even when native empty tag is omitted', () => {
+    const { context, projection, targets } = fixture();
+    const faction = { id: 'faction_tag', name: 'Wardens', description: 'Guard.', shortDescription: 'Guard.', tags: ['watchful'], goals: [] };
+    context.factions = [faction]; targets.set(`faction:${faction.id}`, { id: faction.id, scope: 'global', dto: faction });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    faction.tags = [];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'remove-tag', operationVersion: '1', changes: [{ type: 'entity', projection: 'faction', id: faction.id, set: [{ path: 'tags', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /remove/);
+    assert.match(update, /watchful/);
+    assert.doesNotMatch(update, /Guard\./);
+});
+
+test('learned technique summary refinement does not republish unchanged canonical technique facts', () => {
+    const { actor, context, projection, targets } = fixture();
+    const technique = { techniqueId: 'technique_1', sourceId: 'technique_1', name: 'Ward', shortDescription: '', sourceDescription: 'Protects allies.' };
+    context.techniqueSummaries = { [actor.id]: [technique] };
+    targets.set(`actor:${actor.id}`, { id: actor.id, scope: 'local', dto: actor, techniqueSummaries: context.techniqueSummaries });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    technique.shortDescription = 'Protective ward.';
+    const result = owner.append({ runtimeGeneration: 'world_1', operationId: 'technique-refresh', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'techniques', value: [] }] }] });
+    assert.equal(result.disposition, 'unchanged');
+    assert.equal(owner.compose().revision, 0);
 });
 
 test('local actor departure emits one short transition without repeating local profile', () => {
@@ -507,4 +1057,71 @@ test('registered Player field projections follow native macro visibility and typ
     }] });
     const update = owner.compose().generationPrefix;
     for (const field of ['modText', 'modNumber', 'modFlag', 'modList']) assert.match(update, new RegExp(`<${field}>`));
+});
+
+test('extracted API prominence observer retries exact native changed components after publication failure', () => {
+    const fs = require('node:fs'), vm = require('node:vm');
+    const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
+    const marker = 'prepareCompletedTurnContext: mainQuest => {';
+    const start = source.indexOf(marker), end = source.indexOf('\n            assertCurrent:', start);
+    assert.ok(start > 0 && end > start);
+    const fn = source.slice(start, end).replace(/^prepareCompletedTurnContext:\s*/, '').replace(/,\s*$/, '');
+    const { context, env, targets } = fixture();
+    let current = { title: 'Signal', premise: 'Search.', currentStage: 'Find beacon', hiddenDirection: 'Hidden.', prominence: 'normal' };
+    context.mainQuest = current;
+    targets.set('continuity:main-quest', { sourceId: 'main_quest_1', dto: { mainQuest: current } });
+    const projection = createBaseContextProjection({ promptEnv: env, context, resolveTaskScope: () => { throw new Error('unexpected'); },
+        resolveTarget: ({ projection: kind, id }) => targets.get(`${kind}:${id}`) });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.\n' }, baselineCoverage: projection.captureBaseline() });
+    const sent = []; let fail = true;
+    const helperStart = source.indexOf('        const pendingMainQuestContextNotifications = new WeakMap();');
+    const helperEnd = source.indexOf('        Globals.retryPendingMainQuestContextNotifications =', helperStart);
+    assert.ok(helperStart >= 0 && helperEnd > helperStart);
+    const helpers = source.slice(helperStart, helperEnd);
+    const sandbox = { Globals: { contextPublicationReady: true,
+        getTurnPromptContext: () => owner,
+        releaseSettledContextOperationReceipt: () => {},
+        captureContextBeforeChange: input => { projection.captureBefore(input); return input; },
+        releaseContextBeforeChange: input => projection.releaseBefore(input),
+        queueContextUpdate: input => { sent.push(input); if (fail) { fail = false; throw new Error('queue failed'); } return owner.append(structuredClone(input)); } },
+        getContextRuntimeGeneration: () => 'world_1', IdGenerator: { nextSequential: () => 'prominence_1' },
+        scope: { renderMainQuestContext: () => projection.renderMainQuest() }, Error };
+    const prepare = vm.runInNewContext(`${helpers}
+(${fn})`, sandbox);
+    const publish = prepare({ id: 'main_quest_1' });
+    current = { ...current, prominence: 'low' };
+    targets.set('continuity:main-quest', { sourceId: 'main_quest_1', dto: { mainQuest: current } });
+    assert.throws(() => publish(), /queue failed/);
+    publish();
+    assert.equal(sent[0], sent[1]);
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /<mainQuest prominence="low"\/>/);
+    assert.match(update, /<instructions>/);
+    assert.doesNotMatch(update, /<title>|<premise>|<currentStage>/);
+});
+
+test('item update followed by parent inventory refresh does not repeat known quantity', () => {
+    const { context, projection, targets } = fixture();
+    const item = { id: 'overlap_item', name: 'Compass', count: 1, rarity: 'Common', level: 1, value: 3,
+        shortDescription: 'Points north.', description: 'Points north.', statusEffects: [] };
+    context.currentPlayer.inventory.push(item);
+    targets.set('item:overlap_item', { id: item.id, scope: 'holder:player_1', dto: item });
+    targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: context.currentPlayer });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    item.count = 2;
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'overlap-item', operationVersion: '1', changes: [{ type: 'entity', projection: 'item', id: item.id, set: [{ path: 'quantity', value: 2 }] }] });
+    const before = owner.compose();
+    projection.captureBefore({ operationId: 'overlap-parent', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'overlap-parent', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    assert.equal(owner.compose().revision, before.revision);
+    assert.equal(owner.compose().generationPrefix, before.generationPrefix);
+    projection.captureBefore({ operationId: 'overlap-equip', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    item.equippedSlot = 'hand';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'overlap-equip', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    const delta = owner.compose().generationPrefix.slice(before.generationPrefix.indexOf('<contextUpdate>'));
+    assert.match(delta, /Equipped to hand/);
+    assert.doesNotMatch(delta, /Points north/);
+    assert.equal((delta.match(/quantity 2/g) || []).length, 1);
 });

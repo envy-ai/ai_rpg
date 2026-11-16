@@ -8,8 +8,9 @@
 {% if Globals.saveGameSaveVersion is defined %}{% set saveFileVersion = Globals.saveGameSaveVersion %}{% endif %}
 {% set useShortDescriptions = saveFileVersion >= 1 %}
 {% if targetKind == 'location' %}{% set partyMemberIds = targetPartyMemberIds %}{% endif %}
-{% from "_includes/base-context-macros.njk" import renderNpc, renderPartyMember, renderPlayer, renderLocationScope, renderQuest, renderFaction, renderMysteryThread, renderTracker, renderWorldTime, renderWeather, itemQuantityField, itemValueSummary, renderLegacyPlayerItem, renderLegacyLocationItem with context %}
-{% if targetKind == 'local-actor' %}{{ renderNpc(target) }}
+{% from "_includes/base-context-macros.njk" import renderNpc, renderPartyMember, renderPlayer, renderPlayerGuidance, renderLocationScope, renderQuest, renderFaction, renderMysteryThread, renderTracker, renderWorldTime, renderWeather, renderVehicle, itemQuantityField, itemValueSummary, renderLegacyPlayerItem, renderLegacyLocationItem with context %}
+{% if targetKind == 'player-guidance' %}{{ renderPlayerGuidance(target) }}
+{% elif targetKind == 'local-actor' %}{{ renderNpc(target) }}
 {% elif targetKind == 'party-actor' %}{{ renderPartyMember(target) }}
 {% elif targetKind == 'player' %}{{ renderPlayer(target) }}
 {% elif targetKind == 'location' %}{{ renderLocationScope(none, target, targetNpcs, targetItemsInScene, false, false) }}
@@ -20,5 +21,5 @@
 {% elif targetKind == 'mystery' %}{{ renderMysteryThread(target) }}
 {% elif targetKind == 'tracker' %}<trackerProjection>{{ renderTracker(target) }}</trackerProjection>
 {% elif targetKind == 'rights' %}<rightsProjection>{% set rewardOwnershipContext = target %}{% set factionFavors = target.factionFavors %}{% include "_includes/character-property-favors-v2.njk" %}{% include "_includes/faction-favors-rewards-v2.njk" %}</rightsProjection>
-{% elif targetKind == 'world' %}<worldProjection>{{ renderWorldTime(target) }}{{ renderWeather(target) }}</worldProjection>
+{% elif targetKind == 'world' %}<worldProjection>{{ renderWorldTime(target) }}{{ renderWeather(target) }}{{ renderVehicle(targetVehicle) }}</worldProjection>
 {% endif %}

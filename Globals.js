@@ -64,6 +64,15 @@ class Globals {
     return Globals.#turnPromptContext;
   }
 
+  /** Finalize a source change whose concise native wording became available later. */
+  static notifyContextSummaryFinalized(projection, id) {
+    if (!Globals.contextPublicationReady) return false;
+    if (typeof Globals.finalizeContextSummary !== 'function') {
+      throw new Error('Native compact-summary finalization is unavailable.');
+    }
+    return Globals.deferUntilContextCommit(() => Globals.finalizeContextSummary(projection, id));
+  }
+
   /** The single synchronous native publication API. */
   static appendContextUpdate(input) {
     if (!Globals.#turnPromptContext) {
@@ -125,12 +134,65 @@ class Globals {
     }
   }
 
+  /** Retire a native owner's receipt only after its last replay path has settled. */
+  static releaseSettledContextOperationReceipt(input) {
+    const stage = Globals.#contextUpdateStage.getStore();
+    if (stage?.active || (stage && stage.runtimeGeneration === input?.runtimeGeneration
+      && stage.operationId === input?.operationId)) return false;
+    if (!Globals.#turnPromptContext || input?.runtimeGeneration !== Globals.#turnPromptContext.runtimeGeneration) {
+      throw new Error('Settled context receipt belongs to a replaced or missing world runtime.');
+    }
+    if (typeof input.operationId !== 'string' || !input.operationId.trim()) {
+      throw new TypeError('Settled context receipt requires its native operationId.');
+    }
+    Globals.#turnPromptContext.releaseOperationReceipts([input.operationId]);
+    return true;
+  }
+
+  /** Descriptor for the current vehicle's native shared-condition component. */
+  static currentVehicleContextChange() {
+    return Globals.currentPlayer?.currentVehicle
+      ? { type: 'entity', projection: 'world', id: 'world',
+        set: [{ path: 'vehicle', value: { present: true } }] }
+      : { type: 'entity', projection: 'world', id: 'world', set: [], remove: ['vehicle'] };
+  }
+
+  /** Native migration only: identify its own final removals inside a possible outer stage. */
+  static captureMigrationContextStageSlice() {
+    const stage = Globals.#contextUpdateStage.getStore();
+    if (!stage?.active) throw new Error('Item-family migration context finalization requires its active native stage.');
+    return Object.freeze({ stage, start: stage.changes.length });
+  }
+
+  /** Drop every unpublished update for Things retired by this atomic stage. */
+  static finalizeMigrationSourceRetirements(slice, sourceIds) {
+    const stage = Globals.#contextUpdateStage.getStore();
+    if (!stage?.active || slice?.stage !== stage || !Number.isSafeInteger(slice.start)
+      || slice.start < 0 || slice.start > stage.changes.length) {
+      throw new Error('Item-family migration context finalization has no matching active stage slice.');
+    }
+    if (!Array.isArray(sourceIds) || sourceIds.some(id => typeof id !== 'string' || !id.trim())) {
+      throw new TypeError('Item-family migration retired sources need canonical Thing IDs.');
+    }
+    const retired = new Set(sourceIds);
+    if (!retired.size) return;
+    const local = stage.changes.slice(slice.start);
+    for (const id of retired) {
+      if (!local.some(change => change.type === 'remove' && change.projection === 'item' && change.id === id)) {
+        throw new Error(`Item-family migration retired Thing ${id} without its final native remove notification.`);
+      }
+    }
+    stage.changes.splice(0, stage.changes.length, ...stage.changes.filter(change =>
+      !(change.type === 'entity' && change.projection === 'item' && retired.has(change.id))));
+  }
+
   static retryWorldTimeContextNotification() {
     const pending = Globals.#pendingWorldTimeNotification;
     if (!pending) return false;
     try {
       Globals.queueContextUpdate(pending.input);
       Globals.releaseContextBeforeChange(pending.capture);
+      Globals.releaseSettledContextOperationReceipt(pending.input);
       Globals.#pendingWorldTimeNotification = null;
     } catch (cause) {
       const error = new Error(`World time ${pending.input.operationVersion} committed, but its context notification failed: ${cause.message}`, { cause });
@@ -150,7 +212,9 @@ class Globals {
       changes: [{ type: 'entity', projection: 'world', id: 'current', set: [
         { path: 'time', value: 'changed' }, { path: 'date', value: 'changed' },
         { path: 'season', value: 'changed' }, { path: 'weather', value: 'changed' }
-      ] }] };
+      ] }, Globals.currentVehicleContextChange()] };
+    if (Globals.currentPlayer?.id) input.changes.push({ type: 'entity', projection: 'rights',
+      id: Globals.currentPlayer.id, set: [{ path: 'repeatableFavors', value: [] }] });
     const capture = Globals.captureContextBeforeChange(input);
     let result;
     let mutationError = null;
@@ -159,6 +223,13 @@ class Globals {
     const changed = JSON.stringify({ worldTime: Globals.worldTime,
       calendarDefinition: Globals.calendarDefinition }) !== before;
     if (changed) {
+      try { input.changes[1] = Globals.currentVehicleContextChange(); }
+      catch (error) {
+        input.changes.splice(1, 1);
+        mutationError = mutationError
+          ? new AggregateError([mutationError, error], 'World conditions committed, but final vehicle state was invalid.', { cause: mutationError })
+          : error;
+      }
       Globals.#worldTimeContextVersion++;
       Globals.#pendingWorldTimeNotification = { input, capture };
       try { Globals.retryWorldTimeContextNotification(); }
@@ -191,15 +262,68 @@ class Globals {
       }
     }
     try {
-      if (pending.captured) Globals.releaseContextBefore({ operationId, operationVersion });
+      if (pending.captured && !pending.released) {
+        Globals.releaseContextBefore({ operationId, operationVersion });
+        pending.released = true;
+      }
     } catch (cause) {
       const error = new Error(`Native operation ${operationId} committed, but its context before-capture cleanup failed: ${cause.message}`, { cause });
       error.committedOperationId = operationId;
       error.operationVersion = operationVersion;
       throw error;
     }
+    try {
+      Globals.#runStagedContextCommitCallbacks(pending);
+    } catch (cause) {
+      const error = new Error(`Native operation ${operationId} committed, but its postcommit callback failed: ${cause.message}`, { cause });
+      error.committedOperationId = operationId;
+      error.operationVersion = operationVersion;
+      throw error;
+    }
+    Globals.#turnPromptContext.releaseOperationReceipts([operationId]);
     Globals.#pendingStagedContextUpdates.delete(key);
     return pending.result;
+  }
+
+  /** Flush only native stages whose world mutation already committed. */
+  static retryPendingContextStages() {
+    if (!Globals.#turnPromptContext) throw new Error('Pending context stages require an installed world runtime.');
+    let retried = 0;
+    for (const key of [...Globals.#pendingStagedContextUpdates.keys()]) {
+      const [runtimeGeneration, operationId, operationVersion] = JSON.parse(key);
+      Globals.retryStagedContextUpdates({ runtimeGeneration, operationId, operationVersion });
+      retried++;
+    }
+    return retried;
+  }
+
+  /** Launch a native continuation only after the surrounding context stage commits. */
+  static deferUntilContextCommit(callback) {
+    if (typeof callback !== 'function') throw new TypeError('Context postcommit continuation must be a function.');
+    const stage = Globals.#contextUpdateStage.getStore();
+    if (stage?.active) {
+      if (!Globals.#turnPromptContext || stage.runtimeGeneration !== Globals.#turnPromptContext.runtimeGeneration) {
+        throw new Error('Context postcommit continuation belongs to a replaced world runtime.');
+      }
+      stage.postCommitCallbacks.push(callback);
+      return;
+    }
+    const result = callback();
+    if (result && typeof result.then === 'function') {
+      throw new TypeError('Context postcommit continuation must be synchronous; launch and handle asynchronous work inside it.');
+    }
+    return result;
+  }
+
+  static #runStagedContextCommitCallbacks(pending) {
+    const callbacks = pending.postCommitCallbacks || [];
+    while (pending.nextPostCommitCallback < callbacks.length) {
+      const callback = callbacks[pending.nextPostCommitCallback++];
+      const result = callback();
+      if (result && typeof result.then === 'function') {
+        throw new TypeError('Context postcommit continuation must be synchronous; launch and handle asynchronous work inside it.');
+      }
+    }
   }
 
   /** Stage notifications only within an existing native atomic rollback boundary. */
@@ -232,18 +356,24 @@ class Globals {
         parent.captured = true;
       }
       const start = parent.changes.length;
+      const callbackStart = parent.postCommitCallbacks.length;
       try {
         const result = callback();
         return result && typeof result.then === 'function'
-          ? Promise.resolve(result).catch(error => { parent.changes.length = start; throw error; })
+          ? Promise.resolve(result).catch(error => {
+            parent.changes.length = start;
+            parent.postCommitCallbacks.length = callbackStart;
+            throw error;
+          })
           : result;
       } catch (error) {
         parent.changes.length = start;
+        parent.postCommitCallbacks.length = callbackStart;
         throw error;
       }
     }
     const stage = { active: true, runtimeGeneration, operationId, operationVersion,
-      changes: [], captured: false, released: false };
+      changes: [], captured: false, released: false, postCommitCallbacks: [] };
     if (changes.length) {
       if (typeof Globals.captureContextBefore !== 'function'
         || typeof Globals.releaseContextBefore !== 'function') {
@@ -254,23 +384,28 @@ class Globals {
     }
     const releaseBefore = () => {
       if (stage.captured && !stage.released) {
-        stage.released = true;
         Globals.releaseContextBefore({ operationId, operationVersion });
+        stage.released = true;
       }
     };
     const finish = result => {
       stage.active = false;
       const pending = { runtimeGeneration, operationId, operationVersion,
-        changes: [...stage.changes], captured: stage.captured, published: false, result };
+        changes: [...stage.changes], captured: stage.captured, published: false,
+        released: !stage.captured, postCommitCallbacks: [...stage.postCommitCallbacks],
+        nextPostCommitCallback: 0, result };
       try {
         if (stage.changes.length) {
           Globals.appendContextUpdate({ runtimeGeneration, operationId, operationVersion, changes: stage.changes });
         }
         pending.published = true;
         releaseBefore();
+        pending.released = true;
+        Globals.#runStagedContextCommitCallbacks(pending);
+        Globals.#turnPromptContext.releaseOperationReceipts([operationId]);
       } catch (cause) {
         Globals.#pendingStagedContextUpdates.set(pendingKey, pending);
-        const error = new Error(`Native operation ${operationId} committed, but its context publication or cleanup failed: ${cause.message}`, { cause });
+        const error = new Error(`Native operation ${operationId} committed, but its context publication, cleanup or postcommit continuation failed: ${cause.message}`, { cause });
         error.committedOperationId = operationId;
         error.operationVersion = operationVersion;
         throw error;
@@ -278,7 +413,9 @@ class Globals {
       return result;
     };
     const fail = error => {
-      stage.active = false; stage.changes.length = 0;
+      stage.active = false;
+      stage.changes.length = 0;
+      stage.postCommitCallbacks.length = 0;
       try { releaseBefore(); }
       catch (releaseError) { throw new AggregateError([error, releaseError], 'Native mutation failed and context before-capture cleanup failed.', { cause: error }); }
       throw error;
@@ -1327,8 +1464,12 @@ class Globals {
       changes: [{ type: 'entity', projection: 'world', id: 'current', set: [
         { path: 'time', value: 'changed' }, { path: 'date', value: 'changed' },
         { path: 'season', value: 'changed' }, { path: 'weather', value: 'changed' }
-      ] }]
+      ] }, Globals.currentVehicleContextChange()]
     } : null;
+    if (contextInput && Globals.currentPlayer?.id) contextInput.changes.push({
+      type: 'entity', projection: 'rights', id: Globals.currentPlayer.id,
+      set: [{ path: 'repeatableFavors', value: [] }]
+    });
     const capture = contextInput && Globals.captureContextBeforeChange(contextInput);
     let mutationError = null;
     try {
@@ -1338,6 +1479,13 @@ class Globals {
     const timeCommitted = Globals.worldTime?.dayIndex === dayIndex
       && Globals.worldTime?.timeMinutes === timeMinutes;
     if (timeCommitted && contextInput) {
+      try { contextInput.changes[1] = Globals.currentVehicleContextChange(); }
+      catch (error) {
+        contextInput.changes.splice(1, 1);
+        mutationError = mutationError
+          ? new AggregateError([mutationError, error], 'World time committed, but final vehicle state was invalid.', { cause: mutationError })
+          : error;
+      }
       Globals.#worldTimeContextVersion++;
       Globals.#pendingWorldTimeNotification = { input: contextInput, capture };
       try { Globals.retryWorldTimeContextNotification(); }

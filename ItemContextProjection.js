@@ -12,7 +12,8 @@ const fields = ['equippedSlot', 'chargePool', 'ammoType', 'statusEffects', 'attr
 
 /** XML prompt projection only. It never rewrites Things or combines holders. */
 class ItemContextProjection {
-    static render(items, { useShortDescriptions = true, rarityDefinitions = [], currencyName = 'coin', currencyNamePlural = '' } = {}) {
+    static render(items, { useShortDescriptions = true, rarityDefinitions = [], currencyName = 'coin', currencyNamePlural = '', rowTerms = null } = {}) {
+        if (rowTerms !== null && !(rowTerms instanceof Map)) throw new TypeError('Item context rowTerms must be a Map.');
         const { escapeXmlText } = require('./nunjucks_filters.js');
         const escape = value => escapeXmlText(String(value));
         const compactText = value => escape(String(value).replace(/\s+/g, ' ').trim());
@@ -99,22 +100,32 @@ class ItemContextProjection {
             const rarityLevel = item => `${item.rarity === undefined || item.rarity === null || item.rarity === ''
                 ? 'rarity unrecorded' : compactText(item.rarity)} ${item.level === undefined || item.level === null || item.level === ''
                 ? 'level unrecorded' : `L.${item.level}`}`;
-            const recordState = item => {
-                const notes = [];
-                if (item.equippedSlot) notes.push(`equipped ${compactText(item.equippedSlot)}`);
+            const chargeParts = pool => pool ? {
+                amount: compactText(pool.amount), capacity: compactText(pool.capacity),
+                unit: compactText(pool.unit), mode: compactText(pool.mode),
+                ...(pool.ammoType ? { ammoType: compactText(pool.ammoType) } : {}),
+                ...(pool.costPerUse !== undefined ? { costPerUse: compactText(pool.costPerUse) } : {})
+            } : null;
+            const recordStateParts = item => {
+                const parts = {};
+                if (item.equippedSlot) parts.equippedSlot = `equipped ${compactText(item.equippedSlot)}`;
                 if (item.chargePool) {
-                    const pool = item.chargePool;
-                    let charge = `charge ${compactText(pool.amount)}/${compactText(pool.capacity)} ${compactText(pool.unit)} (${compactText(pool.mode)}`;
-                    if (pool.ammoType) charge += `; ammoType ${compactText(pool.ammoType)}`;
-                    if (pool.costPerUse !== undefined) charge += `; ordinary use cost ${compactText(pool.costPerUse)}`;
-                    notes.push(`${charge})`);
+                    const pool = chargeParts(item.chargePool);
+                    let charge = `charge ${pool.amount}/${pool.capacity} ${pool.unit} (${pool.mode}`;
+                    if (pool.ammoType) charge += `; ammoType ${pool.ammoType}`;
+                    if (pool.costPerUse !== undefined) charge += `; ordinary use cost ${pool.costPerUse}`;
+                    parts.chargePool = `${charge})`;
                 }
-                if (item.ammoType) notes.push(`loose ammoType ${compactText(item.ammoType)}`);
+                if (item.ammoType) parts.ammoType = `loose ammoType ${compactText(item.ammoType)}`;
                 if (Array.isArray(item.installedModuleIds) && item.installedModuleIds.length) {
-                    notes.push(`installed modules ${item.installedModuleIds.map(compactText).join(', ')}`);
+                    parts.installedModuleIds = `installed modules ${item.installedModuleIds.map(compactText).join(', ')}`;
                 }
-                if (item.isContainer) notes.push(item.containerContents?.length ? 'container' : 'container empty');
-                if (item.requiresCheckToOpen) notes.push('requires check to open');
+                if (item.isContainer) parts.isContainer = item.containerContents?.length ? 'container' : 'container empty';
+                if (item.requiresCheckToOpen) parts.requiresCheckToOpen = 'requires check to open';
+                return parts;
+            };
+            const recordState = item => {
+                const notes = Object.values(recordStateParts(item));
                 return notes.length ? ` (${notes.join('; ')})` : '';
             };
             const compactContents = (item, indent) => item.containerContents?.length
@@ -123,9 +134,24 @@ class ItemContextProjection {
                 if (typeof item.id !== 'string' || !item.id.trim()) throw new Error(`Item context ${item.name || 'item'}.id is required; provide the actual Thing ID.`);
                 return compactText(item.id);
             };
+            const collectRowTerms = item => {
+                if (!rowTerms) return;
+                rowTerms.set(item.id, {
+                    name: compactText(item.name),
+                    variant: rarityLevel(item),
+                    count: `${recordId(item)} x${item.count}`,
+                    value: valueSummary(item.value),
+                    description: description(item) ? compactText(description(item)) : '',
+                    state: recordState(item),
+                    stateParts: recordStateParts(item),
+                    chargeParts: chargeParts(item.chargePool),
+                    fullRecord: useShortDescriptions ? null : recordXml(item, { includeKnownIdentity: true })
+                });
+            };
             const output = ordered.map(group => {
                 if (group.standalone) {
                     const item = group.standalone;
+                    collectRowTerms(item);
                     if (useShortDescriptions) {
                         const indent = '  '.repeat(depth);
                         if (item.hiddenFromPlayer) {
@@ -143,6 +169,7 @@ class ItemContextProjection {
                 }
                 const variants = new Map();
                 group.items.forEach(item => {
+                    collectRowTerms(item);
                     const variantKey = `${key(item.rarity)}:${item.level}`;
                     if (!variants.has(variantKey)) variants.set(variantKey, { rarity: item.rarity, level: item.level, items: [], count: 0 });
                     const variant = variants.get(variantKey);

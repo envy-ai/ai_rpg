@@ -1381,6 +1381,7 @@ function advanceRuntimeGeneration(reason = 'runtime-reset') {
     nativeBaseHistoryProjection = null;
     contextHistoryVersions = new WeakMap();
     pendingContextHistoryPublications = new Map();
+    pendingContextMemoryPublications.clear();
     deferredContextUserEntry = null;
     baseContextMaterializer?.reset();
     contextEntityReadiness?.reset();
@@ -5038,6 +5039,7 @@ let baseContextMemoryCache = {
     turnKey: null,
     selections: new Map()
 };
+const pendingContextMemoryPublications = new Map();
 let chooseImportantMemoriesInFlight = null;
 
 function resetBaseContextMemoryCache() {
@@ -5407,7 +5409,103 @@ const factions = new Map(); // Store factions by ID
 const gameLocations = new Map(); // Store Location instances by ID
 const gameLocationExits = new Map(); // Store LocationExit instances by ID
 const regions = new Map(); // Store Region instances by ID
-const pendingRegionStubs = new Map(); // Store region definitions awaiting full generation
+class PendingRegionStubMap extends Map {
+    #sourcesById = new Map();
+    #idsBySource = new Map();
+
+    #sources(record) {
+        return new Set([record?.sourceRegionId, record?.originRegionId, record?.parentRegionId]
+            .filter(id => typeof id === 'string' && id.trim()));
+    }
+
+    set(id, record) {
+        for (const sourceId of this.#sourcesById.get(id) || []) {
+            const ids = this.#idsBySource.get(sourceId);
+            ids?.delete(id);
+            if (ids?.size === 0) this.#idsBySource.delete(sourceId);
+        }
+        const sources = this.#sources(record);
+        this.#sourcesById.set(id, sources);
+        for (const sourceId of sources) {
+            if (!this.#idsBySource.has(sourceId)) this.#idsBySource.set(sourceId, new Set());
+            this.#idsBySource.get(sourceId).add(id);
+        }
+        return super.set(id, record);
+    }
+
+    delete(id) {
+        for (const sourceId of this.#sourcesById.get(id) || []) {
+            const ids = this.#idsBySource.get(sourceId);
+            ids?.delete(id);
+            if (ids?.size === 0) this.#idsBySource.delete(sourceId);
+        }
+        this.#sourcesById.delete(id);
+        return super.delete(id);
+    }
+
+    clear() {
+        this.#sourcesById.clear();
+        this.#idsBySource.clear();
+        return super.clear();
+    }
+
+    adjacentTo(sourceId) {
+        return [...(this.#idsBySource.get(sourceId) || [])]
+            .map(id => this.get(id)).filter(Boolean);
+    }
+}
+const pendingRegionStubs = new PendingRegionStubMap(); // Saved records plus transient source-region index.
+const pendingRegionConnectionNotifications = new Map();
+function retryPendingRegionConnectionNotification(regionId) {
+    const pending = pendingRegionConnectionNotifications.get(regionId);
+    if (!pending) return;
+    if (pending.input.runtimeGeneration !== Globals.getTurnPromptContext()?.runtimeGeneration) {
+        pendingRegionConnectionNotifications.delete(regionId);
+        return;
+    }
+    try {
+        Globals.queueContextUpdate(pending.input);
+        Globals.releaseContextBeforeChange(pending.capture);
+        Globals.releaseSettledContextOperationReceipt(pending.input);
+        pendingRegionConnectionNotifications.delete(regionId);
+    } catch (cause) {
+        const error = new Error(`Region connection ${pending.input.operationId} committed, but context publication failed: ${cause.message}`, { cause });
+        error.committedOperationId = pending.input.operationId;
+        error.committedOperationVersion = pending.input.operationVersion;
+        throw error;
+    }
+}
+function commitCurrentRegionConnectionChange(regionId, mutate) {
+    if (typeof mutate !== 'function') throw new TypeError('Region connection commit needs a native mutation callback.');
+    if (!Globals.contextPublicationReady || !regionId || Globals.region?.id !== regionId) return mutate();
+    retryPendingRegionConnectionNotification(regionId);
+    const owner = Globals.getTurnPromptContext();
+    const input = {
+        runtimeGeneration: owner.runtimeGeneration,
+        operationId: IdGenerator.nextSequential('context_region_connection'), operationVersion: '1',
+        changes: [{ type: 'entity', projection: 'region', id: regionId,
+            set: [{ path: 'connectedRegions', value: [] }] }]
+    };
+    const capture = Globals.captureContextBeforeChange(input);
+    let result;
+    let mutationError = null;
+    try { result = mutate(); }
+    catch (error) { mutationError = error; }
+    pendingRegionConnectionNotifications.set(regionId, { input, capture });
+    try { retryPendingRegionConnectionNotification(regionId); }
+    catch (notificationError) {
+        if (mutationError) {
+            const error = new AggregateError([mutationError, notificationError],
+                'Region connection changed native state and failed during context publication.', { cause: mutationError });
+            error.committedOperationId = input.operationId;
+            error.committedOperationVersion = input.operationVersion;
+            throw error;
+        }
+        throw notificationError;
+    }
+    if (mutationError) throw mutationError;
+    return result;
+}
 configureLocationCreationNameGuard({ getPendingRegionStubs: () => pendingRegionStubs });
 const pendingLocationImages = new Map(); // Store active image job IDs per location
 const playerImageGenerationPromises = new Map(); // Store pre-job portrait generation promises per character
@@ -6036,7 +6134,7 @@ function collectNpcNamesForContext(entry = null) {
     return Array.from(names).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 }
 
-function pushChatEntry(entry, collector = null, locationId = null) {
+function pushChatEntry(entry, collector = null, locationId = null, { completesUserInput = false } = {}) {
     const normalized = normalizeChatEntry(entry);
     if (!normalized) {
         return null;
@@ -6111,7 +6209,7 @@ function pushChatEntry(entry, collector = null, locationId = null) {
 
     chatHistory.push(normalized);
     if (normalized.role === 'user' && Globals.contextPublicationReady) deferredContextUserEntry = normalized;
-    publishFinalContextHistoryEntry(normalized);
+    publishFinalContextHistoryEntry(normalized, { completesUserInput });
     Globals.notifySlopHistoryChanged?.(normalized);
     if (Array.isArray(collector)) {
         collector.push(normalized);
@@ -8640,6 +8738,10 @@ function buildBasePromptContext(options = {}) {
         }
         return String(value).replace(/\s+/g, ' ').trim();
     };
+    const withSourceFactDescription = (dto, description) => {
+        Object.defineProperty(dto, 'sourceFactDescription', { value: description || '', enumerable: false });
+        return dto;
+    };
     const firstSentenceForPrompt = (value) => {
         const text = normalizeCharacterPromptText(value);
         if (!text) {
@@ -8675,10 +8777,10 @@ function buildBasePromptContext(options = {}) {
             || actor.description
             || ''
         );
-        return {
+        return withSourceFactDescription({
             name,
             description
-        };
+        }, status?.description || actor.description || '');
     };
     const allNpcEntriesByKey = new Map();
     const addCharacterToAllNpcs = (actor) => {
@@ -8739,104 +8841,7 @@ function buildBasePromptContext(options = {}) {
         }
     }
 
-    const connectedNames = new Set();
-    const collectRegionName = (value) => {
-        if (!value) return;
-        const name = typeof value === 'string'
-            ? value.trim()
-            : (typeof value.name === 'string' ? value.name.trim() : '');
-        if (name) {
-            connectedNames.add(name);
-        }
-    };
-
-    if (Array.isArray(regionStatus?.connectedRegions)) {
-        for (const entry of regionStatus.connectedRegions) {
-            collectRegionName(entry);
-        }
-    }
-
-    if (Array.isArray(regionStatus?.locationIds)) {
-        const Location = require('./Location.js');
-        for (const id of regionStatus.locationIds) {
-            if (!id) continue;
-            const loc = gameLocations.get(id) || Location.get(id);
-            if (!loc || typeof loc.getAvailableDirections !== 'function' || typeof loc.getExit !== 'function') {
-                continue;
-            }
-            const directions = loc.getAvailableDirections();
-            for (const dir of directions) {
-                const exit = loc.getExit(dir);
-                if (!exit) continue;
-                try {
-                    const destinationRegionId = typeof exit.destinationRegion === 'string'
-                        ? exit.destinationRegion.trim()
-                        : null;
-                    if (destinationRegionId) {
-                        const targetRegion = regions.get(destinationRegionId) || null;
-                        if (targetRegion?.name) {
-                            collectRegionName(targetRegion.name);
-                            continue;
-                        }
-                        const pending = pendingRegionStubs.get(destinationRegionId) || null;
-                        if (pending?.name) {
-                            collectRegionName(pending.name);
-                            continue;
-                        }
-                    }
-                    const exitRegion = exit.region || exit.associatedRegionStub || null;
-                    if (exitRegion && typeof exitRegion.name === 'string' && exitRegion.name.trim()) {
-                        collectRegionName(exitRegion.name);
-                        continue;
-                    }
-                    const destLoc = exit.location;
-                    if (destLoc && typeof destLoc.region === 'object' && destLoc.region?.name) {
-                        collectRegionName(destLoc.region.name);
-                        continue;
-                    }
-                    if (destLoc?.stubMetadata) {
-                        const stubTargetName = destLoc.stubMetadata.targetRegionName
-                            || destLoc.stubMetadata.regionName
-                            || destLoc.stubMetadata.name;
-                        if (stubTargetName) {
-                            collectRegionName(stubTargetName);
-                            continue;
-                        }
-                    }
-                    if (destLoc && typeof destLoc.name === 'string') {
-                        const destRegion = typeof destLoc.region === 'object' ? destLoc.region : null;
-                        if (destRegion && destRegion.name) {
-                            collectRegionName(destRegion.name);
-                        }
-                    }
-                } catch (_) {
-                    // ignore failures to resolve exit/region
-                }
-            }
-        }
-    }
-
-    const currentRegionId = region?.id || regionStatus?.id || null;
-    if (currentRegionId) {
-        for (const pending of pendingRegionStubs.values()) {
-            if (!pending) continue;
-            const sourceMatches = pending.sourceRegionId === currentRegionId
-                || pending.originRegionId === currentRegionId
-                || pending.parentRegionId === currentRegionId;
-            if (!sourceMatches) {
-                continue;
-            }
-            const pendingName = pending.name
-                || pending.targetRegionName
-                || pending.originalName
-                || pending.description;
-            if (pendingName) {
-                collectRegionName(pendingName);
-            }
-        }
-    }
-
-    const connectedRegions = Array.from(connectedNames).map(name => ({ name }));
+    const connectedRegions = computeConnectedRegionsForRegion(region || regionStatus);
 
     const currentRegionContext = {
         name: regionStatus?.name || location?.stubMetadata?.regionName || 'Unknown Region',
@@ -8973,7 +8978,7 @@ function buildBasePromptContext(options = {}) {
             }
         }
 
-        return {
+        const mapped = {
             id: actualThing?.id || item.id || null,
             name,
             description,
@@ -9011,6 +9016,19 @@ function buildBasePromptContext(options = {}) {
             discoveryDifficulty: actualThing?.discoveryDifficulty ?? item.discoveryDifficulty ?? null,
             modPromptXml
         };
+        const modPromptSources = new Map();
+        for (const moduleId of mapped.installedModuleIds || []) {
+            const moduleItem = things.get(moduleId) || Thing.getById?.(moduleId);
+            if (!moduleItem) continue;
+            modPromptSources.set(moduleId, {
+                name: moduleItem.name || moduleId,
+                slot: moduleItem.moduleType || '',
+                description: moduleItem.description || '',
+                visibleDescription: moduleItem.shortDescription || moduleItem.description || ''
+            });
+        }
+        Object.defineProperty(mapped, 'modPromptSources', { value: modPromptSources, enumerable: false });
+        return mapped;
     }
 
     const isInterestingSkill = (skillName, rank) => {
@@ -9215,6 +9233,7 @@ function buildBasePromptContext(options = {}) {
             : [];
         const personality = extractPersonality(status, actor);
         return {
+            id: actor.id,
             name: status?.name || actor?.name || 'Unknown Adventurer',
             description: status?.description || actor?.description || '',
             health: status?.health ?? 'Unknown',
@@ -10005,7 +10024,13 @@ function buildBasePromptContext(options = {}) {
 
             if (!emitted.has(scene.startIndex)) {
                 sceneNumber += 1;
-                segments.push({ entry: null, sourceEntry: entry, line: formatSceneBlock(scene, sceneNumber) });
+                const coveredEntryIds = [];
+                for (let index = scene.startIndex; index <= scene.endIndex; index += 1) {
+                    const id = entryIdByIndex.get(index);
+                    if (id) coveredEntryIds.push(id);
+                }
+                segments.push({ entry: null, sourceEntry: entry, coveredEntryIds,
+                    historyReference: `Scene ${sceneNumber}`, line: formatSceneBlock(scene, sceneNumber) });
                 emitted.add(scene.startIndex);
             }
 
@@ -10144,6 +10169,7 @@ function buildBasePromptContext(options = {}) {
     }
 
     const fullHistoryLines = buildHistoryLines(historySegments);
+    const nativeHistorySegments = [...historySegments];
     const hasHistorySegments = historySegments.length > 0;
     let fullGameHistory = fullHistoryLines.length
         ? fullHistoryLines.join('\n')
@@ -10229,6 +10255,7 @@ function buildBasePromptContext(options = {}) {
                 return { entry, line: `${formatHistoryEntrySpeakerPrefix(entry, { roleLabel, roleRaw })} ${text}` };
             });
         if (noticeSegments.length) {
+            nativeHistorySegments.push(...noticeSegments);
             const recentWithNotices = [...(recentCoreSegments || []), ...noticeSegments]
                 .sort((left, right) => historyPositions.get(left.entry || left.sourceEntry)
                     - historyPositions.get(right.entry || right.sourceEntry));
@@ -10298,42 +10325,8 @@ function buildBasePromptContext(options = {}) {
         ? currentVehicleCandidate
         : null;
 
-    let latestPlotSummary = '';
-    let latestPlotExpander = '';
-    if (Array.isArray(effectiveHistoryEntries)) {
-        for (let index = effectiveHistoryEntries.length - 1; index >= 0; index -= 1) {
-            const entry = effectiveHistoryEntries[index];
-            if (!entry || typeof entry !== 'object') {
-                continue;
-            }
-            const entryType = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
-            if (entryType !== 'plot-summary') {
-                continue;
-            }
-            const content = typeof entry.content === 'string' ? entry.content.trim() : '';
-            const summary = typeof entry.summary === 'string' ? entry.summary.trim() : '';
-            latestPlotSummary = content || summary;
-            if (latestPlotSummary) {
-                break;
-            }
-        }
-        for (let index = effectiveHistoryEntries.length - 1; index >= 0; index -= 1) {
-            const entry = effectiveHistoryEntries[index];
-            if (!entry || typeof entry !== 'object') {
-                continue;
-            }
-            const entryType = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
-            if (entryType !== 'plot-expander') {
-                continue;
-            }
-            const content = typeof entry.content === 'string' ? entry.content.trim() : '';
-            const summary = typeof entry.summary === 'string' ? entry.summary.trim() : '';
-            latestPlotExpander = content || summary;
-            if (latestPlotExpander) {
-                break;
-            }
-        }
-    }
+    const latestPlotSummary = findLatestPlotGuidance(effectiveHistoryEntries, 'plot-summary')?.text || '';
+    const latestPlotExpander = findLatestPlotGuidance(effectiveHistoryEntries, 'plot-expander')?.text || '';
 
     const tonalScaleEvaluation = typeof runtimeMetadata.tonalScaleEvaluationResult === 'string'
         ? runtimeMetadata.tonalScaleEvaluationResult.trim()
@@ -10450,7 +10443,10 @@ function buildBasePromptContext(options = {}) {
         if (projection === 'actor') {
             const actor = players.get(id) || (currentPlayer?.id === id ? currentPlayer : null);
             if (!actor) return null;
-            if (currentPlayer?.id === id) return { id, scope: 'player', dto: buildCurrentPlayerContext(actor, paths), techniqueSummaries: context.techniqueSummaries };
+            if (currentPlayer?.id === id) return {
+                id, scope: 'player', dto: buildCurrentPlayerContext(actor, paths),
+                techniqueSummaries: !paths || paths.includes('techniques') ? TechniqueService.getTechniqueSummaries([actor]) : {}
+            };
             const liveParty = currentPlayer?.getPartyMembers?.() || [];
             const partyIds = liveParty instanceof Set ? liveParty : new Set(liveParty);
             const playerLocation = Globals.location;
@@ -10475,10 +10471,11 @@ function buildBasePromptContext(options = {}) {
                 const names = (target.npcIds || []).map(actorId => players.get(actorId)?.name).filter(Boolean)
                     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
                 const name = target.name || id;
-                return { id, scope: 'remote', dto: {
+                return { id, scope: 'remote', dto: withSourceFactDescription({
                     name, description: shortDescription,
                     label: `${name}${shortDescription ? ` - ${shortDescription}` : ''}; Characters: ${names.length ? names.join(', ') : 'none'}`
-                } };
+                }, target.description || target.stubMetadata?.stubDescription
+                    || target.stubMetadata?.blueprintDescription || '') };
             }
             const needsNpcs = !paths || paths.includes('npcs');
             const needsItems = !paths || paths.includes('items');
@@ -10505,9 +10502,10 @@ function buildBasePromptContext(options = {}) {
             if (!isCurrent && scope?.kind !== 'task') {
                 const name = target.name || id;
                 const shortDescription = target.shortDescription || '';
-                return { id, scope: 'remote', dto: {
-                    name, description: shortDescription, label: shortDescription ? `${name} - ${shortDescription}` : name
-                } };
+                return { id, scope: 'remote', dto: withSourceFactDescription({
+                    name, description: shortDescription,
+                    label: shortDescription ? `${name} - ${shortDescription}` : name
+                }, target.description || '') };
             }
             return { id, scope: scope?.kind === 'task' ? 'task' : 'current', dto: {
                 name: status.name || target.name || 'Unknown Region',
@@ -10517,7 +10515,7 @@ function buildBasePromptContext(options = {}) {
                     const child = gameLocations.get(locationId) || Location.get(locationId);
                     return { id: locationId, name: child?.getDetails?.()?.name || child?.name || locationId };
                 }) : [],
-                connectedRegions: Array.isArray(status.connectedRegions) ? status.connectedRegions.map(entry => ({ name: typeof entry === 'string' ? entry : entry.name })) : []
+                connectedRegions: computeConnectedRegionsForRegion(target)
             } };
         }
         if (projection === 'item') {
@@ -10574,7 +10572,8 @@ function buildBasePromptContext(options = {}) {
             };
             if (!ownerIsPlayer && !ownerIsParty && !ownerIsLocal && !ownerIsScene && !isVisibleContainer(holderId)) return { id, outOfScope: true };
             return { id, scope: `holder:${holderId}`,
-                dto: mapItemContext(item, null, { shallow: Boolean(paths && !paths.includes('containerContents')) }), holderId };
+                dto: mapItemContext(item, null, { shallow: Boolean(paths
+                    && !paths.includes('containerContents') && !paths.includes('modPromptXml')) }), holderId };
         }
         if (projection === 'quest') {
             const quest = currentPlayer?.currentQuests?.find?.(entry => entry.id === id);
@@ -10600,9 +10599,14 @@ function buildBasePromptContext(options = {}) {
             const tracker = buildTrackersForPrompt().find(entry => entry.id === id);
             return tracker ? { id, scope: 'global', dto: tracker } : null;
         }
-        if (projection === 'world') return { id, scope: 'current', dto: buildScopedWorldConditions() };
+        if (projection === 'world') return {
+            id, scope: 'current', dto: buildScopedWorldConditions(),
+            currentVehicle: currentPlayer?.currentVehicle || null
+        };
         if (projection === 'continuity') return { id, scope: 'current', sourceId: MainQuest.getActive()?.id || null, dto: {
-            mainQuest: buildMainQuestForPrompt()
+            mainQuest: buildMainQuestForPrompt(),
+            ...(paths?.includes('plotSummary') ? { plotSummary: findLatestPlotGuidance(chatHistory, 'plot-summary')?.text || '' } : {}),
+            ...(paths?.includes('plotExpander') ? { plotExpander: findLatestPlotGuidance(chatHistory, 'plot-expander')?.text || '' } : {})
         } };
         if (projection === 'rights') return { id, scope: 'current', dto: { ...require('./RewardPromptContext.js').build({
             player: currentPlayer, location: Globals.location, region: Globals.region,
@@ -10649,19 +10653,21 @@ function buildBasePromptContext(options = {}) {
         if (!regionRecord?.id) continue;
         const regionName = regionRecord.name || regionRecord.id;
         const regionShort = regionRecord.shortDescription || '';
-        nativeWorldIndex.regions.set(regionRecord.id, {
+        nativeWorldIndex.regions.set(regionRecord.id, withSourceFactDescription({
             name: regionName, description: regionShort,
             label: regionShort ? `${regionName} - ${regionShort}` : regionName
-        });
+        }, regionRecord.description || ''));
         const outlineLocations = new Map((outlineByRegionName.get(regionName)?.locations || []).map(entry => [entry.name, entry.label]));
         for (const locationRecord of regionRecord.locations || []) {
             if (!locationRecord?.id) continue;
             const locationShort = locationRecord.shortDescription || locationRecord.stubMetadata?.stubShortDescription
                 || locationRecord.stubMetadata?.shortDescription || '';
             const label = outlineLocations.get(locationRecord.name) || locationRecord.name;
-            nativeWorldIndex.locations.set(locationRecord.id, {
-                name: locationRecord.name, description: locationShort, label
-            });
+            nativeWorldIndex.locations.set(locationRecord.id, withSourceFactDescription({
+                name: locationRecord.name, description: locationShort,
+                label
+            }, locationRecord.description || locationRecord.stubMetadata?.stubDescription
+                || locationRecord.stubMetadata?.blueprintDescription || ''));
         }
     }
     Object.defineProperty(context, 'nativeWorldIndex', { value: nativeWorldIndex, enumerable: false });
@@ -10679,6 +10685,21 @@ function buildBasePromptContext(options = {}) {
             evidenceKind: isHiddenChatEntry(entry) ? 'hidden-story-note' : 'published-passage'
         };
     } });
+    // References describe only text actually represented at capture. An edit to
+    // older summarized history must not disclose its unabridged source passage.
+    const nativeHistoryReferences = new Map();
+    const tailIds = new Set(tailEntries.map(entry => entry.id));
+    for (const segment of nativeHistorySegments) {
+        if (segment.entry?.id) nativeHistoryReferences.set(segment.entry.id, {
+            text: segment.line, mode: tailIds.has(segment.entry.id) || isRecentOnlyHistoryEntry(segment.entry) ? 'passage' : 'summary'
+        });
+        for (const id of segment.coveredEntryIds || []) nativeHistoryReferences.set(id, {
+            text: segment.line, mode: 'scene', locator: segment.historyReference
+        });
+    }
+    Object.defineProperty(context.nativeHistoryProjection, 'reference', {
+        value: entry => nativeHistoryReferences.get(entry?.id) || null
+    });
 
 
     // The game-state section always shows the player's actual location so the
@@ -10941,6 +10962,7 @@ function kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, t
     }
 
     const maybeStartJob = async () => {
+        flushPendingContextMemoryPublications();
         const historyText = typeof baseContext?.fullGameHistory === 'string'
             ? baseContext.fullGameHistory
             : null;
@@ -11022,15 +11044,14 @@ function kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, t
                     set: [{ path: 'selectedImportantMemories', value: selected.map(item => item.memory) }] }]
             };
             const capture = Globals.contextPublicationReady ? Globals.captureContextBeforeChange(notification) : null;
-            try {
-                baseContextMemoryCache.selections.set(actorId, {
-                    signature,
-                    selected: cloneSelectedEntries(selected),
-                    fromFallback: false
-                });
-                if (Globals.contextPublicationReady) Globals.queueContextUpdate(notification);
-            } finally {
-                if (capture) Globals.releaseContextBeforeChange(capture);
+            baseContextMemoryCache.selections.set(actorId, {
+                signature,
+                selected: cloneSelectedEntries(selected),
+                fromFallback: false
+            });
+            if (Globals.contextPublicationReady) {
+                pendingContextMemoryPublications.set(actorId, { notification, capture });
+                flushPendingContextMemoryPublications();
             }
         }
 
@@ -11046,9 +11067,9 @@ function kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, t
     };
 
     if (!chooseImportantMemoriesInFlight) {
-        chooseImportantMemoriesInFlight = PromptAuditLog.runPrompt({ metadataLabel: 'choose_important_memories', kind: 'background' }, maybeStartJob)
+        chooseImportantMemoriesInFlight = PromptFailureReporter.run({ metadataLabel: 'choose_important_memories', kind: 'background' }, maybeStartJob)
             .catch(error => {
-                console.warn('choose_important_memories background task failed:', error.message);
+                console.warn('choose_important_memories background task failed:', error);
             })
             .finally(() => {
                 chooseImportantMemoriesInFlight = null;
@@ -11088,28 +11109,31 @@ function populateNpcSelectedMemories(baseContext, { deferSelectionJob = false } 
     kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, turnKey });
 }
 
-function publishFinalContextHistoryEntry(entry, { includeUserInput = false } = {}) {
+function publishFinalContextHistoryEntry(entry, { includeUserInput = false, completesUserInput = false, deferFlush = false } = {}) {
     if (!Globals.contextPublicationReady || !entry || (entry.role === 'user' && !includeUserInput)) return;
-    const pending = pendingContextHistoryPublications.get(entry.id);
-    if (pending) {
-        Globals.queueContextUpdate(pending.notification);
-        pendingContextHistoryPublications.delete(entry.id);
-    }
     getNativeBaseContextProjection();
     if (typeof nativeBaseHistoryProjection !== 'function') throw new Error('The native history projector is unavailable.');
     const guidanceKind = ['plot-summary', 'plot-expander'].includes(entry.type) ? entry.type : null;
     const projected = guidanceKind && typeof entry.content === 'string' && entry.content.trim()
         ? { text: entry.content.trim() } : nativeBaseHistoryProjection(entry);
-    if (!projected) return;
     // The current input is task-local during the player's response. Release its
-    // eligible history once a finalized response exists, for later consumers.
-    if (entry.role !== 'user' && deferredContextUserEntry) {
+    // eligible history at the actual primary-response commit, never merely
+    // because an unrelated background entry completed. Prepare both canonical
+    // notifications before attempting either append so a failure retains order.
+    if (completesUserInput && deferredContextUserEntry) {
         const userEntry = deferredContextUserEntry;
+        publishFinalContextHistoryEntry(userEntry, { includeUserInput: true, deferFlush: true });
         deferredContextUserEntry = null;
-        publishFinalContextHistoryEntry(userEntry, { includeUserInput: true });
+    }
+    if (!projected) {
+        if (!deferFlush) flushPendingContextHistoryPublications();
+        return;
     }
     const previous = contextHistoryVersions.get(entry);
-    if (previous?.text === projected.text) return;
+    if (previous?.text === projected.text) {
+        if (!deferFlush) flushPendingContextHistoryPublications();
+        return;
+    }
     const revision = (previous?.revision || 0) + 1;
     const notification = {
         runtimeGeneration: runtimeGenerationId,
@@ -11120,18 +11144,113 @@ function publishFinalContextHistoryEntry(entry, { includeUserInput = false } = {
             : [{ type: 'evidence', evidenceId: entry.id, evidenceKind: projected.evidenceKind,
                 text: projected.text, sourceIds: [entry.id] }]
     };
-    contextHistoryVersions.set(entry, { text: projected.text, revision });
+    contextHistoryVersions.set(entry, { text: projected.text, revision, mode: 'passage',
+        turnToken: Globals.getTurnPromptContext?.()?.turnToken ?? null });
     pendingContextHistoryPublications.set(entry.id, { entry, notification });
-    Globals.queueContextUpdate(notification);
-    pendingContextHistoryPublications.delete(entry.id);
+    if (!deferFlush) flushPendingContextHistoryPublications();
+}
+
+function flushPendingContextMemoryPublications() {
+    if (!Globals.contextPublicationReady) return;
+    for (const [actorId, pending] of pendingContextMemoryPublications) {
+        try {
+            Globals.queueContextUpdate(pending.notification);
+            Globals.releaseContextBeforeChange(pending.capture);
+            Globals.releaseSettledContextOperationReceipt(pending.notification);
+            pendingContextMemoryPublications.delete(actorId);
+        } catch (cause) {
+            const error = new Error(`Memory selection for ${actorId} committed, but its context publication failed: ${cause.message}`, { cause });
+            error.committedOperationId = pending.notification.operationId;
+            error.operationVersion = pending.notification.operationVersion;
+            throw error;
+        }
+    }
+}
+
+function findLatestPlotGuidance(entries, kind) {
+    if (!['plot-summary', 'plot-expander'].includes(kind)) throw new Error(`Unknown native plot guidance kind ${kind}.`);
+    if (!Array.isArray(entries)) return null;
+    for (let index = entries.length - 1; index >= 0; index--) {
+        const entry = entries[index];
+        if (typeof entry?.type !== 'string' || entry.type.trim().toLowerCase() !== kind) continue;
+        const text = (typeof entry.content === 'string' ? entry.content.trim() : '')
+            || (typeof entry.summary === 'string' ? entry.summary.trim() : '');
+        if (text) return { entry, text };
+    }
+    return null;
 }
 
 function flushPendingContextHistoryPublications() {
     if (!Globals.contextPublicationReady) return;
     for (const [id, pending] of pendingContextHistoryPublications) {
         Globals.queueContextUpdate(pending.notification);
+        Globals.releaseContextBeforeChange(pending.capture);
+        Globals.releaseSettledContextOperationReceipt(pending.notification);
         pendingContextHistoryPublications.delete(id);
     }
+}
+
+function prepareContextHistoryCorrections(entries) {
+    if (!Globals.contextPublicationReady) return () => {};
+    flushPendingContextHistoryPublications();
+    getNativeBaseContextProjection();
+    const turnToken = Globals.getTurnPromptContext?.()?.turnToken ?? null;
+    const guidanceCorrections = [];
+    for (const [kind, path] of [['plot-summary', 'plotSummary'], ['plot-expander', 'plotExpander']]) {
+        const previous = findLatestPlotGuidance(chatHistory, kind);
+        if (!previous || !entries.includes(previous.entry)) continue;
+        const identity = { runtimeGeneration: runtimeGenerationId,
+            operationId: IdGenerator.nextSequential('history_guidance_correction'), operationVersion: 'committed' };
+        const removal = { type: 'entity', projection: 'continuity', id: kind, set: [], remove: [path] };
+        const capture = Globals.captureContextBeforeChange({ ...identity, changes: [removal] });
+        guidanceCorrections.push({ kind, previous, identity, removal, capture, notification: null });
+    }
+    const captured = entries.map(entry => {
+        if (typeof entry?.type === 'string'
+            && ['plot-summary', 'plot-expander'].includes(entry.type.trim().toLowerCase())) return { entry };
+        const recorded = contextHistoryVersions.get(entry);
+        const baseline = nativeBaseHistoryProjection.reference(entry);
+        const previous = recorded?.turnToken === turnToken ? recorded
+            : baseline ? { ...baseline, revision: recorded?.revision || 0 } : null;
+        return { entry, previous, sourceContent: entry.content, sourceSummary: entry.summary };
+    }).filter(record => record.previous?.text);
+    return ({ removed = false } = {}) => {
+        for (const record of guidanceCorrections) {
+            if (!record.notification) {
+                const current = findLatestPlotGuidance(chatHistory, record.kind);
+                if (current?.text === record.previous.text) {
+                    Globals.releaseContextBeforeChange(record.capture);
+                    continue;
+                }
+                record.notification = { ...record.identity, changes: current
+                    ? [{ type: 'guidance', guidanceKind: record.kind, sourceId: current.entry.id, text: current.text }]
+                    : [record.removal] };
+            }
+            pendingContextHistoryPublications.set(record.identity.operationId,
+                { notification: record.notification, capture: record.capture });
+        }
+        for (const { entry, previous, sourceContent, sourceSummary } of captured) {
+            if (!removed && entry.content === sourceContent && entry.summary === sourceSummary) continue;
+            const projected = removed || previous.mode !== 'passage' ? null : nativeBaseHistoryProjection(entry);
+            const text = projected?.text || null;
+            if (text === previous.text) continue;
+            // A short quote is a locator, not a second copy of the old passage.
+            // Scene numbers are the native labels already present in the base.
+            const prefix = Array.from(previous.text.split('\n')[0]);
+            const locator = previous.locator || `history beginning “${prefix.slice(0, 64).join('')}${prefix.length > 64 ? '…' : ''}”`;
+            const revision = (previous.revision || 0) + 1;
+            const notification = { runtimeGeneration: runtimeGenerationId,
+                operationId: `history-entry:${entry.id}`, operationVersion: String(revision),
+                changes: [{ type: 'evidence', evidenceId: previous.mode === 'scene'
+                    ? `history-correction:${previous.locator}` : `history-correction:${entry.id}`,
+                    evidenceKind: projected?.evidenceKind || 'published-passage',
+                    text: text ? `History correction to ${locator}:\n${text}` : `Withdraw ${locator}; its source history changed.`,
+                    sourceIds: [entry.id] }] };
+            contextHistoryVersions.set(entry, { text, revision, mode: previous.mode, locator: previous.locator, turnToken });
+            pendingContextHistoryPublications.set(entry.id, { entry, notification });
+        }
+        flushPendingContextHistoryPublications();
+    };
 }
 
 function getNativeBaseContextProjection() {
@@ -11152,6 +11271,9 @@ function getContextEntityReadiness() {
             isEnabled: () => Globals.contextPublicationReady,
             append: input => Globals.queueContextUpdate(input),
             resolveScope: (kind, id) => getNativeBaseContextProjection().resolveReadyScope(kind, id)
+        }).setRelatedCaptureHooks({
+            captureBefore: input => Globals.captureContextBeforeChange(input),
+            releaseBefore: capture => Globals.releaseContextBeforeChange(capture)
         });
     }
     return contextEntityReadiness;
@@ -11199,6 +11321,11 @@ function getBaseContextMaterializer() {
             }
         });
     }
+    Globals.retryPendingContextStages();
+    Globals.retryPendingTonalScaleContextNotification?.();
+    Globals.retryPendingMainQuestContextNotifications?.();
+    contextEntityReadiness?.retryPending();
+    flushPendingContextMemoryPublications();
     flushPendingContextHistoryPublications();
     return baseContextMaterializer;
 }
@@ -11223,7 +11350,9 @@ Globals.getBasePromptContext = prepareBasePromptContext;
 Globals.materializeBasePromptContext = input => getBaseContextMaterializer().materialize(input);
 Globals.captureContextBefore = input => getNativeBaseContextProjection().captureBefore(input);
 Globals.releaseContextBefore = input => getNativeBaseContextProjection().releaseBefore(input);
+Globals.finalizeContextSummary = (projection, id) => getNativeBaseContextProjection().notifySummaryFinalized(projection, id);
 Globals.publishFinalContextHistoryEntry = entry => publishFinalContextHistoryEntry(entry);
+Globals.prepareContextHistoryCorrections = entries => prepareContextHistoryCorrections(entries);
 Globals.holdPendingContextUpdate = input => getContextEntityReadiness().hold(input);
 Globals.registerContextGeneratedEntity = (kind, entity) => {
     const readiness = getContextEntityReadiness();
@@ -11232,6 +11361,8 @@ Globals.registerContextGeneratedEntity = (kind, entity) => {
 Globals.markContextGenerationFailure = error => getContextEntityReadiness().fail(error);
 Globals.discardContextGeneratedEntity = (kind, id) => getContextEntityReadiness().discard(kind, id);
 Globals.publishContextGeneratedEntity = (kind, entity, identity) => getContextEntityReadiness().publish(kind, entity, identity);
+Globals.captureGeneratedEntityRelatedChanges = (kind, id, identity, changes) =>
+    getContextEntityReadiness().captureRelatedChanges(kind, id, identity, changes);
 Globals.runContextGeneration = callback => getContextEntityReadiness().run(callback);
 Globals.isContextEntityPending = (kind, id) => getContextEntityReadiness().isPending(kind, id);
 Globals.resolveContextEntityScope = (kind, id) => getNativeBaseContextProjection().resolveReadyScope(kind, id);
@@ -11251,6 +11382,7 @@ Globals.prepareFactionHousekeepingContext = (previous, next) => {
             ? { type: 'guidance', guidanceKind: 'faction-plan', sourceId: id, text: projection.renderFactionPlan(id) }
             : removed(id)) });
         Globals.releaseContextBeforeChange(capture);
+        Globals.releaseSettledContextOperationReceipt(identity);
     };
 };
 Globals.isContextEntityInstalled = (kind, id, entity) => {
@@ -14485,6 +14617,7 @@ async function createLocationFromEvent({ name, originLocation = null, descriptio
     try {
         await ensureLocationNameAllowed(stub);
     } catch (error) {
+        Globals.markContextGenerationFailure(error);
         console.warn(`Failed to ensure location name for event-created stub ${stub.id}:`, error.message);
     }
 
@@ -14595,7 +14728,9 @@ async function createRegionStubFromEvent(options = {}) {
             exitOptions.vehicleType = resolvedVehicleType;
         }
 
-        return ensureExitConnection(originLocation, targetLocation, exitOptions);
+        const sourceRegionId = findRegionByLocationId(originLocation.id)?.id || null;
+        return commitCurrentRegionConnectionChange(sourceRegionId,
+            () => ensureExitConnection(originLocation, targetLocation, exitOptions));
     };
 
     const existingRegion = findRegionByNameLoose(trimmedName);
@@ -14864,6 +14999,7 @@ async function createRegionStubFromEvent(options = {}) {
     try {
         await ensureLocationNameAllowed(regionEntryStub);
     } catch (error) {
+        Globals.markContextGenerationFailure(error);
         console.warn(`Failed to ensure location name for region stub ${regionEntryStub.id}:`, error.message);
     }
 
@@ -14881,6 +15017,7 @@ async function createRegionStubFromEvent(options = {}) {
         exitOptions.vehicleType = resolvedVehicleType;
     }
 
+    commitCurrentRegionConnectionChange(currentRegion?.id || null, () => {
     if (createOriginExit) {
         ensureExitConnection(originLocation, regionEntryStub, exitOptions);
 
@@ -14927,6 +15064,7 @@ async function createRegionStubFromEvent(options = {}) {
             imageDataUrl: normalizedImageDataUrl || null
         });
     }
+    });
 
     const reusedExisting = Boolean(reuseRegionId && pendingRegionStubs.get(newRegionId)?.entranceStubId !== regionEntryStub.id);
     console.log(`🌐 Created region ${reusedExisting ? 'sibling ' : ''}stub "${regionEntryStub.name}" (${newRegionId}) from event at ${originLocation.name || originLocation.id}.`);
@@ -16379,17 +16517,18 @@ async function finalizeRegionEntry({ stubLocation, entranceLocation, region, ori
             }
             const npc = players.get(npcId);
             if (npc) {
-                try {
-                    npc.setLocation(entranceLocation.id);
-                } catch (error) {
-                    console.warn(`Failed to update NPC ${npcId} location during region entry finalization:`, error.message);
-                }
-            }
-            if (typeof stubLocation.removeNpcId === 'function') {
-                stubLocation.removeNpcId(npcId);
-            }
-            if (typeof entranceLocation.addNpcId === 'function') {
-                entranceLocation.addNpcId(npcId);
+                Player.withNpcPlacementContext(npc, () => {
+                    try {
+                        npc.setLocation(entranceLocation.id);
+                    } catch (error) {
+                        console.warn(`Failed to update NPC ${npcId} location during region entry finalization:`, error.message);
+                    }
+                    if (typeof stubLocation.removeNpcId === 'function') stubLocation.removeNpcId(npcId);
+                    if (typeof entranceLocation.addNpcId === 'function') entranceLocation.addNpcId(npcId);
+                });
+            } else {
+                if (typeof stubLocation.removeNpcId === 'function') stubLocation.removeNpcId(npcId);
+                if (typeof entranceLocation.addNpcId === 'function') entranceLocation.addNpcId(npcId);
             }
         }
     }
@@ -18695,6 +18834,7 @@ async function generateItemsByNames({
             try {
                 await ensureUniqueThingNames({ things: newlyPlacedScenery, location: resolvedLocation, owner, region: resolvedRegion });
             } catch (error) {
+                Globals.markContextGenerationFailure(error);
                 console.warn('Failed to enforce unique thing names for generated items:', error.message);
                 console.warn(error);
             }
@@ -20356,7 +20496,7 @@ function computeConnectedRegionsForRegion(region) {
 
     const currentRegionId = region?.id || regionData?.id || null;
     if (currentRegionId) {
-        for (const pending of pendingRegionStubs.values()) {
+        for (const pending of pendingRegionStubs.adjacentTo(currentRegionId)) {
             if (!pending) continue;
             const sourceMatches = pending.sourceRegionId === currentRegionId
                 || pending.originRegionId === currentRegionId
@@ -21503,6 +21643,7 @@ async function generateNpcFromEvent({
     portraitImageDataUrl = '',
     additionalInstructions = ''
 } = {}) {
+    const generationId = runtimeGenerationId;
     const seedSource = (npc && typeof npc === 'object') ? { ...npc } : {};
     let trimmedName = typeof name === 'string' ? name.trim() : '';
     if (!trimmedName && typeof seedSource.name === 'string') {
@@ -21746,6 +21887,7 @@ async function generateNpcFromEvent({
             attributes[attrName] = mapNpcRatingToValue(rating);
         }
 
+        if (generationId !== runtimeGenerationId) throw createAbortError('Single NPC generation cancelled because the game runtime changed.');
         const npc = new Player({
             ...getPlayerExtensionFieldInputsFromSource(
                 npcData,
@@ -21787,8 +21929,9 @@ async function generateNpcFromEvent({
         const npcLevel = clampLevel(locationBaseLevel + relativeLevel, locationBaseLevel);
         try {
             npc.setLevel(npcLevel);
-        } catch (_) {
-            // ignore failures to adjust level
+        } catch (levelError) {
+            Globals.markContextGenerationFailure(levelError);
+            // Preserve the native generation's existing level-adjustment recovery.
         }
 
         const startingHealthState = applyGeneratedNpcStartingHealth(npc, npcData?.startingHealth || null);
@@ -21913,6 +22056,10 @@ async function generateNpcFromEvent({
 
         return npc;
     })().catch(error => {
+        if (generationId !== runtimeGenerationId) {
+            throw createAbortError('Single NPC generation cancelled because the game runtime changed before installation.');
+        }
+        if (error?.name === 'AbortError') throw error;
         if (isGeneratedNpcTechniqueError(error) || isGeneratedNpcAbilityAttachmentError(error)) throw error;
         Globals.markContextGenerationFailure(error);
         console.warn(`NPC generation failed for ${name}:`, error.message);
@@ -30531,6 +30678,7 @@ async function ensureUniqueThingNames({ things: candidateThings = [], location =
 }
 
 async function regenerateLocationName(location) {
+    const generationId = runtimeGenerationId;
     if (!location || typeof location !== 'object') {
         throw new Error('regenerateLocationName requires a location object.');
     }
@@ -30711,6 +30859,7 @@ async function regenerateLocationName(location) {
     }
 
     if (location && typeof location === 'object') {
+        if (generationId !== runtimeGenerationId) throw createAbortError('Location name regeneration cancelled because the game runtime changed.');
         try {
             location.name = selectedName;
         } catch (error) {
@@ -30864,6 +31013,7 @@ function chooseRegionName({
 }
 
 async function regenerateRegionNames(regions) {
+    const generationId = runtimeGenerationId;
     if (!Array.isArray(regions) || !regions.length) {
         throw new Error('regenerateRegionNames requires a non-empty array of region objects.');
     }
@@ -31001,6 +31151,7 @@ async function regenerateRegionNames(regions) {
 
         usedNames.add(normalizeDuplicateName(entry.region.name));
         usedNames.add(normalizeDuplicateName(selection.selectedName));
+        if (generationId !== runtimeGenerationId) throw createAbortError('Region name regeneration cancelled because the game runtime changed.');
         entry.region.name = selection.selectedName;
 
         results.push({
@@ -31520,6 +31671,7 @@ async function generateSkillsByNames({ skillNames = [], settingDescription }) {
 
 // Function to render location NPC prompt from template
 async function generateLocationNPCs({ location, systemPrompt, generationPrompt, aiResponse, regionTheme, existingLocationsInRegion = [] }) {
+    const generationId = runtimeGenerationId;
     if (config.omit_npc_generation) {
         return [];
     }
@@ -31802,6 +31954,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
                 attributes[attrName] = mapNpcRatingToValue(rating);
             }
 
+            if (generationId !== runtimeGenerationId) throw createAbortError('Location NPC generation cancelled because the game runtime changed.');
             const npc = new Player({
                 ...getPlayerExtensionFieldInputsFromSource(
                     npcData,
@@ -31850,8 +32003,9 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
             const targetLevel = clampLevel(locationBaseLevel + npcRelativeLevel, locationBaseLevel);
             try {
                 npc.setLevel(targetLevel);
-            } catch (_) {
-                // ignore level adjustment failures
+            } catch (levelError) {
+                Globals.markContextGenerationFailure(levelError);
+                // Preserve the native generation's existing level-adjustment recovery.
             }
 
             const startingHealthState = applyGeneratedNpcStartingHealth(npc, npcData?.startingHealth || null);
@@ -31994,6 +32148,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
 
         return created;
     } catch (error) {
+        if (generationId !== runtimeGenerationId || error?.name === 'AbortError') throw error;
         if (isGeneratedNpcTechniqueError(error) || isGeneratedNpcAbilityAttachmentError(error)) throw error;
         Globals.markContextGenerationFailure(error);
         console.warn(`NPC generation skipped for location ${location.id}:`, error.message);
@@ -32004,6 +32159,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
 
 
 async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiResponse, characterConcepts = [], secrets = [] }) {
+    const generationId = runtimeGenerationId;
     if (!region) {
         throw new Error('Region is required for generating region NPCs');
     }
@@ -32282,6 +32438,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
 
             const targetLocation = resolveRegionNpcTargetLocation(npcData);
 
+            if (generationId !== runtimeGenerationId) throw createAbortError('Region NPC generation cancelled because the game runtime changed.');
             const npc = new Player({
                 ...getPlayerExtensionFieldInputsFromSource(
                     npcData,
@@ -32330,8 +32487,9 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
             const npcLevel = clampLevel(baseLevelReference + npcRelativeLevel, baseLevelReference);
             try {
                 npc.setLevel(npcLevel);
-            } catch (_) {
-                // ignore level adjustment failures
+            } catch (levelError) {
+                Globals.markContextGenerationFailure(levelError);
+                // Preserve the native generation's existing level-adjustment recovery.
             }
 
             const startingHealthState = applyGeneratedNpcStartingHealth(npc, npcData?.startingHealth || null);
@@ -32486,7 +32644,9 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
 
         return created;
     } catch (error) {
+        if (generationId !== runtimeGenerationId || error?.name === 'AbortError') throw error;
         if (isGeneratedNpcTechniqueError(error) || isGeneratedNpcAbilityAttachmentError(error)) throw error;
+        Globals.markContextGenerationFailure(error);
         console.warn(`Region NPC generation skipped for region ${region.id}:`, error.message);
         console.debug(error);
         return [];
@@ -35121,6 +35281,7 @@ async function generateThingImage(thing, options = {}) {
 // Function to generate a new location using AI
 async function generateLocationFromPrompt(options = {}) {
     try {
+        const generationId = runtimeGenerationId;
         const {
             stubLocation = null,
             originLocation = null,
@@ -35558,6 +35719,7 @@ async function generateLocationFromPrompt(options = {}) {
             }));
         const aiResponse = locationGeneration.response;
         const suggestedNewExits = filterNewExitSuggestionsToUnknownPlaces(locationGeneration.value.suggestions);
+        if (generationId !== runtimeGenerationId) throw createAbortError('Location generation cancelled because the game runtime changed.');
         const location = Location.commitParsedSnippet(locationGeneration.value.preparedLocation);
         if (locationGeneration.value.factionId !== undefined) location.controllingFactionId = locationGeneration.value.factionId;
 
@@ -35568,8 +35730,10 @@ async function generateLocationFromPrompt(options = {}) {
         try {
             await ensureLocationNameAllowed(location);
         } catch (error) {
+            Globals.markContextGenerationFailure(error);
             console.warn(`Failed to ensure location name for generated location ${location.id}:`, error.message);
         }
+        if (generationId !== runtimeGenerationId) throw createAbortError('Location generation cancelled because the game runtime changed during name finalization.');
 
         console.log(`🏗️  Successfully generated location: ${location.name || location.id}`);
 
@@ -35598,6 +35762,7 @@ async function generateLocationFromPrompt(options = {}) {
         };
 
         const [generatedThings = [], generatedNpcs = []] = await runLocationPopulationTasks(generateThings, generateNpcs);
+        if (generationId !== runtimeGenerationId) throw createAbortError('Location generation cancelled because the game runtime changed during population.');
 
         const newlyCreatedStubs = [];
 
@@ -36830,6 +36995,7 @@ function generateRegionStubId(name) {
 
 async function generateRegionExitStubs({
     region,
+    generationId = runtimeGenerationId,
     stubMap,
     settingDescription,
     regionAverageLevel,
@@ -36872,6 +37038,7 @@ async function generateRegionExitStubs({
     }
 
     for (const definition of definitions) {
+        if (generationId !== runtimeGenerationId) throw createAbortError('Region exit stub generation cancelled because the game runtime changed.');
         const normalizedExitName = normalizeRegionLocationName(definition.exitLocation);
         let sourceLocation = stubMap.get(normalizedExitName) || null;
         if (!sourceLocation) {
@@ -36916,6 +37083,7 @@ async function generateRegionExitStubs({
             }
             await connectExistingRegion({
                 region,
+                generationId,
                 sourceLocation,
                 existingRegion,
                 definition
@@ -37054,8 +37222,10 @@ async function generateRegionExitStubs({
         try {
             await ensureLocationNameAllowed(regionEntryStub);
         } catch (error) {
+            Globals.markContextGenerationFailure(error);
             console.warn(`Failed to ensure location name for region entry stub ${regionEntryStub.id}:`, error.message);
         }
+        if (generationId !== runtimeGenerationId) throw createAbortError('Region exit stub generation cancelled because the game runtime changed during name finalization.');
 
         const stubAliases = new Set([
             normalizeRegionLocationName(regionEntryStub.name),
@@ -37068,6 +37238,7 @@ async function generateRegionExitStubs({
         });
 
         const exitDescription = `${definition.name}`;
+        commitCurrentRegionConnectionChange(region.id, () => {
         ensureExitConnection(sourceLocation, regionEntryStub, {
             description: exitDescription,
             bidirectional: false,
@@ -37095,6 +37266,7 @@ async function generateRegionExitStubs({
             createdAt: new Date().toISOString(),
             controllingFactionId: controllingFactionResolution.id
         });
+        });
 
         console.log(`🌐 Created pending region stub for "${regionEntryStub.name || definition.name}" linked to ${region.name}.`);
     }
@@ -37102,6 +37274,7 @@ async function generateRegionExitStubs({
 
 async function generateVehicleStubs({
     region,
+    generationId = runtimeGenerationId,
     stubMap,
     settingDescription,
     regionAverageLevel,
@@ -37118,6 +37291,7 @@ async function generateVehicleStubs({
     if (!definitions.length) {
         return;
     }
+    if (generationId !== runtimeGenerationId) throw createAbortError('Vehicle stub generation cancelled because the game runtime changed.');
 
     const normalizeName = (value) => normalizeRegionLocationName(value);
 
@@ -37368,8 +37542,10 @@ async function generateVehicleStubs({
                 try {
                     await ensureLocationNameAllowed(vehicleLocation);
                 } catch (error) {
+                    Globals.markContextGenerationFailure(error);
                     console.warn(`Failed to ensure location name for vehicle stub ${vehicleLocation.id}:`, error.message);
                 }
+                if (generationId !== runtimeGenerationId) throw createAbortError('Vehicle stub generation cancelled because the game runtime changed during name finalization.');
             }
 
             const vehicleNameAliases = new Set([
@@ -37493,6 +37669,7 @@ async function generateVehicleStubs({
 
 async function connectExistingRegion({
     region,
+    generationId = runtimeGenerationId,
     sourceLocation,
     existingRegion,
     definition
@@ -37506,6 +37683,7 @@ async function connectExistingRegion({
         sourceLocation,
         targetRegion: existingRegion
     });
+    if (generationId !== runtimeGenerationId) throw createAbortError('Existing region connection cancelled because the game runtime changed.');
 
     const candidateLocations = Array.isArray(existingRegion.locationIds)
         ? existingRegion.locationIds
@@ -37619,6 +37797,7 @@ function parseRegionEntranceResponse(xmlSnippet) {
 
 async function instantiateRegionLocations({
     region,
+    generationId = runtimeGenerationId,
     themeHint,
     regionAverageLevel,
     settingDescription,
@@ -37626,6 +37805,9 @@ async function instantiateRegionLocations({
     predefinedExitDefinitions = null,
     predefinedVehicleDefinitions = null
 }) {
+    const assertCurrentGeneration = () => {
+        if (generationId !== runtimeGenerationId) throw createAbortError('Region location instantiation cancelled because the game runtime changed.');
+    };
     const stubMap = new Map();
     const createdLocationIds = new Set();
 
@@ -37706,6 +37888,7 @@ async function instantiateRegionLocations({
     };
 
     for (const location of Array.isArray(preservedLocations) ? preservedLocations : []) {
+        assertCurrentGeneration();
         if (!location || !location.id || location.stubMetadata?.isRegionEntryStub) {
             continue;
         }
@@ -37722,6 +37905,7 @@ async function instantiateRegionLocations({
     }
 
     for (const blueprint of region.locationBlueprints) {
+        assertCurrentGeneration();
         const stubDescription = typeof blueprint.description === 'string' ? blueprint.description.trim() : '';
         const stubShortDescription = typeof blueprint.shortDescription === 'string' && blueprint.shortDescription.trim()
             ? blueprint.shortDescription.trim()
@@ -37807,6 +37991,7 @@ async function instantiateRegionLocations({
             createdLocationIds.add(stub.id);
 
             await ensureLocationNameAllowed(stub);
+            assertCurrentGeneration();
         }
 
         registerStubAliases(stub, [blueprint.name, ...(Array.isArray(blueprint.aliases) ? blueprint.aliases : [])]);
@@ -37956,19 +38141,23 @@ async function instantiateRegionLocations({
 
     await generateRegionExitStubs({
         region,
+        generationId,
         stubMap,
         settingDescription,
         regionAverageLevel,
         predefinedDefinitions: predefinedExitDefinitions
     });
+    assertCurrentGeneration();
 
     await generateVehicleStubs({
         region,
+        generationId,
         stubMap,
         settingDescription,
         regionAverageLevel,
         predefinedDefinitions: predefinedVehicleDefinitions
     });
+    assertCurrentGeneration();
 
     stubMap.createdLocationIds = createdLocationIds;
     return stubMap;
@@ -38368,6 +38557,7 @@ async function generateRegionFromPrompt(options = {}) {
         }
         const region = new Region({ ...regionData, averageLevel: regionAverageLevel, controllingFactionId: factionResolution.id });
         await ensureRegionNameAllowed(region);
+        if (generationId !== runtimeGenerationId) throw createAbortError('Region generation cancelled because the game runtime changed after name finalization.');
         regions.set(region.id, region);
             Globals.registerContextGeneratedEntity('region', region);
         report('region:parse', { message: 'Interpreting region blueprint...' });
@@ -38379,6 +38569,7 @@ async function generateRegionFromPrompt(options = {}) {
             report('region:instantiate', { message: 'Placing region locations...' });
             stubMap = await instantiateRegionLocations({
                 region,
+                generationId,
                 themeHint,
                 regionAverageLevel,
                 settingDescription,
@@ -38400,6 +38591,7 @@ async function generateRegionFromPrompt(options = {}) {
             generationPrompt,
             aiResponse
         });
+        if (generationId !== runtimeGenerationId) throw createAbortError('Region generation cancelled because the game runtime changed during entrance selection.');
         report('region:entrance', { message: 'Selecting region entrance...' });
         const entranceLocationId = entranceInfo.locationId || null;
         if (!region.entranceLocationId && entranceLocationId) {

@@ -136,6 +136,10 @@ ai:
   # Clear or update this capability when an override changes the endpoint.
   shared_prefix_cache: null
 
+  # Show a nonterminal error window when Strata cache provenance is uncertain.
+  # Both modes accept a cache miss; false reports provenance issues only in logs.
+  strata_cache_guard: false
+
   # A nonblank startup path makes the game start and own that local llama.cpp
   # process during server startup, independently of either image-handoff flag.
   # Termination mode additionally stops it while ComfyUI renders and restarts it

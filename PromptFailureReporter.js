@@ -7,6 +7,20 @@ const PromptAuditLog = require('./PromptAuditLog.js');
 const context = new AsyncLocalStorage();
 const metadataAliasContext = new AsyncLocalStorage();
 
+function errorStacks(error) {
+    const stacks = [];
+    const seen = new Set();
+    const collect = current => {
+        if (!current || seen.has(current)) return;
+        seen.add(current);
+        stacks.push(current.stack || current.message || String(current));
+        collect(current.cause);
+        for (const nested of Array.isArray(current.errors) ? current.errors : []) collect(nested);
+    };
+    collect(error);
+    return stacks;
+}
+
 class PromptFailureReporter {
     static current(metadataLabel) {
         const owner = context.getStore();
@@ -85,20 +99,14 @@ class PromptFailureReporter {
 
     static report(error, owner = context.getStore()) {
         if (!owner || owner.reported || this.isCancellation(error)) return;
-        PromptAuditLog.recordFailure(error, { phase: 'terminal', propagated: true, terminal: true });
+        PromptAuditLog.recordFailure(error, { phase: 'terminal', metadataLabel: owner.metadataLabel, propagated: true, terminal: true });
         owner.reported = true;
-        const causes = [];
-        const seen = new Set();
-        for (let cause = error; cause && !seen.has(cause); cause = cause.cause) {
-            seen.add(cause);
-            causes.push(cause.stack || cause.message || String(cause));
-        }
         const payload = {
             id: owner.id,
             metadataLabel: owner.metadataLabel,
             kind: owner.kind,
             message: error?.message || String(error),
-            stack: [...causes, ...owner.toolErrors].join('\n\nCaused by:\n'),
+            stack: [...errorStacks(error), ...owner.toolErrors].join('\n\nCaused by:\n'),
             transportAttempts: owner.transportAttempts,
             validationRetries: owner.validationRetries,
             toolCalls: owner.toolCalls ? { ...owner.toolCalls } : null,
@@ -109,6 +117,42 @@ class PromptFailureReporter {
         }
         // Use the same global audience as prompt_progress. Notifications are transient.
         Globals.realtimeHub?.emit(null, 'prompt_failed', payload);
+    }
+
+    static reportIndependent(error, { metadataLabel = 'turn_postprocessing', kind = 'gameplay' } = {}) {
+        const existing = this.getFailure(error);
+        if (existing) {
+            if (error && typeof error === 'object' && Object.isExtensible(error) && !error.promptFailure) {
+                Object.defineProperty(error, 'promptFailure', { value: existing, configurable: true });
+            }
+            return existing;
+        }
+        if (this.isCancellation(error)) return null;
+        this.report(error, {
+            id: IdGenerator.nextSequential('prompt_failure'), metadataLabel, kind,
+            reported: false, transportAttempts: null, validationRetries: null,
+            toolCalls: null, toolErrors: []
+        });
+        return this.getFailure(error);
+    }
+
+    // Cache diagnostics have their own identity and never settle a prompt owner.
+    static reportRecoverable(error, { metadataLabel = 'strata_cache', kind = 'cache' } = {}) {
+        const payload = {
+            id: IdGenerator.nextSequential('cache_error'),
+            metadataLabel,
+            kind,
+            recoverable: true,
+            message: error?.message || String(error),
+            stack: errorStacks(error).join('\n\nCaused by:\n'),
+            serverTime: new Date().toISOString()
+        };
+        try { Globals.realtimeHub?.emit(null, 'prompt_failed', payload); }
+        catch (notificationError) {
+            console.error('Failed to broadcast recoverable cache diagnostic:',
+                notificationError?.stack || notificationError?.message || String(notificationError));
+        }
+        return payload;
     }
 
     static transportAttempt(metadataLabel) {

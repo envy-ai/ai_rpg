@@ -17,6 +17,7 @@ function routeFor(items) {
     assert.ok(start >= 0 && end > start);
     let handler;
     const context = { app: { put(_path, fn) { handler = fn; } }, things: items, Thing, ItemCatalogue, CanonicalItemFamilyService,
+        withRewardGameplayOperation: handler => handler,
         thingMutationService: new ThingMutationService(), validateHiddenDiscoveryPair,
         extractThingBooleanFlagsFromPayload: () => ({}), getRegisteredThingPayloadFields: () => [],
         extractRegisteredThingPayloadFieldValues: () => ({ values: {}, shouldClearSlot: false }),

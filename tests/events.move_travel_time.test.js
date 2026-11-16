@@ -24,7 +24,9 @@ function createMoveFixture({
         vehicleInfo: null
     };
     const player = {
+        id: 'player_1', name: 'Traveler',
         isNPC: false,
+        getPartyMembers: () => [],
         currentLocation: originLocation.id,
         setLocation(locationId) {
             this.currentLocation = typeof locationId === 'object' ? locationId.id : locationId;
@@ -49,6 +51,7 @@ function createMoveFixture({
     Globals.processedMove = false;
 
     Events.initialize({
+        players: new Map([[player.id, player]]),
         getConfig: () => ({ omit_npc_generation: true }),
         getCurrentPlayer: () => player,
         Location: {

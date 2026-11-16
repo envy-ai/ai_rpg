@@ -128,3 +128,11 @@ when needed; the broad lookup never substitutes for those selected facts.
 `renderSelectedCatalogueTechniqueDetails(ids,{definitions?})` renders only selected definitions through the native `compactTechniqueCatalogue` projection and existing nested XML renderer. Details contain the latest canonical mechanics and exclude historical revisions, artwork, provenance and managed policy snapshots. The optional definitions snapshot lets callers pin exactly the revisions supplied to the model.
 
 Ability attachment lookup accepts catalogue identities independently of current ownership/discipline access because an ability status may grant source-bound access. Selection supplies facts without granting, executing or modifying anything. The ability authoring layer owns selected-grant and captured-revision validation; ordinary manual DTOs retain the native domain contract. See [AbilityAttachmentAuthoring](AbilityAttachmentAuthoring.md).
+
+Ability attachment authoring also uses `renderSelectedCatalogueTechniqueDetails`
+for a targeted follow-up when a valid referenced ID was missed by the initial
+lookup. Only the exact referenced entry and its current revision are supplied.
+The model explicitly confirms reuse by retaining that exact ID in its corrected
+attachment after reviewing identity and relevance, or declines by removing it.
+This is read-only detail lookup inside the current correction conversation, not
+a catalogue mutation or a base-context refresh.

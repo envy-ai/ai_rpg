@@ -32,7 +32,7 @@ function registerDeleteRoute({ history, sceneSummaries }) {
         currentPlayer: null,
         scope: { markLargeItemDeliveryChatDirty() {} },
         withRewardGameplayOperation: handler => handler,
-        Globals: { getSceneSummaries: () => sceneSummaries },
+        Globals: { getSceneSummaries: () => sceneSummaries, prepareContextHistoryCorrections: () => () => {} },
         findDeletedCoveredSceneSummaryEntryIds,
         console: { warn() {} },
         findChatEntryIndexById(id) {

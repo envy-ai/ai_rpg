@@ -8,6 +8,8 @@ const { load } = require('js-yaml');
 const axios = require('axios');
 const Globals = require('../Globals.js');
 const LLMClient = require('../LLMClient.js');
+// Each fixture creates an independent mocked provider session.
+test.afterEach(() => LLMClient.resetModelSwitchTracking());
 
 function makeTempBaseDir(label) {
     const tmpRoot = path.resolve(__dirname, '..', 'tmp');

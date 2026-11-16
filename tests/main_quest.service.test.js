@@ -11,7 +11,7 @@ const stageXml = n => Array.from({ length: n }, (_, index) =>
     `<stage><title>S${index + 1}</title><outline>O${index + 1}</outline><exitCondition>E${index + 1}</exitCondition></stage>`).join('');
 const detail = tag => `<${tag}><objective>Do stage work.</objective><hiddenDirection>Secret.</hiddenDirection><hooks><hook>A hook.</hook></hooks></${tag}>`;
 
-function harness({ config = {}, responses = {}, beforePrompt = async () => {}, createQuestOperation = work => work(), beforeStageProse = () => {}, assertCurrent = () => {}, withContextUpdates = undefined } = {}) {
+function harness({ config = {}, responses = {}, beforePrompt = async () => {}, createQuestOperation = work => work(), beforeStageProse = () => {}, assertCurrent = () => {}, withContextUpdates = undefined, prepareCompletedTurnContext = undefined, getTurnToken = undefined } = {}) {
     const quests = new Map();
     const player = { id: 'player', name: 'Baato' };
     const queues = Object.fromEntries(Object.entries(responses).map(([key, list]) => [key, [...list]]));
@@ -25,7 +25,7 @@ function harness({ config = {}, responses = {}, beforePrompt = async () => {}, c
     const stageProse = [];
     const stageQuestRequests = [];
     const runtime = Service.createMainQuestRuntime({
-        assertCurrent, withContextUpdates,
+        assertCurrent, withContextUpdates, prepareCompletedTurnContext, getTurnToken,
         getConfig: () => ({ main_quest: { stage_count: 3, full_check_interval: 2, ...config } }),
         getPlayer: () => player,
         getWorldMinute: () => worldMinute,
@@ -583,4 +583,68 @@ test('serialized main quest operations retain native errors through the context 
         await assert.rejects(h.runtime.abandon(), /no active main quest/i);
         assert.deepEqual(events, ['before', 'after']);
     } finally { MainQuest.clear(); }
+});
+
+test('stage quest accepted during runCheck survives a later prose storage failure', async () => {
+    let failProse = false;
+    const h = harness({ beforeStageProse: () => { if (failProse) throw new Error('prose storage failed'); }, responses: {
+        'main-quest-generate': [generate()], 'main-quest-stage': [stage(), stage()],
+        'main-quest-check': ['<mainQuestCheck><progress>stage-complete</progress><stageOutcome>Resolved.</stageOutcome></mainQuestCheck>']
+    } });
+    const mainQuest = await h.runtime.start({});
+    failProse = true;
+    await assert.rejects(h.runtime.runCheck({ reason: 'manual' }), /prose storage failed/);
+    assert.equal(mainQuest.currentStageIndex, 1);
+    assert.ok(mainQuest.currentStage.questId);
+    assert.ok(h.quests.has(mainQuest.currentStage.questId));
+});
+
+test('prominence publication runs only at thresholds and retries failure without advancing twice', async () => {
+    let prepares = 0, publications = 0, fail = true;
+    const h = harness({ responses: { 'main-quest-generate': [generate()], 'main-quest-stage': [stage()] },
+        prepareCompletedTurnContext: quest => {
+            prepares++;
+            const before = quest.turnsSinceProgress;
+            return () => { publications++; assert.equal(quest.turnsSinceProgress, before + 1); if (fail) { fail = false; throw new Error('publish failed'); } };
+        } });
+    const quest = await h.runtime.start({});
+    for (let n = 1; n <= 5; n++) h.runtime.noteCompletedTurn();
+    assert.equal(prepares, 0);
+    assert.throws(() => h.runtime.noteCompletedTurn(), /publish failed/);
+    assert.equal(quest.turnsSinceProgress, 6);
+    assert.deepEqual(h.runtime.noteCompletedTurn(), { reason: 'interval', signal: null });
+    assert.equal(quest.turnsSinceProgress, 6);
+    assert.equal(prepares, 1); assert.equal(publications, 2);
+    for (let n = 7; n <= 14; n++) h.runtime.noteCompletedTurn();
+    assert.equal(prepares, 1);
+    h.runtime.noteCompletedTurn();
+    assert.equal(quest.turnsSinceProgress, 15);
+    assert.equal(prepares, 2); assert.equal(publications, 3);
+});
+
+test('completed turn receipt prevents duplicate increments but accepts the next turn', async () => {
+    let turn = 'turn_1';
+    const h = harness({ getTurnToken: () => turn, responses: { 'main-quest-generate': [generate()], 'main-quest-stage': [stage()] } });
+    const quest = await h.runtime.start({});
+    const first = h.runtime.noteCompletedTurn();
+    assert.equal(quest.turnsSinceProgress, 1);
+    assert.deepEqual(h.runtime.noteCompletedTurn(), first);
+    assert.equal(quest.turnsSinceProgress, 1);
+    turn = 'turn_2';
+    h.runtime.noteCompletedTurn();
+    assert.equal(quest.turnsSinceProgress, 2);
+});
+
+test('serialized quest mutation flushes pending prominence before changing the quest', async () => {
+    let attempts = 0;
+    const h = harness({ responses: { 'main-quest-generate': [generate()], 'main-quest-stage': [stage()] },
+        prepareCompletedTurnContext: () => () => { attempts++; assert.ok(MainQuest.getActive()); if (attempts < 3) throw new Error('publication pending'); } });
+    const quest = await h.runtime.start({});
+    for (let n = 1; n <= 5; n++) h.runtime.noteCompletedTurn();
+    assert.throws(() => h.runtime.noteCompletedTurn(), /publication pending/);
+    await assert.rejects(h.runtime.abandon(), /publication pending/);
+    assert.equal(MainQuest.getActive(), quest);
+    await h.runtime.abandon();
+    assert.equal(attempts, 3);
+    assert.equal(MainQuest.getActive(), null);
 });

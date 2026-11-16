@@ -39,7 +39,8 @@ reported explicitly.
 The lifecycle holds one existing exclusive gate across save, GPU shrink, the
 whole image batch, ComfyUI cleanup, GPU reserve restoration, and disk restoration.
 Cancelled or failed renders still attempt recovery, preserving all independent
-errors. Restoration neither reacquires the gate nor starts a model. A manually
+render/GPU/runtime errors. Cache persistence errors are visible recoverable diagnostics.
+Restoration neither reacquires the gate nor starts a model. A manually
 switched-off model retains the existing render-only path.
 
 The client uses root `POST /slots/0?action=save|restore` with `{filename}` and the
@@ -63,7 +64,14 @@ a cache hit. This is established from native source, not a live model probe.
 Only the installed typed native refusal `HTTP 400`, `error.kind: "invalid"`,
 `error.message: "no complete session to save"`, without `published: true`, means
 no held snapshot exists. The lifecycle logs that explicit outcome and continues.
-Every other refusal blocks rendering. Once SAVE is dispatched, image cancellation
+Other persistence failures throw typed `STRATA_CONTEXT_CACHE_ERROR` errors with
+original causes. `cacheError(cause, message?)` creates that wrapper and
+`isRecoverableError(error)` rejects wrapped cancellation and runtime-identity
+failures. The owning LLM/image lifecycle reports recoverable cache errors and
+continues with a cache miss, rather than restoring an unverified receipt. Runtime
+identity failures carry `STRATA_CONTEXT_CACHE_RUNTIME_IDENTITY` and still fail
+the operation. File, path, byte and ownership checks are never relaxed.
+Once SAVE is dispatched, image cancellation
 does not abort that bounded request, allowing its acknowledgement to determine
 whether recovery is needed. Recovery ignores a cancelled image signal and uses
 bounded requests. Original errors remain in causes or an AggregateError.

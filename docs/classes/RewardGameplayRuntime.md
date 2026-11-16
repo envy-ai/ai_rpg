@@ -10,3 +10,11 @@ The host installs `scope.withRewardGameplayOperation`, `runRewardGameplayOperati
 
 
 HTTP responses reconcile newly created delivery choices before JSON is sent. A cached reconciliation avoids repeated whole-history validation when delivery linkage has not changed. Native tracked actor-memory/continuity continuations retain the admitted operation through settlement, even after the connection finishes; external requests reject native background busy state before registering themselves. World replacement invalidates/cancels and drains through its separate lifecycle lease.
+
+Tracked HTTP settlement failures are reported through the existing independent
+`turn_postprocessing` gameplay failure window before propagating, including when
+the HTTP response has already finished. The original exception, cause chain and
+AggregateError members remain available. Already-reported prompt failures retain
+their original identity, and explicit cancellation does not open a failure window.
+Synchronous player-action event failures reach the chat error response before a
+successful completion is sent; committed world changes are not rolled back.

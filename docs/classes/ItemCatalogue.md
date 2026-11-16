@@ -14,6 +14,8 @@ Legacy Thing metadata may store value or weight as a display-formatted number su
 
 Registered construction tracks a provisional definition. Save capture retains current live definitions; normal deletion retains the final definition. Accepted replacement retains the old definition before tracking the replacement. Provisional snapshots superseded during initial generation are discarded. Rollback deletion uses `delete({ remember: false })` and removes unretained orphan definitions. Validation candidates never enter the catalogue. No recurring gameplay scans or LLM calls are added.
 
+Blueprint projection requests static field metadata through `ThingFieldRegistry.getFields({}, { resolveDynamicText: false })`. It needs field names/storage rather than descriptive text, so construction, hydration and capture do not evaluate mod description/XML-placeholder providers. Schema consumers retain the registry's default dynamic descriptions. See [ThingFieldRegistry](ThingFieldRegistry.md).
+
 ## API and saves
 
 `validateThing(thing)` performs pure blueprint preflight without IDs or catalogue changes. Candidate preparation and live replacement use it before mutation. `remember(thing, { retain })`, `capture(iterableOrMap)`, `forget(thing)`, `getById(id)`, `getByName(name)`, `getAll()`, `toJSON()`, `validateState(payload)`, `hydrate(payload)` and `clear()` own the catalogue. `itemCatalogue.json` contains `{ version: 3, definitions: [...], families: [...], migrationDraft }`; versions 1 and 2 remain readable, with saved IDs preserved. Missing legacy files initialize empty and loaded live items seed observed records. Present malformed data fails explicitly before world replacement. Definitions and families survive with no remaining instances.

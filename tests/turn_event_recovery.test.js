@@ -6,7 +6,7 @@ const TurnEventRecovery = require('../TurnEventRecovery.js');
 const VehicleInfo = require('../VehicleInfo.js');
 const { createPlayerActionInvalidVehicleRouteError, shouldPropagatePlayerActionEventCheckError } = require('../api.js');
 const Utils = require('../Utils.js');
-const { collectPlayerActionAutomaticPartyMembers, movePlayerActionAccompanyingCharacters } = require('../PlayerActionCompanions.js');
+const { collectPlayerActionAutomaticPartyMembers, movePlayerActionAccompanyingCharacters, snapshotPlayerMovementParticipants } = require('../PlayerActionCompanions.js');
 
 function makeMovementHarness(answer, { travelTimeMinutes = 0, autosaveName = 'starting-save' } = {}) {
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
@@ -176,7 +176,7 @@ function makeTravelHarness({ tinyBrain = false, playerDestination = 'Inn', sameD
         buildVehicleArrivalMatchRecord: () => ({}),
         vehicleArrivalMatchesDestinationRecord: () => false,
         resolveActiveVehicleLabelForLocation: location => location?.isVehicle ? 'Gondola' : null,
-        collectPlayerActionAutomaticPartyMembers, movePlayerActionAccompanyingCharacters,
+        collectPlayerActionAutomaticPartyMembers, movePlayerActionAccompanyingCharacters, snapshotPlayerMovementParticipants,
         assertMovementGraphIntegrity: () => {},
         maybeBackfillRegionExitTravelTimesForArrival: () => { throw new Error('Time-skips must not backfill a vehicle route'); },
         findRegionByLocationId: () => null, backfillRegionExitTravelTimes: () => {},

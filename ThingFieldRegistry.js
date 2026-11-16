@@ -49,10 +49,13 @@ class ThingFieldRegistry {
             : () => Globals.modExtensionRegistry || null;
     }
 
-    getFields(filter = {}) {
+    getFields(filter = {}, { resolveDynamicText = true } = {}) {
+        if (typeof resolveDynamicText !== 'boolean') {
+            throw new TypeError('ThingFieldRegistry.getFields resolveDynamicText must be a boolean. Use true to resolve text providers or false to retain static text.');
+        }
         const registry = this.getModExtensionRegistry();
         const extensionFields = registry && typeof registry.getEntityFields === 'function'
-            ? registry.getEntityFields('thing')
+            ? registry.getEntityFields('thing', { resolveDynamicText })
             : [];
         const fields = [
             ...BUILTIN_FIELDS.map(field => ({ ...field, aliases: [...(field.aliases || [])], builtIn: true })),
