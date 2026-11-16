@@ -300,7 +300,7 @@ test('disk snapshot stays inside exclusive gate across the complete image handof
     assert.deepEqual(events, ['enter', 'save', 'shrink', 'render', 'cleanup', 'reserve', 'restore', 'exit']);
     await run();
     assert.equal(filenames[0], filenames[1]);
-    assert.match(filenames[0], /^strata_image_cache_\d+\.bin$/);
+    assert.equal(filenames[0], require('../StrataImageContextCache.js').installationFilename);
 });
 
 test('disk handoff restores saved snapshot after cancellation and preserves recovery failures', async () => {

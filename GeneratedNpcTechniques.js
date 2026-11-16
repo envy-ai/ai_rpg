@@ -97,6 +97,9 @@ async function initializeGeneratedNpcTechniquesForGameplay(actors, options) {
     } catch (error) {
         const promptFailure = PromptFailureReporter.getFailure(error);
         if (PromptFailureReporter.isCancellation(error) || promptFailure?.metadataLabel !== 'starting_techniques') throw error;
+        // An owning native creation cohort must not publish this actor as fully
+        // initialized when its requested technique program did not commit.
+        require('./Globals.js').markContextGenerationFailure?.(error);
         // The prompt reporter already emitted the full stack to the client and
         // turn audit. Keep this failure visible in server logs as gameplay proceeds.
         console.error('Starting-technique prompt failed; initialization remains incomplete and gameplay will continue:', error);

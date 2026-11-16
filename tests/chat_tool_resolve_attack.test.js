@@ -30,6 +30,7 @@ function makeRuntime({ firstResponse, resolveAttack, capturedMessagesByRound, ch
         findRegionByLocationId: () => null,
         resolveAttack,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
             ...require('./helpers/llmClientRuntimeFixture.js'),
             assertTinyBrainAllowedToolNames: () => {},
             getTinyBrainToolChoice: () => null,

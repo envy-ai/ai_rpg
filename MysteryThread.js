@@ -1,4 +1,5 @@
 const IdGenerator = require('./IdGenerator.js');
+const Globals = require('./Globals.js');
 
 const VALID_STATUSES = new Set(['active', 'inactive', 'concluded']);
 
@@ -35,6 +36,13 @@ function normalizeStringList(values, label) {
   return normalized;
 }
 
+function requireStringList(values, label) {
+  if (!Array.isArray(values) || values.some(value => typeof value !== 'string')) {
+    throw new TypeError(`MysteryThread ${label} must be an array of strings; remove non-text entries.`);
+  }
+  return values;
+}
+
 function normalizeKeys(values) {
   const keys = [];
   const seen = new Set();
@@ -61,6 +69,44 @@ function normalizeStatus(value) {
 class MysteryThread {
   static #instances = new Map();
   static #indexByKey = new Map();
+  #contextMutationVersion = 0;
+  #pendingContextNotification = null;
+
+  #retryContextNotification() {
+    const pending = this.#pendingContextNotification;
+    if (!pending) return;
+    try {
+      Globals.queueContextUpdate(pending.input);
+      Globals.releaseContextBeforeChange(pending.capture);
+      this.#pendingContextNotification = null;
+    } catch (cause) {
+      const error = new Error(`Mystery thread ${this.id} committed, but its context notification failed: ${cause.message}`, { cause });
+      error.committedOperationId = pending.input.operationId;
+      throw error;
+    }
+  }
+
+  #commitContextChange(mutator) {
+    this.#retryContextNotification();
+    if (!Globals.contextPublicationReady || MysteryThread.getById(this.id) !== this) return mutator();
+    const version = this.#contextMutationVersion + 1;
+    const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: `mystery_thread:${this.id}`, operationVersion: String(version),
+      changes: [{ type: 'entity', projection: 'mystery', id: this.id,
+        set: [
+          { path: 'name', value: 'changed' }, { path: 'status', value: 'changed' },
+          { path: 'summary', value: 'changed' }, { path: 'constraints', value: [] },
+          { path: 'boxes', value: [] }, { path: 'capacity', value: 0 }
+        ] }] };
+    const capture = Globals.captureContextBeforeChange(input);
+    let result;
+    try { result = mutator(); }
+    catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+    this.#contextMutationVersion = version;
+    this.#pendingContextNotification = { input, capture };
+    this.#retryContextNotification();
+    return result;
+  }
 
   constructor(options = {}) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -116,6 +162,13 @@ class MysteryThread {
       return null;
     }
     return MysteryThread.getAll().find(thread => thread.boxIds.includes(normalizedId)) || null;
+  }
+
+  /** Notify the one existing thread whose rendered box component is affected. */
+  static withBoxContextMutation(boxId, mutator) {
+    if (typeof mutator !== 'function') throw new TypeError('Box context mutation needs a callback.');
+    const thread = MysteryThread.getContainingBox(boxId);
+    return thread ? thread.#commitContextChange(mutator) : mutator();
   }
 
   static getActive({ max = Infinity } = {}) {
@@ -216,45 +269,50 @@ class MysteryThread {
     boxId = null,
     boxIds = null
   } = {}) {
-    const normalizedName = normalizeText(name);
-    if (normalizedName) {
-      this.name = normalizedName;
-    }
-
-    if (status !== null && status !== undefined) {
-      this.status = normalizeStatus(status);
-    }
-
-    this.keys = normalizeKeys([
-      this.name,
-      ...this.keys,
-      ...(Array.isArray(keys) ? keys : [])
-    ]);
-
-    if (typeof summary === 'string') {
-      const normalizedSummary = normalizeText(summary);
-      if (normalizedSummary) {
-        this.summary = normalizedSummary;
+    for (const [field, value] of Object.entries({ name, status, summary })) {
+      if (value !== null && typeof value !== 'string') {
+        throw new TypeError(`MysteryThread ${field} must be a string or null; supply text or omit it.`);
       }
     }
-
-    if (constraints !== null && constraints !== undefined) {
-      this.constraints = normalizeStringList(constraints, 'constraints');
+    requireStringList(keys, 'keys');
+    if (boxIds !== null) requireStringList(boxIds, 'boxIds');
+    if (constraints !== null) requireStringList(constraints, 'constraints');
+    if (boxId !== null && typeof boxId !== 'string') {
+      throw new TypeError('MysteryThread boxId must be a string or null; use an exact box ID.');
     }
+    const normalizedName = normalizeText(name);
+    const nextName = normalizedName || this.name;
+    const nextStatus = status !== null && status !== undefined ? normalizeStatus(status) : this.status;
+    const nextKeys = normalizeKeys([
+      nextName,
+      ...this.keys,
+      ...keys
+    ]);
+    const normalizedSummary = typeof summary === 'string' ? normalizeText(summary) : '';
+    const nextSummary = normalizedSummary || this.summary;
+    const nextConstraints = constraints !== null && constraints !== undefined
+      ? normalizeStringList(constraints, 'constraints') : this.constraints;
 
     const nextBoxIds = [...this.boxIds];
-    if (Array.isArray(boxIds)) {
+    if (boxIds !== null) {
       nextBoxIds.push(...boxIds);
     }
     const singleBoxId = normalizeText(boxId);
     if (singleBoxId) {
       nextBoxIds.push(singleBoxId);
     }
-    this.boxIds = normalizeStringList(nextBoxIds, 'boxIds');
-
-    this.updatedAt = new Date().toISOString();
-    MysteryThread.#register(this);
-    return this;
+    const normalizedBoxIds = normalizeStringList(nextBoxIds, 'boxIds');
+    return this.#commitContextChange(() => {
+      this.name = nextName;
+      this.status = nextStatus;
+      this.keys = nextKeys;
+      this.summary = nextSummary;
+      this.constraints = nextConstraints;
+      this.boxIds = normalizedBoxIds;
+      this.updatedAt = new Date().toISOString();
+      MysteryThread.#register(this);
+      return this;
+    });
   }
 
   applyManualEdit({
@@ -265,6 +323,12 @@ class MysteryThread {
     constraints = [],
     boxIds = []
   } = {}) {
+    if (status !== undefined && typeof status !== 'string') {
+      throw new TypeError('MysteryThread status must be a string; use active, inactive, or concluded.');
+    }
+    if (summary !== null && typeof summary !== 'string') {
+      throw new TypeError('MysteryThread summary must be a string or null; supply text or omit it.');
+    }
     const normalizedName = normalizeText(name);
     if (!normalizedName) {
       throw new Error('MysteryThread manual edit requires a non-empty name.');
@@ -272,23 +336,37 @@ class MysteryThread {
     if (!Array.isArray(keys)) {
       throw new Error('MysteryThread manual edit keys must be an array.');
     }
+    requireStringList(keys, 'keys');
+    requireStringList(constraints, 'constraints');
+    requireStringList(boxIds, 'boxIds');
 
-    this.name = normalizedName;
-    this.status = normalizeStatus(status);
-    this.keys = normalizeKeys([this.name, ...keys]);
-    this.summary = normalizeText(summary);
-    this.constraints = normalizeStringList(constraints, 'constraints');
-    this.boxIds = normalizeStringList(boxIds, 'boxIds');
-    this.updatedAt = new Date().toISOString();
-    MysteryThread.#register(this);
-    return this;
+    const nextStatus = normalizeStatus(status);
+    const nextKeys = normalizeKeys([normalizedName, ...keys]);
+    const nextSummary = normalizeText(summary);
+    const nextConstraints = normalizeStringList(constraints, 'constraints');
+    const nextBoxIds = normalizeStringList(boxIds, 'boxIds');
+    return this.#commitContextChange(() => {
+      this.name = normalizedName;
+      this.status = nextStatus;
+      this.keys = nextKeys;
+      this.summary = nextSummary;
+      this.constraints = nextConstraints;
+      this.boxIds = nextBoxIds;
+      this.updatedAt = new Date().toISOString();
+      MysteryThread.#register(this);
+      return this;
+    });
   }
 
   replaceBoxIds(boxIds = []) {
-    this.boxIds = normalizeStringList(boxIds, 'boxIds');
-    this.updatedAt = new Date().toISOString();
-    MysteryThread.#register(this);
-    return this;
+    requireStringList(boxIds, 'boxIds');
+    const normalized = normalizeStringList(boxIds, 'boxIds');
+    return this.#commitContextChange(() => {
+      this.boxIds = normalized;
+      this.updatedAt = new Date().toISOString();
+      MysteryThread.#register(this);
+      return this;
+    });
   }
 
   toJSON() {

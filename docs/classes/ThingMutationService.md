@@ -4,6 +4,10 @@
 
 `ThingMutationService.js` is the validation and commit boundary for AI-directed Thing creation, direct field updates, alteration, and recreation. It separates candidate preparation from persistence so malformed XML, conflicting hard constraints, or a whole-Thing invariant cannot partially change live world state.
 
+Within an active native generation readiness scope, a standalone successful `commitCreate` registers its final canonical Thing ID after runtime registration. `commitCreateBatch` waits until the entire batch succeeds before registering any member; rollback discards registered readiness records and removes created Things. Detached candidate preparation and family resolution do not register entities.
+
+`commitUpdate`/`commitReplacement` capture only the edited Thing's ordinary item components before canonical replacement and queue the native projection after the accepted mutation. The adapter reads final holder and compact/full item scope; out-of-scope edits produce no shared line, while departure from a visible holder publishes its loss. A transient revision belongs to each live Thing. If delivery fails after commit, the exact prepared call retries the same notification and returns its prior receipt without replacing the Thing again.
+
 `ThingFieldRegistry.js` supplies the canonical built-in field descriptors and aliases. `itemOrScenery` normalizes to `thingType`, and `type` normalizes to `itemTypeDetail`. Registered mod Thing fields are merged into the same registry for create/update filtering and patch application.
 
 ## Candidate Boundary

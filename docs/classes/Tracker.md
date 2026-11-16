@@ -50,6 +50,7 @@ Valid `type` values are:
 - `serializeAll()`: returns an id-keyed object map of `toJSON()` payloads.
 - `loadAll(payload)`: replaces the in-memory registry from an id-keyed object map.
 - `removeById(id)`: removes and returns a tracker by id, or `null`.
+- Native tracker edits validate every field before assignment, capture only affected prompt components before mutation, and publish after the accepted update/removal. A transient accepted-result revision is allocated once per committed tracker operation; failed context delivery retains the same revision and before-capture for retry before another edit. Hydration clears transient revisions and uses the loaded records as the next base.
 
 ## Instance API
 - `updateValue(value, { worldMinute, countdownUntilWorldMinute?, note? })`: validates and stores a new value, updates `lastUpdatedWorldMinute`, optionally replaces `note`, resets a countdown target when applicable, and refreshes `updatedAt`.

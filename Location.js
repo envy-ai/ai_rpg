@@ -15,6 +15,41 @@ const { assertNewLocationNameAvailable } = require('./LocationCreationNameGuard.
  * Uses ES13 syntax with private fields and modern JavaScript features
  */
 class Location {
+  #contextMutationVersion = 0;
+  #pendingContextNotification = null;
+
+  #retryContextNotification() {
+    const pending = this.#pendingContextNotification;
+    if (!pending) return;
+    try {
+      Globals.queueContextUpdate(pending.input);
+      Globals.releaseContextBeforeChange(pending.capture);
+      this.#pendingContextNotification = null;
+    } catch (cause) {
+      const error = new Error(`Location ${this.#id} committed, but its context notification failed: ${cause.message}`, { cause });
+      error.committedOperationId = pending.input.operationId;
+      throw error;
+    }
+  }
+
+  #commitLocationContextPaths(paths, mutator) {
+    this.#retryContextNotification();
+    if (!Globals.contextPublicationReady || Location.get(this.#id) !== this) return mutator();
+    const version = this.#contextMutationVersion + 1;
+    const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: `location:${this.#id}`, operationVersion: String(version),
+      changes: [{ type: 'entity', projection: 'location', id: this.#id,
+        set: paths.map(path => ({ path, value: ['exits', 'statusEffects', 'items', 'npcs'].includes(path)
+          ? [] : path === 'visited' ? false : path === 'lastVisitedTime' ? 0 : 'changed' })) }] };
+    const capture = Globals.captureContextBeforeChange(input);
+    let result;
+    try { result = mutator(); }
+    catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+    this.#contextMutationVersion = version;
+    this.#pendingContextNotification = { input, capture };
+    this.#retryContextNotification();
+    return result;
+  }
   // Private fields - encapsulated state
   #id;
   #name;
@@ -1319,22 +1354,20 @@ class Location {
       throw new Error('Name must be a string or null');
     }
 
-    if (this.#name) {
-      Location.#indexByName.delete(this.#name.toLowerCase());
-    }
-
-    this.#name = newName ? newName.trim() : null;
-
-    if (this.#name) {
-      Location.#indexByName.set(this.#name.toLowerCase(), this);
-    }
-
-    this.#lastUpdated = new Date();
+    this.#commitLocationContextPaths(['name'], () => {
+      if (this.#name) Location.#indexByName.delete(this.#name.toLowerCase());
+      this.#name = newName ? newName.trim() : null;
+      if (this.#name) Location.#indexByName.set(this.#name.toLowerCase(), this);
+      this.#lastUpdated = new Date();
+    });
   }
 
   set description(newDescription) {
-    this.#description = newDescription.trim();
-    this.#lastUpdated = new Date();
+    const normalized = newDescription.trim();
+    this.#commitLocationContextPaths(['description'], () => {
+      this.#description = normalized;
+      this.#lastUpdated = new Date();
+    });
   }
 
   set shortDescription(newShortDescription) {
@@ -1520,8 +1553,10 @@ class Location {
       throw new Error('Exit must have a destination property');
     }
 
-    this.#exits.set(direction.toLowerCase().trim(), exit);
-    this.#lastUpdated = new Date();
+    this.#commitLocationContextPaths(['exits'], () => {
+      this.#exits.set(direction.toLowerCase().trim(), exit);
+      this.#lastUpdated = new Date();
+    });
   }
 
   /**
@@ -1530,10 +1565,12 @@ class Location {
    * @returns {boolean} - True if exit was removed, false if it didn't exist
    */
   removeExit(direction) {
+    this.#retryContextNotification();
     if (!direction || typeof direction !== 'string') {
       return false;
     }
-    return this.#exits.delete(direction.toLowerCase().trim());
+    if (!this.#exits.has(direction.toLowerCase().trim())) return false;
+    return this.#commitLocationContextPaths(['exits'], () => this.#exits.delete(direction.toLowerCase().trim()));
   }
 
   /**
@@ -1572,8 +1609,12 @@ class Location {
    * Clear all exits from this location
    */
   clearExits() {
-    this.#exits.clear();
-    this.#lastUpdated = new Date();
+    this.#retryContextNotification();
+    if (!this.#exits.size) return;
+    this.#commitLocationContextPaths(['exits'], () => {
+      this.#exits.clear();
+      this.#lastUpdated = new Date();
+    });
   }
 
   /**
@@ -1824,6 +1865,25 @@ class Location {
     this.#lastUpdated = new Date();
   }
 
+  /** Exact native roster restoration for a larger placement's rollback. */
+  restoreNpcIds(ids) {
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim())
+      || new Set(ids).size !== ids.length) {
+      throw new TypeError('Location.restoreNpcIds requires a unique ordered list of nonempty native NPC IDs.');
+    }
+    this.#npcIds = [...ids];
+    this.#lastUpdated = new Date();
+  }
+
+  captureNpcIdsRollback() {
+    const ids = [...this.#npcIds];
+    const lastUpdated = this.#lastUpdated;
+    return () => {
+      this.restoreNpcIds(ids);
+      this.#lastUpdated = lastUpdated;
+    };
+  }
+
   clearNpcIds() {
     this.#npcIds = [];
     this.#lastUpdated = new Date();
@@ -1836,11 +1896,12 @@ class Location {
 
     const Thing = require('./Thing.js');
     const thing = Thing.getById(id);
+    const candidates = thing && mergeStacks ? this.#thingIds
+      .map(existingId => Thing.getById(existingId))
+      .filter(candidate => candidate && candidate !== thing) : [];
+    return require('./ItemPlacementContext.js').runPlacement(thing, candidates, () => {
     Thing.removeFromWorldById(id);
     if (thing && mergeStacks) {
-      const candidates = this.#thingIds
-        .map(existingId => Thing.getById(existingId))
-        .filter(Boolean);
       const mergedTarget = Thing.mergeIntoExistingStack(thing, candidates);
       if (mergedTarget) {
         this.#lastUpdated = new Date();
@@ -1890,6 +1951,7 @@ class Location {
       }
     }
     return true;
+    }, { mergeStacks });
   }
 
   removeThingId(id) {
@@ -2036,11 +2098,11 @@ class Location {
 
   setStatusEffects(effects = []) {
     const normalized = this.#normalizeStatusEffects(effects);
-    return this.#withStatusEffectMutation(() => {
+    return this.#commitLocationContextPaths(['statusEffects'], () => this.#withStatusEffectMutation(() => {
       this.#statusEffects = normalized;
       this.#lastUpdated = new Date();
       return this.getStatusEffects();
-    });
+    }));
   }
 
   addStatusEffect(effectInput, defaultDuration = 1) {
@@ -2048,21 +2110,21 @@ class Location {
       StatusEffectList.prepareStatusEffectInputs(effectInput, defaultDuration)
     );
     if (!normalized.length) return null;
-    return this.#withStatusEffectMutation(() => {
+    return this.#commitLocationContextPaths(['statusEffects'], () => this.#withStatusEffectMutation(() => {
       const updated = StatusEffectList.upsertStatusEffects(this.#statusEffects, normalized);
       if (updated) this.#lastUpdated = new Date();
       return normalized[normalized.length - 1];
-    });
+    }));
   }
 
   removeStatusEffect(description) {
     const { removed, effects } = StatusEffectList.removeStatusEffectFromList(this.#statusEffects, description);
     if (!removed) return false;
-    return this.#withStatusEffectMutation(() => {
+    return this.#commitLocationContextPaths(['statusEffects'], () => this.#withStatusEffectMutation(() => {
       this.#statusEffects = effects;
       this.#lastUpdated = new Date();
       return true;
-    });
+    }));
   }
 
   tickStatusEffects(elapsedMinutes = 1) {
@@ -2071,19 +2133,19 @@ class Location {
       tickEffect: StatusEffectList.tickStatusEffectInstance
     });
     if (!retained) return;
-    this.#withStatusEffectMutation(() => {
+    this.#commitLocationContextPaths(['statusEffects'], () => this.#withStatusEffectMutation(() => {
       this.#statusEffects = retained;
       this.#lastUpdated = new Date();
-    });
+    }));
   }
 
   clearExpiredStatusEffects() {
     const filtered = StatusEffectList.clearExpiredStatusEffects(this.#statusEffects);
     if (!filtered) return;
-    this.#withStatusEffectMutation(() => {
+    this.#commitLocationContextPaths(['statusEffects'], () => this.#withStatusEffectMutation(() => {
       this.#statusEffects = filtered;
       this.#lastUpdated = new Date();
-    });
+    }));
   }
 
   /**

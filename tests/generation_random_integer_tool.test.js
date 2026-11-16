@@ -93,6 +93,7 @@ test('tool loop disables additionalPayload tools after attempts are exhausted', 
   const runtime = createMinimalRuntime({
     getConfig: () => ({ max_tool_calls: 1 }),
     LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
       ...require('./helpers/llmClientRuntimeFixture.js'),
       formatMessagesForErrorLog: (messages) => JSON.stringify(messages),
       logPrompt: () => {},

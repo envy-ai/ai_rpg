@@ -44,6 +44,7 @@ function createRuntime({ world, executeTechnique = null, resolveAttack = null, r
         resolveAttack,
         resolveAreaAttack,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
             assertTinyBrainAllowedToolNames: () => {},
             getTinyBrainToolChoice: () => null,
             getTinyBrainToolExecutionState: () => null,

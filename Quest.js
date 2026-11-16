@@ -50,6 +50,42 @@ class QuestObjective {
 
 class Quest {
   #id = null;
+  #contextMutationVersion = 0;
+  #pendingContextNotification = null;
+
+  #retryContextNotification() {
+    const pending = this.#pendingContextNotification;
+    if (!pending) return;
+    try {
+      Globals.queueContextUpdate(pending.input);
+      Globals.releaseContextBeforeChange(pending.capture);
+      this.#pendingContextNotification = null;
+    } catch (cause) {
+      const error = new Error(`Quest ${this.#id} committed, but its context notification failed: ${cause.message}`, { cause });
+      error.committedOperationId = pending.input.operationId;
+      throw error;
+    }
+  }
+
+  #commitObjectiveChange({ remove = false, paths = ['objectives'] } = {}, mutator) {
+    this.#retryContextNotification();
+    if (!paths.length || !Globals.contextPublicationReady || !Globals.currentPlayer?.currentQuests?.includes(this)) return mutator();
+    const version = this.#contextMutationVersion + 1;
+    const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: `quest:${this.#id}`, operationVersion: String(version),
+      changes: [remove ? { type: 'remove', projection: 'quest', id: this.#id }
+        : { type: 'entity', projection: 'quest', id: this.#id,
+          set: paths.map(path => ({ path, value: ['objectives', 'rewards'].includes(path) ? []
+            : ['level', 'rewardXp'].includes(path) ? 0 : 'changed' })) }] };
+    const capture = Globals.captureContextBeforeChange(input);
+    let result;
+    try { result = mutator(); }
+    catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+    this.#contextMutationVersion = version;
+    this.#pendingContextNotification = { input, capture };
+    this.#retryContextNotification();
+    return result;
+  }
   #originLocationLevel = null;
   #relativeLevel = null;
   objectives = [];
@@ -498,12 +534,77 @@ class Quest {
 
   addObjective(description, optional = false) {
     const objective = new QuestObjective(description, optional);
-    this.objectives.push(objective);
+    this.#commitObjectiveChange({}, () => this.objectives.push(objective));
+  }
+
+  replaceObjectives(objectives) {
+    const prepared = this.#prepareObjectiveList(objectives);
+    const completed = prepared.every(objective => objective.completed || objective.optional);
+    return this.#commitObjectiveChange({ remove: completed }, () => { this.objectives = prepared; });
+  }
+
+  #prepareObjectiveList(objectives) {
+    if (!Array.isArray(objectives)) throw new TypeError('Quest objectives must be an array.');
+    return objectives.map((entry, index) => {
+      if (entry instanceof QuestObjective) return entry;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new TypeError(`Quest objectives[${index}] must be an objective record.`);
+      }
+      const objective = new QuestObjective(entry.description, entry.optional, entry.id ?? null);
+      if (entry.completed !== undefined && typeof entry.completed !== 'boolean') {
+        throw new TypeError(`Quest objectives[${index}].completed must be a boolean.`);
+      }
+      objective.completed = entry.completed === true;
+      return objective;
+    });
+  }
+
+  commitEditableFields(fields) {
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+      throw new TypeError('Quest editable fields must be an object.');
+    }
+    const allowed = new Set(['name', 'description', 'secretNotes', 'rewardCurrency', 'rewardXp',
+      'relativeLevel', 'rewardItems', 'rewardFactionReputation', 'rewardNpcDispositions',
+      'rewardBenefits', 'rewardLargeItems', 'rewardNotes', 'objectives', 'rewardClaimed',
+      'paused', 'giverName']);
+    for (const key of Object.keys(fields)) if (!allowed.has(key)) {
+      throw new TypeError(`Quest editable field ${key} is unsupported; supply only validated quest editor fields.`);
+    }
+    const prepared = { ...fields };
+    if (Object.hasOwn(prepared, 'objectives')) prepared.objectives = this.#prepareObjectiveList(prepared.objectives);
+    if (Object.hasOwn(prepared, 'relativeLevel')) {
+      Quest.normalizeLevelData({ originLocationLevel: this.#originLocationLevel,
+        relativeLevel: prepared.relativeLevel });
+    }
+    const projected = new Set();
+    const mapping = { name: 'name', description: 'description', secretNotes: 'secretNotes',
+      rewardXp: 'rewardXp', relativeLevel: 'level', rewardItems: 'rewards', rewardCurrency: 'rewards',
+      rewardFactionReputation: 'rewards', rewardNpcDispositions: 'rewards',
+      rewardBenefits: 'rewards', rewardLargeItems: 'rewards', rewardNotes: 'rewardNotes',
+      objectives: 'objectives', giverName: 'giver' };
+    for (const key of Object.keys(prepared)) if (mapping[key]) projected.add(mapping[key]);
+    const finalObjectives = prepared.objectives || this.objectives;
+    const completed = finalObjectives.every(objective => objective.completed || objective.optional);
+    const snapshot = Object.fromEntries(Object.keys(prepared).map(key => [key, this[key]]));
+    return this.#commitObjectiveChange({ remove: completed, paths: [...projected] }, () => {
+      try { Object.assign(this, prepared); }
+      catch (error) {
+        for (const [key, value] of Object.entries(snapshot)) {
+          if (key === 'relativeLevel') this.#relativeLevel = value;
+          else this[key] = value;
+        }
+        throw error;
+      }
+      return this;
+    });
   }
 
   completeObjective(index) {
     if (index >= 0 && index < this.objectives.length) {
-      this.objectives[index].completed = true;
+      if (this.objectives[index].completed) return;
+      const completed = this.objectives.every((objective, objectiveIndex) =>
+        objectiveIndex === index || objective.completed || objective.optional);
+      this.#commitObjectiveChange({ remove: completed }, () => { this.objectives[index].completed = true; });
     } else {
       throw new Error('Invalid objective index');
     }

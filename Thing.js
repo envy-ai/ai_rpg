@@ -1772,9 +1772,11 @@ class Thing {
     if (!target) {
       return null;
     }
-    target.count = target.count + incomingThing.count;
-    incomingThing.delete();
-    return target;
+    return require('./ItemPlacementContext.js').runStandaloneMerge(incomingThing, target, candidates, () => {
+      target.count = target.count + incomingThing.count;
+      incomingThing.delete();
+      return target;
+    });
   }
 
   static clear() {
@@ -2760,9 +2762,11 @@ class Thing {
       throw new Error('Cannot place a container inside one of its own descendants.');
     }
 
+    const candidates = mergeStacks ? this.getInventoryItems().filter(candidate => candidate !== resolved) : [];
+    return require('./ItemPlacementContext.js').runPlacement(resolved, candidates, () => {
     resolved.removeFromWorld();
     if (mergeStacks) {
-      const mergedTarget = Thing.mergeIntoExistingStack(resolved, this.getInventoryItems());
+      const mergedTarget = Thing.mergeIntoExistingStack(resolved, candidates);
       if (mergedTarget) {
         if (updateTimestamp) {
           this.#lastUpdated = new Date().toISOString();
@@ -2796,6 +2800,7 @@ class Thing {
       this.#lastUpdated = new Date().toISOString();
     }
     return true;
+    }, { mergeStacks });
   }
 
   removeInventoryItem(thingLike, { updateTimestamp = true } = {}) {

@@ -2,6 +2,7 @@ const CharacterOwnershipState = require('./CharacterOwnershipState.js');
 const Utils = require('./Utils.js');
 const StatusEffect = require('./StatusEffect.js');
 const IdGenerator = require('./IdGenerator.js');
+const Globals = require('./Globals.js');
 const StatusEffectList = require('./status_effect_list.js');
 const LocationRegionUtils = require('./location_region_utils.js');
 const { parseHiddenDiscoveryXmlPair, validateHiddenDiscoveryPair } = require('./HiddenDiscovery.js');
@@ -15,6 +16,43 @@ function getLocationModule() {
 }
 
 class Region {
+  #contextMutationVersion = 0;
+  #pendingContextNotification = null;
+
+  #retryContextNotification() {
+    const pending = this.#pendingContextNotification;
+    if (!pending) return;
+    try {
+      Globals.queueContextUpdate(pending.input);
+      Globals.releaseContextBeforeChange(pending.capture);
+      this.#pendingContextNotification = null;
+    } catch (cause) {
+      const error = new Error(`Region ${this.#id} committed, but its context notification failed: ${cause.message}`, { cause });
+      error.committedOperationId = pending.input.operationId;
+      throw error;
+    }
+  }
+
+  #commitRegionContextPaths(paths, mutator, { worldWeather = false } = {}) {
+    this.#retryContextNotification();
+    if (!Globals.contextPublicationReady || Region.get(this.#id) !== this
+      || (worldWeather && Globals.region?.id !== this.#id)) return mutator();
+    const version = this.#contextMutationVersion + 1;
+    const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: `region:${this.#id}`, operationVersion: String(version),
+      changes: [{ type: 'entity', projection: worldWeather ? 'world' : 'region',
+        id: worldWeather ? 'current' : this.#id,
+        set: paths.map(path => ({ path, value: ['secrets', 'locations', 'connectedRegions'].includes(path)
+          ? [] : 'changed' })) }] };
+    const capture = Globals.captureContextBeforeChange(input);
+    let result;
+    try { result = mutator(); }
+    catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+    this.#contextMutationVersion = version;
+    this.#pendingContextNotification = { input, capture };
+    this.#retryContextNotification();
+    return result;
+  }
   #id;
   #name;
   #description;
@@ -1059,12 +1097,14 @@ class Region {
     if (!trimmed) {
       throw new Error('Region name cannot be empty');
     }
-    if (this.#name && Region.#indexByName.has(this.#name.toLowerCase())) {
-      Region.#indexByName.delete(this.#name.toLowerCase());
-    }
-    this.#name = trimmed;
-    Region.#indexByName.set(trimmed.toLowerCase(), this);
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitRegionContextPaths(['name'], () => {
+      if (this.#name && Region.#indexByName.has(this.#name.toLowerCase())) {
+        Region.#indexByName.delete(this.#name.toLowerCase());
+      }
+      this.#name = trimmed;
+      Region.#indexByName.set(trimmed.toLowerCase(), this);
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   get description() {
@@ -1083,8 +1123,10 @@ class Region {
       throw new Error('Region description must be a string');
     }
     const trimmed = value.trim();
-    this.#description = trimmed;
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitRegionContextPaths(['description'], () => {
+      this.#description = trimmed;
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   set shortDescription(value) {
@@ -1131,8 +1173,10 @@ class Region {
   }
 
   set secrets(secrets) {
-    this.#secrets = Array.isArray(secrets) ? [...secrets] : [];
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitRegionContextPaths(['secrets'], () => {
+      this.#secrets = Array.isArray(secrets) ? [...secrets] : [];
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   set characterConcepts(concepts) {
@@ -1175,8 +1219,10 @@ class Region {
   }
 
   set locationIds(ids) {
-    this.#locationIds = Array.isArray(ids) ? [...ids] : [];
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitRegionContextPaths(['locations'], () => {
+      this.#locationIds = Array.isArray(ids) ? [...ids] : [];
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   addLocationId(id) {
@@ -1184,8 +1230,10 @@ class Region {
       return;
     }
     if (!this.#locationIds.includes(id)) {
-      this.#locationIds.push(id);
-      this.#lastUpdated = new Date().toISOString();
+      this.#commitRegionContextPaths(['locations'], () => {
+        this.#locationIds.push(id);
+        this.#lastUpdated = new Date().toISOString();
+      });
     }
   }
 
@@ -1197,14 +1245,16 @@ class Region {
     if (index === -1) {
       return false;
     }
-    this.#locationIds.splice(index, 1);
-    if (this.#entranceLocationId === id) {
-      this.#entranceLocationId = this.#locationIds.length > 0
-        ? this.#locationIds[0]
-        : null;
-    }
-    this.#lastUpdated = new Date().toISOString();
-    return true;
+    return this.#commitRegionContextPaths(['locations'], () => {
+      this.#locationIds.splice(index, 1);
+      if (this.#entranceLocationId === id) {
+        this.#entranceLocationId = this.#locationIds.length > 0
+          ? this.#locationIds[0]
+          : null;
+      }
+      this.#lastUpdated = new Date().toISOString();
+      return true;
+    });
   }
 
   get entranceLocationId() {
@@ -1224,8 +1274,10 @@ class Region {
     if (regionId !== null && typeof regionId !== 'string') {
       return;
     }
-    this.#parentRegionId = regionId ? regionId.trim() || null : null;
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitRegionContextPaths(['connectedRegions'], () => {
+      this.#parentRegionId = regionId ? regionId.trim() || null : null;
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   get characterOwnership() { return CharacterOwnershipState.clone(this.#characterOwnership); }
@@ -1278,9 +1330,12 @@ class Region {
   }
 
   set weather(value) {
-    this.#weather = Region.#normalizeWeatherDefinition(value);
-    this.#weatherState = null;
-    this.#lastUpdated = new Date().toISOString();
+    const normalized = Region.#normalizeWeatherDefinition(value);
+    this.#commitRegionContextPaths(['weather'], () => {
+      this.#weather = normalized;
+      this.#weatherState = null;
+      this.#lastUpdated = new Date().toISOString();
+    }, { worldWeather: true });
   }
 
   get weatherState() {
@@ -1291,8 +1346,11 @@ class Region {
   }
 
   set weatherState(value) {
-    this.#weatherState = Region.#normalizeWeatherState(value);
-    this.#lastUpdated = new Date().toISOString();
+    const normalized = Region.#normalizeWeatherState(value);
+    this.#commitRegionContextPaths(['weather'], () => {
+      this.#weatherState = normalized;
+      this.#lastUpdated = new Date().toISOString();
+    }, { worldWeather: true });
   }
 
   #pickWeatherTypeForSeason(seasonEntry) {

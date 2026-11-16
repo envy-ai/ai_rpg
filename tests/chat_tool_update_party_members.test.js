@@ -49,6 +49,7 @@ function makeCharacter({ id, name, location = null, aliases = [], isNPC = true }
 function makeRuntime({ toolArgs, characters, currentPlayer, locations }) {
     let completionCalls = 0;
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             completionCalls += 1;

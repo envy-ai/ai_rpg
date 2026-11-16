@@ -360,6 +360,7 @@ function makeRuntime({
         ensureExitConnection: async () => ({}),
         findRegionByLocationId: () => region,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
             ...require('./helpers/llmClientRuntimeFixture.js'),
             async chatCompletion(options) {
                 onChatCompletionOptions?.(options);

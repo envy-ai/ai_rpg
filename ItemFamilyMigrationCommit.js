@@ -8,6 +8,7 @@ const ItemFamilyReferenceIndex = require('./ItemFamilyReferenceIndex.js');
 const Thing = require('./Thing.js');
 const Player = require('./Player.js');
 const Location = require('./Location.js');
+const IdGenerator = require('./IdGenerator.js');
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const normalized = value => String(value || '').trim().normalize('NFC').toLowerCase();
@@ -180,6 +181,7 @@ function commitReviewedItemFamilyMigration({ draft, things, chatHistory, generat
         return candidate;
     };
     let catalogueCommitted = false;
+    const commitNativeTransaction = () => {
     try {
         ItemCatalogue.commitFamilies(proposedFamilies);
         catalogueCommitted = true;
@@ -309,6 +311,16 @@ function commitReviewedItemFamilyMigration({ draft, things, chatHistory, generat
         if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Item family migration failed and rollback was incomplete.', { cause: error });
         throw error;
     }
+    };
+    const Globals = require('./Globals.js');
+    if (!Globals.contextPublicationReady) return commitNativeTransaction();
+    const owner = Globals.getTurnPromptContext();
+    if (!owner) throw new Error('Item family migration needs the installed context runtime before commit.');
+    return Globals.withStagedContextUpdates({
+        runtimeGeneration: owner.runtimeGeneration,
+        operationId: IdGenerator.nextSequential('context_item_family_migration'),
+        operationVersion: '1'
+    }, commitNativeTransaction);
 }
 
 module.exports = { commitReviewedItemFamilyMigration };

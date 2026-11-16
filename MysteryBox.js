@@ -136,32 +136,30 @@ class MysteryBox {
   }
 
   applyUpdate({ name = null, keys = [], text = null, mention = null } = {}) {
+    if (name !== null && typeof name !== 'string') throw new TypeError('MysteryBox name must be text or null.');
+    if (text !== null && typeof text !== 'string') throw new TypeError('MysteryBox text must be text or null.');
+    if (!Array.isArray(keys) || keys.some(key => typeof key !== 'string')) {
+      throw new TypeError('MysteryBox keys must be an array of strings.');
+    }
     const normalizedName = normalizeText(name);
-    if (normalizedName) {
-      this.name = normalizedName;
-    }
-
-    this.keys = MysteryBox.#normalizeKeys([
-      this.name,
+    const nextName = normalizedName || this.name;
+    const nextKeys = MysteryBox.#normalizeKeys([
+      nextName,
       ...this.keys,
-      ...(Array.isArray(keys) ? keys : [])
+      ...keys
     ]);
-
-    if (typeof text === 'string') {
-      const normalizedText = text.trim();
-      if (normalizedText) {
-        this.text = normalizedText;
-      }
-    }
-
+    const normalizedText = typeof text === 'string' ? text.trim() : '';
+    const nextText = normalizedText || this.text;
     const normalizedMention = MysteryBox.#normalizeMention(mention);
-    if (normalizedMention) {
-      this.mentions.push(normalizedMention);
-    }
-
-    this.updatedAt = new Date().toISOString();
-    MysteryBox.#register(this);
-    return this;
+    return require('./MysteryThread.js').withBoxContextMutation(this.id, () => {
+      this.name = nextName;
+      this.keys = nextKeys;
+      this.text = nextText;
+      if (normalizedMention) this.mentions.push(normalizedMention);
+      this.updatedAt = new Date().toISOString();
+      MysteryBox.#register(this);
+      return this;
+    });
   }
 
   applyManualEdit({ name, keys = [], text = null } = {}) {
@@ -172,26 +170,31 @@ class MysteryBox {
     if (!Array.isArray(keys)) {
       throw new Error('MysteryBox manual edit keys must be an array.');
     }
-
-    this.name = normalizedName;
-    this.keys = MysteryBox.#normalizeKeys([this.name, ...keys]);
-
+    if (keys.some(key => typeof key !== 'string')) throw new TypeError('MysteryBox keys must contain strings.');
+    const nextKeys = MysteryBox.#normalizeKeys([normalizedName, ...keys]);
+    let nextText = this.text;
     if (text !== null && text !== undefined) {
       if (typeof text !== 'string') {
         throw new Error('MysteryBox manual edit text must be a string.');
       }
-      this.text = normalizeText(text);
+      nextText = normalizeText(text);
     }
-
-    this.updatedAt = new Date().toISOString();
-    MysteryBox.#register(this);
-    return this;
+    return require('./MysteryThread.js').withBoxContextMutation(this.id, () => {
+      this.name = normalizedName;
+      this.keys = nextKeys;
+      this.text = nextText;
+      this.updatedAt = new Date().toISOString();
+      MysteryBox.#register(this);
+      return this;
+    });
   }
 
   markResolved() {
-    this.resolved = true;
-    this.updatedAt = new Date().toISOString();
-    return this;
+    return require('./MysteryThread.js').withBoxContextMutation(this.id, () => {
+      this.resolved = true;
+      this.updatedAt = new Date().toISOString();
+      return this;
+    });
   }
 
   toJSON() {

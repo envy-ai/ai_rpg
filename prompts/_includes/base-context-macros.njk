@@ -1,0 +1,723 @@
+{% macro renderNeedStatusContext(effect) %}
+{% if effect.needBarSource %}
+<condition>While {{ effect.needBarSource.barName | xmlText }} is {{ effect.needBarSource.levelName | xmlText }}</condition>
+<engineApplied>true</engineApplied>
+<attributes>{% for entry in effect.attributes %}<attribute><name>{{ entry.attribute | xmlText }}</name><modifier>{{ entry.modifier }}</modifier>{% if entry.percentModifier is defined %}<percentModifier>{{ entry.percentModifier }}</percentModifier>{% endif %}</attribute>{% endfor %}</attributes>
+<skills>{% for entry in effect.skills %}<skill><name>{{ entry.skill | xmlText }}</name><modifier>{{ entry.modifier }}</modifier>{% if entry.percentModifier is defined %}<percentModifier>{{ entry.percentModifier }}</percentModifier>{% endif %}</skill>{% endfor %}</skills>
+{% if effect.maxHealthPercent is defined %}<maxHealthPercent>{{ effect.maxHealthPercent }}</maxHealthPercent>{% endif %}
+<needBarMaximums>{% for entry in effect.needBarMaximums %}<needBarMaximum><name>{{ entry.name | xmlText }}</name><percentModifier>{{ entry.percentModifier }}</percentModifier></needBarMaximum>{% endfor %}</needBarMaximums>
+<needBars>{% for entry in effect.needBars %}<needBar><name>{{ entry.name | xmlText }}</name><delta>{{ entry.delta }}</delta>{% if entry.percentDelta is defined %}<percentDelta>{{ entry.percentDelta }}</percentDelta>{% endif %}</needBar>{% endfor %}</needBars>
+{% if effect.inactiveNeedBarTargets and effect.inactiveNeedBarTargets.length %}<inactiveNeedBarTargets>{% for name in effect.inactiveNeedBarTargets %}<name>{{ name | xmlText }}</name>{% endfor %}</inactiveNeedBarTargets>{% endif %}
+{% endif %}
+{% endmacro %}
+{% macro renderCharacterTechniques(character) %}
+{% if techniqueSummaries and character.id and techniqueSummaries[character.id] and techniqueSummaries[character.id].length %}
+<techniques>
+{% for technique in techniqueSummaries[character.id] %}* {{ technique.name | replace(r/[\r\n]+/g, ' ') | xmlText }}{% if technique.techniqueId %} [{{ technique.techniqueId | xmlText }}]{% endif %}{% if technique.shortDescription %} - {{ technique.shortDescription | replace(r/[\r\n]+/g, ' ') | xmlText }}{% endif %}
+{% endfor %}</techniques>
+{% endif %}
+{% endmacro %}
+{% macro containerContentsSummary(contents) -%}
+{%- for contained in contents -%}
+{{ contained.name }}: quantity {{ contained.count | default(1) }}{% if contained.isContainer %} ({% if contained.containerContents and contained.containerContents.length %}contains {{ containerContentsSummary(contained.containerContents) }}{% else %}empty{% endif %}){% endif %}{% if not loop.last %}, {% endif %}
+{%- endfor -%}
+  {%- endmacro %}
+{% macro itemValueSummary(item) -%}
+{%- set amount = item.value | default(0, true) -%}
+{%- set singularCurrency = setting.currencyName | default('coin', true) | lower -%}
+{%- set pluralCurrency = setting.currencyNamePlural | default('', true) | lower -%}
+{%- if not pluralCurrency -%}{%- set pluralCurrency = singularCurrency ~ 's' -%}{%- endif -%}
+({{ amount }} {% if amount == 1 %}{{ singularCurrency }}{% else %}{{ pluralCurrency }}{% endif %})
+  {%- endmacro %}
+{% macro itemQuantityField(item) -%}quantity {{ item.count | default(1) }}; {% if item.chargePool %}charge {{ item.chargePool.amount }}/{{ item.chargePool.capacity }} {{ item.chargePool.unit }} ({{ item.chargePool.mode }}{% if item.chargePool.ammoType %}; ammoType {{ item.chargePool.ammoType }}{% endif %}{% if item.chargePool.costPerUse is defined %}; ordinary use cost {{ item.chargePool.costPerUse }}{% endif %}); {% endif %}{% if item.ammoType %}loose ammoType {{ item.ammoType }}; {% endif %}{% endmacro %}
+{% macro itemChargeXml(item) -%}
+{% if item.ammoType %}<ammoType>{{ item.ammoType }}</ammoType>{% endif %}{% if item.chargePool %}<chargePool><mode>{{ item.chargePool.mode }}</mode><amount>{{ item.chargePool.amount }}</amount><capacity>{{ item.chargePool.capacity }}</capacity><unit>{{ item.chargePool.unit }}</unit>{% if item.chargePool.ammoType %}<ammoType>{{ item.chargePool.ammoType }}</ammoType>{% endif %}{% if item.chargePool.costPerUse is defined %}<costPerUse>{{ item.chargePool.costPerUse }}</costPerUse>{% endif %}</chargePool>{% endif %}
+  {%- endmacro %}
+{% macro renderContainerContentsXml(contents) -%}
+        <containerContents>
+          {% for contained in contents %}
+          <containedItem>
+            <name>{{ contained.name }}</name>
+{{ itemChargeXml(contained) }}
+            <count>{{ contained.count | default(1) }}</count>
+            <description>{{ contained.shortDescription | default(contained.description, true) }}</description>
+            <isContainer>{{ contained.isContainer | default(false) }}</isContainer>
+            <requiresCheckToOpen>{{ contained.requiresCheckToOpen | default(false) }}</requiresCheckToOpen>
+            {{ renderContainerContentsXml(contained.containerContents | default([], true)) }}
+          </containedItem>
+          {% endfor %}
+        </containerContents>
+  {%- endmacro %}
+{% macro renderRelationshipPromptSections(character) -%}
+  {%- set outgoingRelationships = character.relationships | default([], true) -%}
+  {%- set incomingRelationships = character.reciprocalRelationships | default([], true) -%}
+  {%- if outgoingRelationships and outgoingRelationships | length %}
+    <relationships>
+      <!-- This is how this character relates to other characters -->
+{% for relationship in outgoingRelationships %}      {{ relationship.name }}: {{ relationship.label }}
+{% endfor %}    </relationships>
+  {%- endif %}
+  {%- if incomingRelationships and incomingRelationships | length %}
+    <reciprocalRelationships>
+      <!-- This is how other characters relate to this character -->
+{% for relationship in incomingRelationships %}      {{ relationship.name }}: {{ relationship.label }}
+{% endfor %}    </reciprocalRelationships>
+  {%- endif %}
+  {%- endmacro %}
+{% macro renderPlayerEntityFields(character) -%}
+  {%- for field in playerEntityPromptFields | default([], true) -%}
+  {%- set fieldValue = character[field.fieldName] | default('', true) -%}
+  {%- if fieldValue != '' and fieldValue != none %}
+        <{{ field.fieldName }}>{{ fieldValue }}</{{ field.fieldName }}>
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endmacro %}
+{%- macro renderPartyMember(member) -%}
+    <member>
+      <id>{{ member.id | default('unknown', true) }}</id>
+      <name>{{ member.name }}</name>
+      {{ renderCharacterTechniques(member) }}
+      <isDead>{{ member.isDead | default(false) }}</isDead>
+      {% if member.hiddenFromPlayer %}<hidden>true</hidden>{% endif %}
+      <description>{{ member.description }}</description>
+      {% set memberBehavioralDisposition = member.disposition | default('', true) | trim %}
+      {% if memberBehavioralDisposition and (memberBehavioralDisposition | lower) != 'n/a' %}<disposition>{{ memberBehavioralDisposition }}</disposition>{% endif %}
+      <class>{{ member.class | default('Unknown') }}</class>
+      <race>{{ member.race | default('Unknown') }}</race>
+      <personality>
+        <type>{{ member.personality.type | default('Unknown', true) }}</type>
+        <traits>{{ member.personality.traits | default('None', true) }}</traits>
+        <goals>
+          {% for goal in member.personality.goals %}<goal>{{ goal }}</goal>
+          {% endfor %}
+        </goals>
+        <notes>{{ member.personality.notes | default('', true) }}</notes>
+        <aiNotes>{{ member.aiNotes | default(member.personality.aiNotes, true) | default('', true) }}</aiNotes>
+      </personality>
+      {{ renderPlayerEntityFields(member) }}
+{#      <health>{{ member.health | default('unknown') }}</health>
+      <maxHealth>{{ member.maxHealth | default('unknown') }}</maxHealth> #}
+      <dispositionsTowardsPlayer>
+        {% for disposition in member.dispositionsTowardsPlayer %}
+        <dispositionTowardsPlayer>
+          <type>{{ disposition.type }}</type>
+          <intensity>{{ disposition.intensityName }}</intensity>
+        </dispositionTowardsPlayer>
+        {% endfor %}
+      </dispositionsTowardsPlayer>
+      {{ renderRelationshipPromptSections(member) }}
+      <importantMemories>
+        {% for entry in member.selectedImportantMemories %}
+        <memory>{{ entry.memory }}</memory>
+        {% endfor %}
+      </importantMemories>
+      {% if not effectiveOmitInventoryItems %}
+      <inventory>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = member.inventory or [] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
+{%- for item in member.inventory -%}
+{%- set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower -%}
+{%- if installedModuleBaseId in ['', 'n/a', 'none', 'null'] -%}
+{{ item.name }}: {{ itemQuantityField(item) }}{{ item.rarity | default('common', true) }} level {{ item.level | default(1, true) }} {{ itemValueSummary(item) }} - {{ item.shortDescription | default(item.description, true) }}{% if item.equippedSlot %} (Equipped to {{ item.equippedSlot }}){% endif %}{% if not loop.last %}{{ "\n" }}{% endif %}
+{%- endif -%}
+{%- endfor -%}
+{%- else %}
+        {% for item in member.inventory %}
+          {% set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower %}
+          {% if installedModuleBaseId in ['', 'n/a', 'none', 'null'] %}
+        <item>
+          <name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}
+          <equippedSlot>{{ item.equippedSlot | default('none') }}</equippedSlot>
+        </item>
+          {% endif %}
+      {% endfor %}{% endif %}</inventory>
+      {% endif %}
+      <skills>
+        {% for skill in member.skills %}{% if skill.value > 1 %}{{ skill.name }}, {% endif %}{% endfor %}
+      </skills>
+      {% if not effectiveOmitAbilities %}
+      <abilities>{% if useShortDescriptions -%}
+{%- for ability in member.abilities -%}
+{{ ability.name }}: level {{ ability.level | default(1, true) }} - {{ ability.shortDescription | default(ability.description, true) }}{% if not loop.last %}{{ "\n" }}{% endif %}
+{%- endfor -%}
+{%- else %}
+        {% for ability in member.abilities %}
+        <ability>
+          <name>{{ ability.name }}</name>
+          <description>{{ ability.description }}</description>
+          <type>{{ ability.type }}</type>
+          <level>{{ ability.level }}</level>
+        </ability>
+        {% endfor %}
+      {% endif %}</abilities>
+      {% endif %}
+      <statusEffects>
+        {% for effect in member.statusEffects %}
+        <effect>
+          <name>{{ effect.name | default('unknown', true) }}</name>
+          <description>{{ effect.description }}</description>
+          <duration>{% if effect.needBarSource %}Conditional{% else %}{{ effect.duration | default('unknown') }}{% endif %}</duration>
+{{ renderNeedStatusContext(effect) }}
+        </effect>
+        {% endfor %}
+      </statusEffects>
+      <needs>
+{% for sentence in member.needs %}        - {{ sentence }}
+{% endfor %}      </needs>
+      {% if member.modStatusSections and member.modStatusSections.length %}
+      <modStatus>
+        {% for section in member.modStatusSections %}
+        <section key="{{ section.key }}" label="{{ section.label }}">
+          {% for entry in section.entries %}
+          <entry>
+            {% if entry.slot %}<slot>{{ entry.slot }}</slot>{% endif %}
+            {% if entry.itemName %}<itemName>{{ entry.itemName }}</itemName>{% endif %}
+            {% if entry.name %}<name>{{ entry.name }}</name>{% endif %}
+            {% if entry.level %}<level>{{ entry.level }}</level>{% endif %}
+            {% if entry.manaUsage %}<manaUsage>{{ entry.manaUsage }}</manaUsage>{% endif %}
+            {% if entry.cost %}<cost>{{ entry.cost }}</cost>{% endif %}
+            {% if entry.description %}<description>{{ entry.description }}</description>{% endif %}
+            {% if entry.effectSummary %}<effectSummary>{{ entry.effectSummary }}</effectSummary>{% endif %}
+          </entry>
+          {% endfor %}
+        </section>
+        {% endfor %}
+      </modStatus>
+      {% endif %}
+    </member>
+{%- endmacro %}
+{%- macro renderNpc(npc) -%}
+      <npc>
+        <id>{{ npc.id | default('unknown', true) }}</id>
+        <name>{{ npc.name }}</name>
+        {{ renderCharacterTechniques(npc) }}
+        <isDead>{{ npc.isDead | default(false) }}</isDead>
+        {% if npc.hiddenFromPlayer %}<hidden>true</hidden>{% endif %}
+        <description>{{ npc.description }}</description>
+        {% set npcBehavioralDisposition = npc.disposition | default('', true) | trim %}
+        {% if npcBehavioralDisposition and (npcBehavioralDisposition | lower) != 'n/a' %}<disposition>{{ npcBehavioralDisposition }}</disposition>{% endif %}
+        <class>{{ npc.class | default('Unknown') }}</class>
+        <race>{{ npc.race | default('Unknown') }}</race>
+        <resistances>{{ npc.resistances | default('', true) }}</resistances>
+        <vulnerabilities>{{ npc.vulnerabilities | default('', true) }}</vulnerabilities>
+        <personality>
+          <type>{{ npc.personality.type | default('Unknown', true) }}</type>
+          <traits>{{ npc.personality.traits | default('None', true) }}</traits>
+          <goals>
+              {% for goal in npc.personality.goals %}
+              <goal>{{ goal }}</goal>
+              {% endfor %}
+          </goals>
+          <notes>{{ npc.personality.notes | default('', true) }}</notes>
+          <aiNotes>{{ npc.aiNotes | default(npc.personality.aiNotes, true) | default('', true) }}</aiNotes>
+        </personality>
+        {{ renderPlayerEntityFields(npc) }}
+{#        <health>{{ npc.health | default('unknown') }}</health>
+        <maxHealth>{{ npc.maxHealth | default('unknown') }}</maxHealth> #}
+        <dispositionsTowardsPlayer>
+          {% for disposition in npc.dispositionsTowardsPlayer %}
+          <dispositionTowardsPlayer>
+            <type>{{ disposition.type }}</type>
+            <intensity>{{ disposition.intensityName }}</intensity>
+          </dispositionTowardsPlayer>
+          {% endfor %}
+        </dispositionsTowardsPlayer>
+        {{ renderRelationshipPromptSections(npc) }}
+        <importantMemories>
+          {% for entry in npc.selectedImportantMemories %}
+          <memory>{{ entry.memory }}</memory>
+          {% endfor %}
+        </importantMemories>
+        {% if not effectiveOmitInventoryItems %}
+        <inventory>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = npc.inventory or [] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
+{%- for item in npc.inventory -%}
+{%- set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower -%}
+{%- if installedModuleBaseId in ['', 'n/a', 'none', 'null'] -%}
+{{ item.name }}: {{ itemQuantityField(item) }}{{ item.rarity | default('common', true) }} level {{ item.level | default(1, true) }} {{ itemValueSummary(item) }} - {{ item.shortDescription | default(item.description, true) }}{% if item.equippedSlot %} (Equipped to {{ item.equippedSlot }}){% endif %}{% if item.isContainer %} (Container{% if item.containerContents and item.containerContents.length %}: contains {{ containerContentsSummary(item.containerContents) }}{% else %}: empty{% endif %}){% endif %}{% if not loop.last %}{{ "\n" }}{% endif %}
+{%- endif -%}
+{%- endfor -%}
+{%- else %}
+          {% for item in npc.inventory %}
+            {% set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower %}
+            {% if installedModuleBaseId in ['', 'n/a', 'none', 'null'] %}
+          <item>
+            <name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}
+            <equippedSlot>{{ item.equippedSlot | default('none') }}</equippedSlot>{% if item.modPromptXml %}
+{{ item.modPromptXml | safe }}{% endif %}
+          </item>
+            {% endif %}
+        {% endfor %}{% endif %}</inventory>
+        {% endif %}
+        <skills>
+          {% for skill in npc.skills %}{% if skill.value > 1 %}{{ skill.name }}, {% endif %}{% endfor %}
+        </skills>
+        {% if not effectiveOmitAbilities %}
+        <abilities>{% if useShortDescriptions -%}
+{%- for ability in npc.abilities -%}
+{{ ability.name }}: level {{ ability.level | default(1, true) }} - {{ ability.shortDescription | default(ability.description, true) }}{% if not loop.last %}{{ "\n" }}{% endif %}
+{%- endfor -%}
+{%- else %}
+          {% for ability in npc.abilities %}
+          <ability>
+            <name>{{ ability.name }}</name>
+            <description>{{ ability.description }}</description>
+            <type>{{ ability.type }}</type>
+            <level>{{ ability.level }}</level>
+          </ability>
+          {% endfor %}
+        {% endif %}</abilities>
+        {% endif %}
+        <statusEffects>
+          {% for effect in npc.statusEffects %}
+          <effect>
+            <name>{{ effect.name | default('unknown', true) }}</name>
+            <description>{{ effect.description }}</description>
+            <duration>{% if effect.needBarSource %}Conditional{% else %}{{ effect.duration | default('unknown') }}{% endif %}</duration>
+{{ renderNeedStatusContext(effect) }}
+          </effect>
+          {% endfor %}
+        </statusEffects>
+        <needs>
+{% for sentence in npc.needs %}        - {{ sentence }}
+{% endfor %}        </needs>
+        {% if npc.modStatusSections and npc.modStatusSections.length %}
+        <modStatus>
+          {% for section in npc.modStatusSections %}
+          <section key="{{ section.key }}" label="{{ section.label }}">
+            {% for entry in section.entries %}
+            <entry>
+              {% if entry.slot %}<slot>{{ entry.slot }}</slot>{% endif %}
+              {% if entry.itemName %}<itemName>{{ entry.itemName }}</itemName>{% endif %}
+              {% if entry.name %}<name>{{ entry.name }}</name>{% endif %}
+              {% if entry.level %}<level>{{ entry.level }}</level>{% endif %}
+              {% if entry.manaUsage %}<manaUsage>{{ entry.manaUsage }}</manaUsage>{% endif %}
+              {% if entry.cost %}<cost>{{ entry.cost }}</cost>{% endif %}
+              {% if entry.description %}<description>{{ entry.description }}</description>{% endif %}
+              {% if entry.effectSummary %}<effectSummary>{{ entry.effectSummary }}</effectSummary>{% endif %}
+            </entry>
+            {% endfor %}
+          </section>
+          {% endfor %}
+        </modStatus>
+        {% endif %}
+      </npc>
+{%- endmacro %}
+{%- macro renderPlayer(currentPlayer) -%}
+  <player>
+    <name>{{ currentPlayer.name }}</name>
+    {{ renderCharacterTechniques(currentPlayer) }}
+    <description>{{ currentPlayer.description }}</description>{#
+    <health>{{ currentPlayer.health }}</health>
+    <maxHealth>{{ currentPlayer.maxHealth }}</maxHealth>#}
+    <class>{{ currentPlayer.class }}</class>
+    <race>{{ currentPlayer.race }}</race>
+    {{ renderPlayerEntityFields(currentPlayer) }}
+    <currency>{{ currentPlayer.currency | default(0) }}</currency>
+    <statusEffects>
+      {% for effect in currentPlayer.statusEffects %}
+      <effect>
+        <name>{{ effect.name | default('unknown', true) }}</name>
+        <description>{{ effect.description }}</description>
+        <duration>{% if effect.needBarSource %}Conditional{% else %}{{ effect.duration | default('unknown') }}{% endif %}</duration>
+{{ renderNeedStatusContext(effect) }}
+      </effect>
+      {% endfor %}
+    </statusEffects>
+      <skills>
+        {% for skill in currentPlayer.skills %}{% if skill.value > 1 %}{{ skill.name }}, {% endif %}{% endfor %}
+      </skills>
+    {% if not effectiveOmitAbilities %}
+    <abilities>{% if useShortDescriptions -%}
+{%- for ability in currentPlayer.abilities -%}
+{{ ability.name }}: level {{ ability.level | default(1, true) }} - {{ ability.shortDescription | default(ability.description, true) }}{% if not loop.last %}{{ "\n" }}{% endif %}
+{%- endfor -%}
+{%- else %}
+      {% for ability in currentPlayer.abilities %}
+      <ability>
+        <name>{{ ability.name }}</name>
+        <description>{{ ability.description }}</description>
+        <type>{{ ability.type }}</type>
+        <level>{{ ability.level }}</level>
+      </ability>
+      {% endfor %}
+    {% endif %}</abilities>
+    {% endif %}
+    {% if not effectiveOmitInventoryItems %}
+    <inventory>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = currentPlayer.inventory or [] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
+{%- for item in currentPlayer.inventory -%}
+{%- set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower -%}
+{%- if installedModuleBaseId in ['', 'n/a', 'none', 'null'] -%}
+{{ item.name }}: {{ itemQuantityField(item) }}{{ item.rarity | default('common', true) }} level {{ item.level | default(1, true) }} {{ itemValueSummary(item) }} - {{ item.shortDescription | default(item.description, true) }}{% if item.equippedSlot %} (Equipped to {{ item.equippedSlot }}){% endif %}{% if not loop.last %}{{ "\n" }}{% endif %}
+{%- endif -%}
+{%- endfor -%}
+{%- else %}
+      {% for item in currentPlayer.inventory %}
+      {% set installedModuleBaseId = item.moduleInstalledOnItemId | default('', true) | lower %}
+      {% if installedModuleBaseId in ['', 'n/a', 'none', 'null'] %}
+      {{ renderLegacyPlayerItem(item) }}
+      {% endif %}
+      {% endfor %}
+    {% endif %}</inventory>
+    {% endif %}
+    <questCapacity>
+      <activeQuestCount>{{ (currentPlayer.currentQuests or []) | rejectattr('questLineId') | length }}</activeQuestCount>
+      <softQuestLimit>{{ config.soft_quest_limit }}</softQuestLimit>
+    </questCapacity>
+    <needs>
+{% for sentence in currentPlayer.needs %}      - {{ sentence }}
+{% endfor %}    </needs>
+    {{ renderRelationshipPromptSections(currentPlayer) }}
+    {% if currentPlayer.modStatusSections and currentPlayer.modStatusSections.length %}
+    <modStatus>
+      {% for section in currentPlayer.modStatusSections %}
+      <section key="{{ section.key }}" label="{{ section.label }}">
+        {% for entry in section.entries %}
+        <entry>
+          {% if entry.slot %}<slot>{{ entry.slot }}</slot>{% endif %}
+          {% if entry.itemName %}<itemName>{{ entry.itemName }}</itemName>{% endif %}
+          {% if entry.name %}<name>{{ entry.name }}</name>{% endif %}
+          {% if entry.level %}<level>{{ entry.level }}</level>{% endif %}
+          {% if entry.manaUsage %}<manaUsage>{{ entry.manaUsage }}</manaUsage>{% endif %}
+          {% if entry.cost %}<cost>{{ entry.cost }}</cost>{% endif %}
+          {% if entry.description %}<description>{{ entry.description }}</description>{% endif %}
+          {% if entry.effectSummary %}<effectSummary>{{ entry.effectSummary }}</effectSummary>{% endif %}
+        </entry>
+        {% endfor %}
+      </section>
+      {% endfor %}
+    </modStatus>
+    {% endif %}
+    {% if not effectiveSuppressQuestList %}
+    <quests>
+      {% for quest in currentPlayer.currentQuests %}
+      {{ renderQuest(quest) }}
+      {% endfor %}
+    </quests>
+    {% endif %}
+  </player>
+{%- endmacro %}
+{%- macro renderQuest(quest) -%}
+      <quest>
+        <name>{{ quest.name }}</name>
+        <description>{{ quest.description }}</description>
+        {% if quest.level %}<originLocationLevel>{{ quest.originLocationLevel }}</originLocationLevel>
+        <relativeLevel>{{ quest.relativeLevel }}</relativeLevel>
+        <level>{{ quest.level }}</level>{% endif %}
+        <rewardXp>{{ quest.rewardXp }}</rewardXp>
+        {% if quest.secretNotes %}<secretNotes>{{ quest.secretNotes }}</secretNotes>{% endif -%}
+        <objectives>
+          {%- for objective in quest.objectives %}
+          <objective completed="{{ objective.completed }}" optional="{{ objective.optional }}" index="{{ loop.index }}">{{ objective.description }}</objective>
+          {% endfor -%}
+        </objectives>
+        {% if quest.rewardBenefits and quest.rewardBenefits.length %}
+        <rewardBenefits>
+          {% for benefit in quest.rewardBenefits %}
+          <benefit id="{{ benefit.id }}" type="{{ benefit.type }}"{% if benefit.subtype %} subtype="{{ benefit.subtype }}"{% endif %}>
+            <label>{{ benefit.label }}</label>
+            <targetId>{{ benefit.targetId }}</targetId>
+            {% if benefit.sourceLocationId %}<sourceLocationId>{{ benefit.sourceLocationId }}</sourceLocationId>{% endif %}
+            {% if benefit.sourceLocationName %}<sourceLocationName>{{ benefit.sourceLocationName }}</sourceLocationName>{% endif %}
+            {% if benefit.destinationLocationId %}<destinationLocationId>{{ benefit.destinationLocationId }}</destinationLocationId>{% endif %}
+            {% if benefit.destinationLocationName %}<destinationLocationName>{{ benefit.destinationLocationName }}</destinationLocationName>{% endif %}
+            {% if benefit.description %}<description>{{ benefit.description }}</description>{% endif %}
+            {% if benefit.role %}<role>{{ benefit.role }}</role>{% endif %}
+          </benefit>
+          {% endfor %}
+        </rewardBenefits>
+        {% endif %}
+        {% if quest.rewardNotes and quest.rewardNotes.length %}
+        <rewardNotes>
+          {% for note in quest.rewardNotes %}<note>{{ note }}</note>{% endfor %}
+        </rewardNotes>
+        {% endif %}
+        <giver>{{ quest.giver }}</giver>
+      </quest>
+{%- endmacro %}
+{%- macro renderFaction(faction) -%}
+    <faction>
+      {% if faction.id %}<id>{{ faction.id | escape }}</id>{% endif %}
+      <name>{{ faction.name }}</name>
+      {% if faction.shortDescription %}<shortDescription>{{ faction.shortDescription }}</shortDescription>{% endif %}
+      {% if faction.description %}<description>{{ faction.description }}</description>{% endif %}
+      {% if faction.tags and faction.tags | length %}
+      <tags>
+        {% for tag in faction.tags %}<tag>{{ tag }}</tag>{% endfor %}
+      </tags>
+      {% endif %}
+      {% if faction.goals and faction.goals | length %}
+      <goals>
+        {% for goal in faction.goals %}<goal>{{ goal }}</goal>{% endfor %}
+      </goals>
+      {% endif %}
+      {% if faction.homeRegionName %}<homeRegionName>{{ faction.homeRegionName }}</homeRegionName>{% endif %}
+    </faction>
+{%- endmacro %}
+{%- macro renderMysteryThread(thread) -%}
+    <mysteryThread id="{{ thread.id }}" unresolvedBoxes="{{ thread.mysteryBoxCount | default(thread.mysteryBoxes.length, true) }}" full="{{ thread.mysteryBoxCapacityFull | default(false, true) }}">
+      <name>{{ thread.name }}</name>
+      <status>{{ thread.status }}</status>
+      {% if thread.keys and thread.keys.length %}
+      <keys>{% for key in thread.keys %}<key>{{ key }}</key>{% endfor %}</keys>
+      {% endif %}
+      {% if thread.summary %}
+      <summary>{{ thread.summary }}</summary>
+      {% endif %}
+      {% if thread.constraints and thread.constraints.length %}
+      <constraints>{% for constraint in thread.constraints %}<constraint>{{ constraint }}</constraint>{% endfor %}</constraints>
+      {% endif %}
+      {% if thread.mysteryBoxes and thread.mysteryBoxes.length %}
+      <mysteryBoxes>
+        {% for box in thread.mysteryBoxes %}
+        {% if not box.resolved %}
+        <mysteryBox id="{{ box.id }}">
+          <name>{{ box.name }}</name>
+          {% if box.keys and box.keys.length %}
+          <keys>{% for key in box.keys %}<key>{{ key }}</key>{% endfor %}</keys>
+          {% endif %}
+          <text>{{ box.text }}</text>
+        </mysteryBox>
+        {% endif %}
+        {% endfor %}
+      </mysteryBoxes>
+      {% endif %}
+    </mysteryThread>
+{%- endmacro %}
+{%- macro renderTracker(tracker) -%}
+    {{ tracker.id }} | {{ tracker.name }} | type={{ tracker.type }} | value={{ tracker.value }} | hidden={{ tracker.hidden }} | lastUpdated={{ tracker.lastUpdated }} | guidance={{ tracker.guidance }} | note={{ tracker.note | default("") }}
+{%- endmacro %}
+{%- macro renderWorldTime(worldTime) -%}
+  <worldTime>
+    <dayIndex>{{ worldTime.dayIndex }}</dayIndex>
+    <timeMinutes>{{ worldTime.timeMinutes }}</timeMinutes>
+    <dateLabel>{{ worldTime.dateLabel }}</dateLabel>
+    <currentTime>{{ worldTime.timeLabel }}</currentTime>
+    <timeSegment>{{ worldTime.segment }}</timeSegment>
+    <season>{{ worldTime.season }}</season>
+    <seasonDescription>{{ worldTime.seasonDescription | default('', true) }}</seasonDescription>
+    {% if worldTime.holiday %}
+    <holiday>
+      <name>{{ worldTime.holiday.name }}</name>
+      <description>{{ worldTime.holiday.description | default('', true) }}</description>
+      <month>{{ worldTime.holiday.month }}</month>
+      <day>{{ worldTime.holiday.day }}</day>
+    </holiday>
+    {% endif %}
+    <lighting>{{ worldTime.lighting }}</lighting>
+  </worldTime>
+{%- endmacro %}
+{%- macro renderWeather(worldTime) -%}
+  {% if worldTime.hasLocalWeather and worldTime.weatherScope == 'sheltered' %}
+  <weatherOutside>
+    <name>{{ worldTime.weatherName | default('Unspecified weather', true) }}</name>
+    <description>{{ worldTime.weatherDescription | default('', true) }}</description>
+  </weatherOutside>
+  <lightLevel>{{ worldTime.lightLevelDescription | default(worldTime.lighting, true) }}</lightLevel>
+  {% elseif worldTime.hasLocalWeather %}
+  <weather>
+    <name>{{ worldTime.weatherName | default('Unspecified weather', true) }}</name>
+    <description>{{ worldTime.weatherDescription | default('', true) }}</description>
+  </weather>
+  <lightLevel>{{ worldTime.lightLevelDescription | default(worldTime.lighting, true) }}</lightLevel>
+  {% endif %}
+{%- endmacro %}
+{%- macro renderLegacyPlayerItem(item) -%}
+      <item>
+        <name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}
+        <description>{{ item.description }}</description>
+        <equippedSlot>{{ item.equippedSlot | default('none') }}</equippedSlot>
+        <statusEffects>
+          {% for effect in item.statusEffects %}
+          <effect>
+            <name>{{ effect.name | default('unknown', true) }}</name>
+            <description>{{ effect.description }}</description>
+            <duration>{% if effect.needBarSource %}Conditional{% else %}{{ effect.duration | default('unknown') }}{% endif %}</duration>
+{{ renderNeedStatusContext(effect) }}
+          </effect>
+          {% endfor %}
+        </statusEffects>
+        <value>{{ item.value | default(0) }}</value>
+        <weight>{{ item.weight | default(0) }}</weight>
+        <properties>{{ item.properties | default('', true) }}</properties>{% if item.modPromptXml %}
+{{ item.modPromptXml | safe }}{% endif %}
+      </item>
+{%- endmacro %}
+{%- macro renderLegacyLocationItem(item) -%}
+      <item>
+        <id>{{ item.id | default('', true) }}</id>
+        <name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}
+        {% if item.hiddenFromPlayer %}<hidden>true</hidden>
+        <discoveryDifficulty>{{ item.discoveryDifficulty }}</discoveryDifficulty>{% endif %}
+        <description>{{ item.description }}</description>
+        <isScenery>{{ item.isScenery | default(false) }}</isScenery>
+        <isVehicle>{{ item.isVehicle | default(false) }}</isVehicle>
+        <isContainer>{{ item.isContainer | default(false) }}</isContainer>
+        <requiresCheckToOpen>{{ item.requiresCheckToOpen | default(false) }}</requiresCheckToOpen>
+        <rarity>{{ item.rarity | default('common') }}</rarity>
+        <value>{{ item.value | default(0) }}</value>
+{{ renderContainerContentsXml(item.containerContents | default([], true)) }}
+        <statusEffects>
+          {% for effect in item.statusEffects %}
+          <effect>
+            <name>{{ effect.name | default('unknown', true) }}</name>
+            <description>{{ effect.description }}</description>
+            <duration>{% if effect.needBarSource %}Conditional{% else %}{{ effect.duration | default('unknown') }}{% endif %}</duration>
+{{ renderNeedStatusContext(effect) }}
+          </effect>
+          {% endfor %}
+        </statusEffects>
+        <weight>{{ item.weight | default(0) }}</weight>
+        <properties>{{ item.properties | default('', true) }}</properties>{% if item.modPromptXml %}
+{{ item.modPromptXml | safe }}{% endif %}
+      </item>
+{%- endmacro %}
+{%- macro renderLocationScope(regionContext, currentLocation, npcs, itemsInScene, withMarkers, withRegion=true) -%}
+{%- if withRegion -%}
+  <currentRegion>
+    <name>{{ regionContext.name }}</name>
+    <description>{{ regionContext.description }}</description>
+    {% if config.regions.secrets_enabled == true %}<secrets>
+      {% for secret in regionContext.secrets %}<secret>{{ secret }}</secret>
+      {% endfor %}
+    </secrets>{% endif %}
+    <locations>
+      {% for loc in regionContext.locations %}<locationName>{{ loc.name }}</locationName>
+      {% endfor %}</locations>
+    <connectedRegions>
+      {% for reg in regionContext.connectedRegions %}<regionName>{{ reg.name }}</regionName>
+      {% endfor %}
+    </connectedRegions>
+  </currentRegion>{% endif %}
+  {% if currentLocation %}
+{% if withMarkers and ignorePromptLevelOmissions %}[[[AI_RPG_INTERNAL_MESSAGE_BOUNDARY_BASE_CONTEXT_SECTION_V1]]]{% endif %}
+  <currentLocation>
+    <hiddenDiscoveryRule>Records marked hidden are GM-only facts. Do not mention, imply, use, target, route through, suggest, or count them in player-visible prose until an automatic success or an explicit reveal event establishes discovery.</hiddenDiscoveryRule>
+    <name>{{ currentLocation.name }}</name>
+    <description>{{ currentLocation.description }}</description>
+    <statusEffects>
+      {% for effect in currentLocation.statusEffects %}
+      <effect>
+        <name>{{ effect.name | default('unknown', true) }}</name>
+        <description>{{ effect.description }}</description>
+        <duration>{% if effect.needBarSource %}Conditional{% else %}{{ effect.duration | default('unknown') }}{% endif %}</duration>
+{{ renderNeedStatusContext(effect) }}
+      </effect>
+      {% endfor %}
+    </statusEffects>
+    <exits>
+      {% for exit in currentLocation.exits %}
+      <exit>
+        <id>{{ exit.id }}</id>
+        <direction>{{ exit.direction }}</direction>
+        <destination>{{ exit.name }}</destination>
+        <description>{{ exit.description }}</description>
+        {% if exit.hiddenFromPlayer %}<hidden>true</hidden>
+        <discoveryDifficulty>{{ exit.discoveryDifficulty }}</discoveryDifficulty>{% endif %}
+        <travelTime>{{ exit.travelTimeMinutes | default(0, true) }} minutes</travelTime>
+        <isVehicle>{{ exit.isVehicle | default(false) }}</isVehicle>
+        {% if exit.isVehicle %}<vehicleType>{{ exit.vehicleType | default('', true) }}</vehicleType>{% endif %}
+      </exit>
+      {% endfor %}
+    </exits>
+    <items>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = currentLocation.items or [] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
+{%- for item in currentLocation.items -%}
+{% if item.hiddenFromPlayer %}<hiddenThing><id>{{ item.id | default('', true) }}</id><name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}<type>{{ item.thingType }}</type><description>{{ item.description }}</description><discoveryDifficulty>{{ item.discoveryDifficulty }}</discoveryDifficulty><hidden>true</hidden></hiddenThing>{% else %}
+{{ item.name }}: {{ itemQuantityField(item) }}{{ item.rarity | default('common', true) }} level {{ item.level | default(1, true) }} {{ itemValueSummary(item) }} - {{ item.shortDescription | default(item.description, true) }}{% if item.equippedSlot %} (Equipped to {{ item.equippedSlot }}){% endif %}{% if item.isContainer %} (Container{% if item.containerContents and item.containerContents.length %}: contains {{ containerContentsSummary(item.containerContents) }}{% else %}: empty{% endif %}){% endif %}{% if not loop.last %}{{ "\n" }}{% endif %}
+{% endif %}
+{%- endfor -%}
+{%- else %}
+      {% for item in currentLocation.items %}
+      {{ renderLegacyLocationItem(item) }}
+      {% endfor %}
+    {% endif %}</items>
+    <npcs>
+      {% set listedPartyMemberIds = partyMemberIds | default([], true) %}
+      {% for npc in npcs %}
+      {% if not npc.id or not (npc.id in listedPartyMemberIds) %}
+      {{ renderNpc(npc) }}
+      {% endif %}
+      {% endfor %}
+    </npcs>
+    <itemsInScene>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = (itemsInScene or []) | rejectattr('isScenery') %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions -%}
+{%- for item in itemsInScene %}{% if not item.isScenery -%}
+{% if item.hiddenFromPlayer %}<hiddenThing><id>{{ item.id }}</id><name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}<type>{{ item.thingType }}</type><description>{{ item.description }}</description><discoveryDifficulty>{{ item.discoveryDifficulty }}</discoveryDifficulty><hidden>true</hidden></hiddenThing>{% else %}
+{{ item.name }}: {{ itemQuantityField(item) }}{{ item.rarity | default('common', true) }} level {{ item.level | default(1, true) }} {{ itemValueSummary(item) }} - {{ item.shortDescription | default(item.description, true) }}{% if item.equippedSlot %} (Equipped to {{ item.equippedSlot }}){% endif %}{% if not loop.last %}{{ "\n" }}{% endif %}
+{% endif %}
+{%- endif %}{%- endfor -%}
+{%- else %}
+      {% for item in itemsInScene %}{% if not item.isScenery %}
+      <item>
+        <id>{{ item.id }}</id>
+        <name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}
+        {% if item.hiddenFromPlayer %}<hidden>true</hidden>
+        <discoveryDifficulty>{{ item.discoveryDifficulty }}</discoveryDifficulty>{% endif %}
+        <description>{{ item.description }}</description>
+        <isScenery>{{ item.isScenery | default(false) }}</isScenery>
+        <isVehicle>{{ item.isVehicle | default(false) }}</isVehicle>
+        <isContainer>{{ item.isContainer | default(false) }}</isContainer>
+        <requiresCheckToOpen>{{ item.requiresCheckToOpen | default(false) }}</requiresCheckToOpen>
+        <rarity>{{ item.rarity | default('common') }}</rarity>
+        <value>{{ item.value | default(0) }}</value>
+{{ renderContainerContentsXml(item.containerContents | default([], true)) }}
+        <statusEffects>
+          {% for effect in item.statusEffects %}
+          <effect>
+            <name>{{ effect.name | default('unknown', true) }}</name>
+            <description>{{ effect.description }}</description>
+            <duration>{% if effect.needBarSource %}Conditional{% else %}{{ effect.duration | default('unknown') }}{% endif %}</duration>
+{{ renderNeedStatusContext(effect) }}
+          </effect>
+          {% endfor %}
+        </statusEffects>
+        <weight>{{ item.weight | default(0) }}</weight>
+        <properties>{{ item.properties | default('', true) }}</properties>{% if item.modPromptXml %}
+{{ item.modPromptXml | safe }}{% endif %}
+      </item>
+      {% endif %}{% endfor %}
+    {% endif %}</itemsInScene>
+    <sceneryList>{% if useShortDescriptions -%}
+{%- for item in itemsInScene %}{% if item.isScenery -%}
+{% if item.hiddenFromPlayer %}<hiddenThing><id>{{ item.id }}</id><name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}<type>{{ item.thingType }}</type><description>{{ item.description }}</description><discoveryDifficulty>{{ item.discoveryDifficulty }}</discoveryDifficulty><hidden>true</hidden></hiddenThing>{% else %}
+{{ item.name }}: {{ itemQuantityField(item) }}{{ item.rarity | default('common', true) }} level {{ item.level | default(1, true) }} {{ itemValueSummary(item) }} - {{ item.shortDescription | default(item.description, true) }}{% if item.equippedSlot %} (Equipped to {{ item.equippedSlot }}){% endif %}{% if item.isContainer %} (Container{% if item.containerContents and item.containerContents.length %}: contains {{ containerContentsSummary(item.containerContents) }}{% else %}: empty{% endif %}){% endif %}{% if not loop.last %}{{ "\n" }}{% endif %}
+{% endif %}
+{%- endif %}{%- endfor -%}
+{%- else %}
+      {% for item in itemsInScene %}{% if item.isScenery %}
+      <sceneryItem>
+        <id>{{ item.id }}</id>
+        <name>{{ item.name }}</name>
+{{ itemChargeXml(item) }}
+        {% if item.hiddenFromPlayer %}<hidden>true</hidden>
+        <discoveryDifficulty>{{ item.discoveryDifficulty }}</discoveryDifficulty>{% endif %}
+        <description>{{ item.description }}</description>
+        <isScenery>{{ item.isScenery | default(true) }}</isScenery>
+        <isVehicle>{{ item.isVehicle | default(false) }}</isVehicle>
+        <isContainer>{{ item.isContainer | default(false) }}</isContainer>
+        <requiresCheckToOpen>{{ item.requiresCheckToOpen | default(false) }}</requiresCheckToOpen>
+        <rarity>{{ item.rarity | default('common') }}</rarity>
+        <value>{{ item.value | default(0) }}</value>
+{{ renderContainerContentsXml(item.containerContents | default([], true)) }}
+        <statusEffects>
+          {% for effect in item.statusEffects %}
+          <effect>
+            <name>{{ effect.name | default('unknown', true) }}</name>
+            <description>{{ effect.description }}</description>
+            <duration>{% if effect.needBarSource %}Conditional{% else %}{{ effect.duration | default('unknown') }}{% endif %}</duration>
+{{ renderNeedStatusContext(effect) }}
+          </effect>
+          {% endfor %}
+        </statusEffects>
+        <weight>{{ item.weight | default(0) }}</weight>
+        <properties>{{ item.properties | default('', true) }}</properties>
+      </sceneryItem>
+      {% endif %}{% endfor %}
+    {% endif %}</sceneryList>
+  </currentLocation>
+  {% endif %}
+{%- endmacro %}

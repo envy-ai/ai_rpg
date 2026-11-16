@@ -8278,6 +8278,13 @@ module.exports = function registerApiRoutes(scope) {
                     : 0
             };
             Globals.setSaveMetadata(nextMetadata);
+            if (Globals.contextPublicationReady) Globals.queueContextUpdate({
+                runtimeGeneration: getContextRuntimeGeneration(),
+                operationId: `tonal-evaluation:${sourceRequestId || resultTurnCounter}`,
+                operationVersion: nextMetadata.tonalScaleEvaluationUpdatedAt,
+                changes: [{ type: 'guidance', guidanceKind: 'tonal-evaluation',
+                    sourceId: sourceRequestId || `tonal-evaluation:${resultTurnCounter}`, text: normalizedEvaluation }]
+            });
             return nextMetadata;
         }
 
@@ -26612,6 +26619,7 @@ module.exports = function registerApiRoutes(scope) {
                 if (final) {
                     delete entry.metadata.excludeFromBaseContextHistory;
                     delete entry.metadata.npcTurnPending;
+                    Globals.publishFinalContextHistoryEntry(entry);
                     emitNpcTurnEntryRefresh(entry, 'npc_turn_complete');
                 } else {
                     entry.metadata.excludeFromBaseContextHistory = true;
@@ -27687,6 +27695,7 @@ module.exports = function registerApiRoutes(scope) {
             const newTurnToken = IdGenerator.nextSequential('turn');
             currentTurnToken = newTurnToken;
             scope.currentTurnToken = newTurnToken;
+            scope.beginTurnPromptContext(newTurnToken);
             const requestBody = req.body || {};
             const techniqueTurnId = typeof requestBody.requestId === 'string' && requestBody.requestId.trim() ? requestBody.requestId.trim() : newTurnToken;
             activeTechniqueTurnId = techniqueTurnId;
@@ -34468,24 +34477,24 @@ module.exports = function registerApiRoutes(scope) {
                     : Quest.normalizeRewardLargeItems(quest.rewardLargeItems);
                 require('./QuestRewardStateGuard.js').assertEditable(quest, { rewardBenefits, rewardLargeItems }, { player: currentPlayer });
                 sealQuestOfferDecisions({ questId: quest.id });
-                quest.name = updatedName;
-                quest.description = updatedDescription || '';
-                quest.secretNotes = updatedSecretNotes || '';
-                quest.rewardCurrency = updatedRewardCurrency;
-                quest.rewardXp = updatedRewardXp;
-                quest.relativeLevel = updatedRelativeLevel;
-                quest.rewardItems = rewardItems;
-                quest.rewardFactionReputation = rewardFactionReputation;
-                quest.rewardNpcDispositions = rewardNpcDispositions;
-                quest.rewardBenefits = rewardBenefits;
-                quest.rewardLargeItems = rewardLargeItems;
-                quest.rewardNotes = rewardNotes;
-                if (updatedObjectives !== null) {
-                    quest.objectives = updatedObjectives;
-                }
-                quest.rewardClaimed = Boolean(payload.rewardClaimed ?? quest.rewardClaimed);
-                quest.paused = Boolean(updatedPaused);
-                quest.giverName = typeof payload.giverName === 'string' ? payload.giverName.trim() : quest.giverName;
+                quest.commitEditableFields({
+                    name: updatedName,
+                    description: updatedDescription || '',
+                    secretNotes: updatedSecretNotes || '',
+                    rewardCurrency: updatedRewardCurrency,
+                    rewardXp: updatedRewardXp,
+                    relativeLevel: updatedRelativeLevel,
+                    rewardItems,
+                    rewardFactionReputation,
+                    rewardNpcDispositions,
+                    rewardBenefits,
+                    rewardLargeItems,
+                    rewardNotes,
+                    ...(updatedObjectives === null ? {} : { objectives: updatedObjectives }),
+                    rewardClaimed: Boolean(payload.rewardClaimed ?? quest.rewardClaimed),
+                    paused: Boolean(updatedPaused),
+                    giverName: typeof payload.giverName === 'string' ? payload.giverName.trim() : quest.giverName
+                });
 
                 res.json({
                     success: true,
@@ -40817,7 +40826,37 @@ module.exports = function registerApiRoutes(scope) {
             return quest;
         }
 
+        const withMainQuestContextUpdates = operation => {
+            if (!Globals.contextPublicationReady) return operation();
+            return Globals.runContextGeneration(async () => {
+                const owner = Globals.getTurnPromptContext();
+                const before = MainQuest.getActive();
+                const identity = { runtimeGeneration: owner.runtimeGeneration,
+                    operationId: IdGenerator.nextSequential('main_quest_update'), operationVersion: 'committed' };
+                const capture = Globals.captureContextBeforeChange({ ...identity,
+                    changes: [{ type: 'entity', projection: 'continuity', id: 'main-quest', set: [], remove: ['mainQuest'] }] });
+                const errors = [];
+                let result;
+                try { result = await operation(); } catch (error) { errors.push(error); }
+                try {
+                    // Existing native partial commits remain visible on failure;
+                    // a failed new plot is not announced as fully initialized.
+                    if (!errors.length || before) {
+                        const text = scope.renderMainQuestContext();
+                        Globals.queueContextUpdate({ ...identity, changes: text
+                            ? [{ type: 'guidance', guidanceKind: 'main-quest',
+                                sourceId: MainQuest.getActive()?.id || 'main-quest', text }]
+                            : [{ type: 'entity', projection: 'continuity', id: 'main-quest', set: [], remove: ['mainQuest'] }] });
+                    }
+                } catch (error) { errors.push(error); }
+                try { Globals.releaseContextBeforeChange(capture); } catch (error) { errors.push(error); }
+                if (errors.length === 1) throw errors[0];
+                if (errors.length) throw new AggregateError(errors, 'Main quest operation and context publication failed.', { cause: errors[0] });
+                return result;
+            });
+        };
         const mainQuestRuntime = MainQuestService.createMainQuestRuntime({
+            withContextUpdates: withMainQuestContextUpdates,
             assertCurrent: () => scope.assertRewardGameplayCurrent(),
             getConfig: () => Globals.config,
             getPlayer: () => currentPlayer,
@@ -41339,16 +41378,26 @@ module.exports = function registerApiRoutes(scope) {
 
                 factions.set(faction.id, faction);
 
-                if (FavorRuntime.needsReputationBackfill(faction) && FactionFavorService.resolveConfig(Globals.config).enabled
-                    && faction.reputationTiers.some(tier => tier.threshold > 0)) {
-                    setImmediate(() => {
-                        generateMissingFactionFavors({ factionNames: [faction.name], source: 'faction_created' }).catch(error => {
+                const initializeFaction = () => {
+                    if (Globals.contextPublicationReady) Globals.registerContextGeneratedEntity('faction', faction);
+                    if (FavorRuntime.needsReputationBackfill(faction) && FactionFavorService.resolveConfig(Globals.config).enabled
+                        && faction.reputationTiers.some(tier => tier.threshold > 0)) {
+                        return new Promise((resolve, reject) => setImmediate(() => {
+                            generateMissingFactionFavors({ factionNames: [faction.name], source: 'faction_created' }).then(resolve, reject);
+                        }));
+                    }
+                };
+                const initialization = Globals.contextPublicationReady
+                    ? Globals.runContextGeneration(initializeFaction) : initializeFaction();
+                if (initialization && typeof initialization.then === 'function') {
+                    trackTurnContextWork(PromptFailureReporter.run({
+                        metadataLabel: 'faction_favors_backfill', kind: 'background'
+                    }, () => initialization)).catch(error => {
                             PromptAuditLog.recordFailure(error, {
                                 metadataLabel: 'faction_favors_backfill',
                                 phase: 'background', source: 'POST /api/factions', propagated: true, terminal: true
                             });
                             console.error(`Generating favors for new faction "${faction.name}" failed:`, error);
-                        });
                     });
                 }
 
@@ -55018,6 +55067,7 @@ module.exports = function registerApiRoutes(scope) {
 
                 report('new_game:finalizing', 'Finalizing world setup...');
                 Globals.gameLoaded = true;
+                scope.initializeBaseContextProjection();
 
                 if (typeof resolvePlayerAbilitySelectionState !== 'function') {
                     throw new Error('resolvePlayerAbilitySelectionState helper is unavailable.');
@@ -56517,6 +56567,7 @@ module.exports = function registerApiRoutes(scope) {
 
             Globals.gameLoaded = true;
 
+            scope.initializeBaseContextProjection();
             const loadedData = {
                 currentPlayer: currentPlayer ? serializeNpcForClient(currentPlayer) : null,
                 totalPlayers: players.size,
@@ -56696,6 +56747,7 @@ module.exports = function registerApiRoutes(scope) {
             thingMutationService.audit(things);
             TechniqueService.validateReferences({ actors: players, things });
             Globals.gameLoaded = gameLoaded;
+            if (gameLoaded) scope.initializeBaseContextProjection();
         }
 
         async function migrateCurrentDomainIds() {

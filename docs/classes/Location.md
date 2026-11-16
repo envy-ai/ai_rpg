@@ -1,5 +1,7 @@
 # Location
 
+Live indexed name, description, exit and status-effect mutations capture only their affected ordinary location components before the native change and queue the canonical projection after success. New construction and hydration wait for coherent base/readiness; rejected status changes publish nothing. Each accepted edit has a transient per-location revision retained for context-delivery retry.
+
 New ordinary location creation rejects names reserved by live or pending regions
 through [LocationCreationNameGuard](LocationCreationNameGuard.md). Generated XML
 checks run before commit inside the existing parser retry; committing a new
@@ -107,6 +109,7 @@ deduplicates or guesses a missing Thing during rollback.
 - Even an empty or fully filtered decision calls `markStubsGenerated()`, so the persisted `hasGeneratedStubs` flag prevents repeat decisions. Suggested children are created without immediate expansion, preventing recursive unstubbing loops; each child makes its own bounded decision only when it is later unstubbed.
 - Player-driven `Player.setLocation(...)` calls mark the destination as visited and stamp `lastVisitedTime` from `Globals.elapsedTime`; NPC movement and vehicle-only movement do not mark visit state. `Globals.recordPlayerArrivalVisitState(...)` snapshots the destination's previous visit state before player moves for arrival/chat payloads.
 - TinyBrain-resolved player movement can name accompanying living characters by exact canonical name or alias. Selected non-party NPCs are removed from every prior location list, assigned the player's destination, and added to that destination's `npcIds`; selected party members remain represented off-location and do not enter the destination list.
+- `captureNpcIdsRollback()` returns a closure that restores the exact NPC ID order and prior update timestamp when a larger native placement rolls back. `restoreNpcIds(ids)` accepts only a unique ordered list of nonempty native IDs; neither method publishes an intermediate context update.
 - Save hydration: when saved `visited` is absent, hydrated non-stub locations default to visited and hydrated stubs default to unvisited. When saved `favorite` is absent, hydrated locations default to not favorite. Missing saved exit `travelTimeMinutes` values hydrate as `0`. Favorites are stored on the `Location` record, persist with the world save, and the Favorites subtab lists only visited, non-stub favorites.
 - `findShortestTravelTimeMinutes(...)` and `findShortestTravelRoute(...)` treat exits as directed weighted edges, always omit hidden exits, validate optional traversal-policy callbacks, and throw on malformed graph data such as dangling destinations or invalid `travelTimeMinutes` values. The exact-name shortest-travel helpers throw when a named region is missing, a location name does not exist within the named region, or the same location name appears more than once inside that region.
 - `addThingId(...)` and `removeThingId(...)` maintain Thing metadata for direct location ownership. `setThingIds(...)` and `clearThingIds()` replace the id list without doing per-Thing metadata repair.

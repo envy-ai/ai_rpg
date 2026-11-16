@@ -1,5 +1,7 @@
 # Region
 
+Live indexed name, description, secret, location-list and parent-link edits capture the affected region component before mutation and queue its canonical projection after success. Current-region weather definition/state edits similarly notify the scoped world weather component; remote weather stays outside the current scene. Construction/hydration waits for coherent native projection. Accepted-result context revisions remain transient and retryable after delivery failure.
+
 Generated ordinary location and large-vehicle names are checked before graph
 commit through [LocationCreationNameGuard](LocationCreationNameGuard.md), using
 live/pending regions plus the generated region and its newly declared connected

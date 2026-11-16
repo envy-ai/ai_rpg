@@ -1,7 +1,7 @@
 const LlamaCppRouterClient = require('./LlamaCppRouterClient.js');
 const StrataVramClient = require('./StrataVramClient.js');
 const StrataImageContextCache = require('./StrataImageContextCache.js');
-const IdGenerator = require('./IdGenerator.js');
+const LLMClient = require('./LLMClient.js');
 const { throwIfAborted } = require('./image_client_utils.js');
 
 class ImageGenerationModelLifecycle {
@@ -55,7 +55,6 @@ class ImageGenerationModelLifecycle {
         this.resolveStrataTarget = resolveStrataTarget;
         this.createStrataClient = createStrataClient;
         this.createStrataContextCache = createStrataContextCache;
-        this.strataContextCacheFilename = null;
         this.onComfyCacheMonitorFallback = onComfyCacheMonitorFallback;
         this.logger = logger;
     }
@@ -107,9 +106,10 @@ class ImageGenerationModelLifecycle {
         const target = await this.resolveStrataTarget();
         const strata = this.createStrataClient({ ...target, signal });
         let contextCache = null;
-        if (target.contextCacheDirectory) {
-            this.strataContextCacheFilename ||= `${IdGenerator.nextSequential('strata_image_cache')}.bin`;
-            contextCache = this.createStrataContextCache({ ...target, filename: this.strataContextCacheFilename, signal });
+        if (target.contextCacheDirectory && !LLMClient.hasProtectedStrataSnapshot()) {
+            contextCache = this.createStrataContextCache({
+                ...target, filename: StrataImageContextCache.installationFilename, signal
+            });
         }
         let releaseStarted = false;
         let result;

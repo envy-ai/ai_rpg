@@ -1,5 +1,7 @@
 # Faction
 
+Live server-installed faction name, description, short description, tags, goals and home-region label setters capture the affected ordinary faction component before mutation and queue the canonical projection after success. Static registration alone is insufficient: creation waits for installation in the authoritative server map. A transient accepted-result revision retains failed context delivery for retry before another relevant edit.
+
 Missing faction IDs use the first three name words through shared `IdGenerator`, with `_2`, `_3`, and later collision suffixes. Detached validation retains its explicit temporary ID; existing saved identities remain unchanged.
 
 ## Purpose

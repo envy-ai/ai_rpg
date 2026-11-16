@@ -35,6 +35,45 @@ class TechniqueService {
     static #disciplineEditWorldId = IdGenerator.nextSequential('technique_world');
     static #receiptObserver = null;
     static #undeliveredReceipts = new Set();
+    static #pendingContextReceipts = new Map();
+    static #presentationContextVersions = new Map();
+    static #pendingAttachmentContext = new Map();
+
+    static #captureActorTechniqueContext(operationId, actor) {
+        const Globals = require('./Globals.js');
+        if (!Globals.contextPublicationReady) return null;
+        const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+            operationId, operationVersion: '1',
+            changes: [{ type: 'entity', projection: 'actor', id: actor.id,
+                set: [{ path: 'techniques', value: [] }] }] };
+        return { input, capture: Globals.captureContextBeforeChange(input) };
+    }
+
+    static #commitActorTechniqueContext(operationId, pending) {
+        if (!pending) return;
+        this.#pendingContextReceipts.set(operationId, pending);
+        this.#publishContextReceipt(operationId);
+    }
+
+    static #abortActorTechniqueContext(pending) {
+        if (pending) require('./Globals.js').releaseContextBeforeChange(pending.capture);
+    }
+
+    static #publishContextReceipt(operationId) {
+        const pending = this.#pendingContextReceipts.get(operationId);
+        if (!pending) return false;
+        const Globals = require('./Globals.js');
+        try {
+            Globals.queueContextUpdate(pending.input);
+            Globals.releaseContextBeforeChange(pending.capture);
+            this.#pendingContextReceipts.delete(operationId);
+        } catch (cause) {
+            const error = new Error(`Technique operation ${operationId} committed, but its context notification failed: ${cause.message}`, { cause });
+            error.committedOperationId = operationId;
+            throw error;
+        }
+        return true;
+    }
 
     // Presentation is delivered after the authoritative transaction. Hydration
     // and operation replays deliberately do not announce historical learning.
@@ -44,8 +83,9 @@ class TechniqueService {
     }
 
     static #publishReceipt(receipt) {
+        if (this.#receiptObserver) this.#undeliveredReceipts.add(receipt.operationId);
+        this.#publishContextReceipt(receipt.operationId);
         if (!this.#receiptObserver) return clone(receipt);
-        this.#undeliveredReceipts.add(receipt.operationId);
         try {
             this.#receiptObserver(clone(receipt));
             this.#undeliveredReceipts.delete(receipt.operationId);
@@ -64,13 +104,14 @@ class TechniqueService {
         const receipt = this.#receipts.get(operationId);
         if (!receipt) throw new Error(`Cannot retry notification for unknown technique operation ${operationId}.`);
         if (receipt.kind === 'initialization') {
-            let retried = false;
+            let retried = this.#publishContextReceipt(operationId);
             for (const pendingId of [...this.#undeliveredReceipts]) {
                 if (pendingId.startsWith(`${operationId}:learn:`)) retried = this.retryReceiptNotification(pendingId) || retried;
             }
             return retried;
         }
-        if (!this.#undeliveredReceipts.has(operationId)) return false;
+        const contextPublished = this.#publishContextReceipt(operationId);
+        if (!this.#undeliveredReceipts.has(operationId)) return contextPublished;
         if (!this.#receiptObserver) {
             const error = new Error(`Technique operation ${operationId} committed, but its failed notification cannot be retried without an observer.`);
             error.committedOperationId = operationId;
@@ -102,6 +143,9 @@ class TechniqueService {
         this.#disciplineIcons = new Map();
         this.#receipts = new Map();
         this.#undeliveredReceipts = new Set();
+        this.#pendingContextReceipts = new Map();
+        this.#presentationContextVersions = new Map();
+        this.#pendingAttachmentContext = new Map();
         this.#pending = new Map();
         this.#prepared = new WeakMap();
         this.#preparedLearning = new WeakMap();
@@ -451,7 +495,31 @@ class TechniqueService {
 
     static setDefinitionShortDescription(id, value) {
         const definition = this.#requireDefinition(id);
-        definition.shortDescription = Technique.normalizeShortDescription(value);
+        const summary = Technique.normalizeShortDescription(value);
+        const operationId = `technique_presentation:${id}`;
+        this.#publishContextReceipt(operationId);
+        if (definition.shortDescription === summary) return definition.toJSON();
+        const Globals = require('./Globals.js');
+        let context = null;
+        let nextVersion = null;
+        if (Globals.contextPublicationReady) {
+            const actors = require('./Player.js').getAll().filter(actor => this.#knownTechniqueIds(actor).includes(id));
+            if (actors.length) {
+                nextVersion = (this.#presentationContextVersions.get(id) || 0) + 1;
+                const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+                    operationId, operationVersion: String(nextVersion),
+                    changes: actors.map(actor => ({ type: 'entity', projection: 'actor', id: actor.id,
+                        set: [{ path: 'techniques', value: [] }] })) };
+                context = { input, capture: Globals.captureContextBeforeChange(input) };
+            }
+        }
+        try { definition.shortDescription = summary; }
+        catch (error) { this.#abortActorTechniqueContext(context); throw error; }
+        if (context) {
+            this.#presentationContextVersions.set(id, nextVersion);
+            this.#pendingContextReceipts.set(operationId, context);
+            this.#publishContextReceipt(operationId);
+        }
         return definition.toJSON();
     }
 
@@ -906,12 +974,34 @@ class TechniqueService {
 
     static applyAbilityAttachmentBatch(options) {
         if (options?.pendingAbility) throw new Error('Pending ability attachments cannot be applied before selection.');
+        const actorId = options?.actor?.id;
+        const fingerprint = createHash('sha256').update(JSON.stringify(canonical({
+            actorId, entries: options?.entries, expected: options?.expected
+        }))).digest('hex');
+        const pending = actorId && this.#pendingAttachmentContext.get(actorId);
+        if (pending) {
+            if (pending.fingerprint !== fingerprint) throw new Error(`Character ${actorId} has a committed ability attachment notification awaiting its exact retry.`);
+            const recovered = require('./Globals.js').retryStagedContextUpdates(pending.identity);
+            if (!recovered) throw new Error(`Character ${actorId} lost its committed ability attachment notification.`);
+            this.#pendingAttachmentContext.delete(actorId);
+            return recovered;
+        }
         const plan = this.#prepareAbilityAttachmentBatch(options);
         const beforeAbilities = plan.actor.getAbilities();
         const beforeHealth = plan.actor.health;
         const beforeDisciplines = this.#disciplines;
         const beforeDefinitions = this.#definitions;
-        try {
+        const Globals = require('./Globals.js');
+        const identity = Globals.contextPublicationReady ? {
+            runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+            operationId: IdGenerator.nextSequential('technique_attachment'), operationVersion: '1'
+        } : null;
+        const changes = identity ? [{ type: 'entity', projection: 'actor', id: plan.actor.id,
+            set: [{ path: 'abilities', value: [] }, { path: 'statusEffects', value: [] },
+                { path: 'techniques', value: [] }, { path: 'needs', value: [] }] }] : [];
+        const commit = () => {
+          try {
+            if (identity) Globals.queueContextUpdate({ ...identity, changes });
             this.#disciplines = plan.disciplines;
             this.#definitions = plan.definitions;
             const replacement = beforeAbilities.map(ability => {
@@ -929,6 +1019,15 @@ class TechniqueService {
             try { plan.actor.setAbilities(beforeAbilities); plan.actor.setHealth(beforeHealth); }
             catch (rollback) { throw new AggregateError([cause, rollback], 'Ability attachment rollback failed; do not retry.', { cause }); }
             throw cause;
+          }
+        };
+        if (!identity) return commit();
+        try { return Globals.withStagedContextUpdates({ ...identity, changes }, commit); }
+        catch (error) {
+            if (error.committedOperationId === identity.operationId) {
+                this.#pendingAttachmentContext.set(plan.actor.id, { identity, fingerprint });
+            }
+            throw error;
         }
     }
 
@@ -1415,7 +1514,10 @@ class TechniqueService {
         const persisted = quest.rewardBenefits.find(value => value.id === normalized.id);
         if (!persisted || Rewards.requestFingerprint(persisted) !== Rewards.requestFingerprint(normalized)) throw new Error(`Quest reward ${normalized.id} does not match the persisted authorized promise.`);
         const replay = Rewards.getReceipt(normalized, { player: actor, quest, techniqueService: this });
-        if (replay) return replay;
+        if (replay) {
+            this.retryReceiptNotification(replay.operationId);
+            return replay;
+        }
         // A living recipient may receive knowledge while unable to execute a technique.
         if (actor.isDead || actor.health <= 0) throw new Error(`Quest reward ${entry.id} requires a living player; restore the recipient before retrying.`);
         const plan = this.validateQuestReward({ actor, entry: normalized });
@@ -1446,6 +1548,7 @@ class TechniqueService {
         const receipt = { operationId, kind, actorId: actor.id, techniqueId: entry.targetId, committed: true, worldMinute: worldMinute(), request, display: this.#displaySnapshot(actor, plan.definition), techniqueChanges: changed ? [{ kind: kind === 'learn' ? 'learned' : 'improved', actorId: actor.id, techniqueId: entry.targetId, definitionRevision: learned.definitionRevision, personalRevision: learned.personalRevision, provenance: source }] : [], ...(kind === 'improve' ? { evidenceIds: [] } : {}), questRewardResult: result };
         this.#normalizeReceipt(receipt, plan.catalogs.definitions);
         // Prepare all potentially throwing validation before any state write. Rollback covers all actor writes.
+        const context = this.#captureActorTechniqueContext(operationId, actor);
         try {
             if (grant) actor.setDisciplineAccess([...beforeAccess, grant]);
             if (changed) actor.setTechniques(entries);
@@ -1453,6 +1556,7 @@ class TechniqueService {
             const failures = [];
             try { actor.setTechniques(beforeEntries); } catch (rollback) { failures.push(rollback); }
             try { actor.setDisciplineAccess(beforeAccess); } catch (rollback) { failures.push(rollback); }
+            try { this.#abortActorTechniqueContext(context); } catch (rollback) { failures.push(rollback); }
             if (failures.length) throw new AggregateError([cause, ...failures], `Quest reward ${entry.id} rollback failed; do not retry until the character is repaired.`, { cause });
             throw cause;
         }
@@ -1462,6 +1566,7 @@ class TechniqueService {
             new Technique({ ...plan.definition.toJSON(), disciplineIds: [...plan.definition.disciplineIds, plan.discipline.id] }));
         this.#receipts.set(operationId, receipt);
         // Quest completion owns announcements; independent learning observers are not invoked here.
+        this.#commitActorTechniqueContext(operationId, context);
         return clone(receipt);
     }
 
@@ -1494,6 +1599,7 @@ class TechniqueService {
         const receipt = { operationId, kind: 'learn', actorId: actor.id, techniqueId: definition.id, worldMinute: worldMinute(), committed: true, request, display: this.#displaySnapshot(actor, definition), techniqueChanges: existing ? [] : [{ kind: 'learned', actorId: actor.id, techniqueId: definition.id, definitionRevision: entry.definitionRevision, personalRevision: entry.personalRevision }] };
         if (!this.#disciplines.has(discipline.id)) IdGenerator.register('discipline', discipline.id);
         if (!this.#definitions.has(definition.id)) IdGenerator.register('technique', definition.id);
+        const context = this.#captureActorTechniqueContext(operationId, actor);
         if (!existing || disciplineGrant) {
             const previous = actor.techniques;
             const previousAccess = actor.disciplineAccess;
@@ -1504,6 +1610,7 @@ class TechniqueService {
                 const failures = [];
                 try { actor.setTechniques(previous); } catch (rollback) { failures.push(rollback); }
                 if (disciplineGrant) try { actor.setDisciplineAccess(previousAccess); } catch (rollback) { failures.push(rollback); }
+                try { this.#abortActorTechniqueContext(context); } catch (rollback) { failures.push(rollback); }
                 if (failures.length) throw new AggregateError([cause, ...failures], 'Technique learning rollback failed; do not retry.', { cause });
                 throw cause;
             }
@@ -1513,6 +1620,7 @@ class TechniqueService {
         if (!this.#disciplines.has(discipline.id)) this.#disciplines.set(discipline.id, discipline);
         this.#definitions.set(definition.id, definition);
         this.#receipts.set(operationId, receipt);
+        if (context) this.#pendingContextReceipts.set(operationId, context);
         return this.#publishReceipt(receipt);
     }
 
@@ -1611,6 +1719,20 @@ class TechniqueService {
         if (plan.policyDigest !== BalancePolicy.digest(BalancePolicy.resolvePolicy())) throw new Error('Technique balance policy changed during initial preparation.');
         if (plan.epoch !== this.#epoch || !same(plan.catalog, this.toJSON({ includePresentation: false })) || plan.updates.some((update, index) => getActor(update.actor.id) !== update.actor || !same(plan.signatures[index], plan.signature(update.actor)))) throw new Error('Character or technique world changed during initial technique preparation.');
         const snapshots = plan.updates.map(update => ({ actor: update.actor, entries: update.actor.techniques, access: update.actor.disciplineAccess }));
+        const contexts = [];
+        try {
+            for (const update of plan.updates) contexts.push({ operationId: update.operationId,
+                pending: this.#captureActorTechniqueContext(update.operationId, update.actor) });
+        } catch (error) {
+            const failures = [error];
+            for (const { pending } of contexts) {
+                try { this.#abortActorTechniqueContext(pending); }
+                catch (cleanup) { failures.push(cleanup); }
+            }
+            if (failures.length > 1) throw new AggregateError(failures,
+                'Initial technique before-capture failed and cleanup was incomplete.', { cause: error });
+            throw error;
+        }
         try {
             for (const update of plan.updates) {
                 update.actor.setDisciplineAccess(update.access);
@@ -1622,6 +1744,9 @@ class TechniqueService {
                 try { snapshot.actor.setTechniques(snapshot.entries); } catch (error) { failures.push(error); }
                 try { snapshot.actor.setDisciplineAccess(snapshot.access); } catch (error) { failures.push(error); }
             }
+            for (const { pending } of contexts) {
+                try { this.#abortActorTechniqueContext(pending); } catch (error) { failures.push(error); }
+            }
             if (failures.length) throw new AggregateError([cause, ...failures], 'Initial technique rollback failed; do not retry.', { cause });
             throw cause;
         }
@@ -1632,6 +1757,8 @@ class TechniqueService {
         for (const id of this.#disciplines.keys()) IdGenerator.register('discipline', id);
         for (const id of this.#definitions.keys()) IdGenerator.register('technique', id);
         if (this.#receiptObserver) for (const receipt of newLearningReceipts) this.#undeliveredReceipts.add(receipt.operationId);
+        for (const { operationId, pending } of contexts) if (pending) this.#pendingContextReceipts.set(operationId, pending);
+        for (const { operationId } of contexts) this.#publishContextReceipt(operationId);
         for (const receipt of newLearningReceipts) this.#publishReceipt(receipt);
         return plan.updates.map(update => this.getReceipt(update.operationId));
     }
@@ -1643,9 +1770,13 @@ class TechniqueService {
         const replay = this.#checkOperation(operationId, request);
         if (replay) return replay;
         const normalized = Technique.normalizeProvenance(provenance);
-        if (!actor.disciplineAccess.some(entry => entry.disciplineId === disciplineId)) actor.setDisciplineAccess([...actor.disciplineAccess, { disciplineId, provenance: normalized }]);
+        const context = this.#captureActorTechniqueContext(operationId, actor);
+        try {
+            if (!actor.disciplineAccess.some(entry => entry.disciplineId === disciplineId)) actor.setDisciplineAccess([...actor.disciplineAccess, { disciplineId, provenance: normalized }]);
+        } catch (error) { this.#abortActorTechniqueContext(context); throw error; }
         const receipt = { operationId, kind: 'discipline', actorId: actor.id, techniqueId: disciplineId, committed: true, worldMinute: worldMinute(), request };
         this.#receipts.set(operationId, receipt);
+        this.#commitActorTechniqueContext(operationId, context);
         return clone(receipt);
     }
 
@@ -1700,11 +1831,16 @@ class TechniqueService {
         const request = { kind: 'improve', actorId: actor.id, techniqueId, mechanics: revision, evidenceIds: [...evidenceIds], provenance: source, ...(improvement ? { improvement: clone(improvement) } : {}) };
         const receipt = { operationId, kind: 'improve', actorId: actor.id, techniqueId, committed: true, worldMinute: worldMinute(), request, evidenceIds: [...evidenceIds], techniqueChanges: [{ kind: 'improved', actorId: actor.id, techniqueId, personalRevision: entry.personalRevision, provenance: source }] };
         this.#normalizeReceipt(receipt);
+        const context = this.#captureActorTechniqueContext(operationId, actor);
         try { actor.setTechniques(entries); } catch (cause) {
-            try { actor.setTechniques(snapshots); } catch (rollback) { throw new AggregateError([cause, rollback], 'Personal improvement rollback failed; do not retry.', { cause }); }
+            const failures = [];
+            try { actor.setTechniques(snapshots); } catch (rollback) { failures.push(rollback); }
+            try { this.#abortActorTechniqueContext(context); } catch (rollback) { failures.push(rollback); }
+            if (failures.length) throw new AggregateError([cause, ...failures], 'Personal improvement rollback failed; do not retry.', { cause });
             throw cause;
         }
         this.#receipts.set(operationId, receipt);
+        this.#commitActorTechniqueContext(operationId, context);
         return clone(receipt);
     }
 
@@ -1739,11 +1875,16 @@ class TechniqueService {
         const request = { kind: 'improve', actorId: actor.id, techniqueId, mechanics: personal, evidenceIds: [], provenance: source, rebalance: requested };
         const receipt = { operationId, kind: 'improve', actorId: actor.id, techniqueId, committed: true, worldMinute: worldMinute(), request, evidenceIds: [], techniqueChanges: [{ kind: 'improved', actorId: actor.id, techniqueId, definitionRevision: base.revision, personalRevision: personal.revision, provenance: source }] };
         this.#normalizeReceipt(receipt, new Map([...this.#definitions, [techniqueId, replacement]]));
+        const context = this.#captureActorTechniqueContext(operationId, actor);
         try { actor.setTechniques(entries); } catch (cause) {
-            try { actor.setTechniques(before); } catch (rollback) { throw new AggregateError([cause, rollback], 'Reviewed rebalance rollback failed; do not retry.', { cause }); }
+            const failures = [];
+            try { actor.setTechniques(before); } catch (rollback) { failures.push(rollback); }
+            try { this.#abortActorTechniqueContext(context); } catch (rollback) { failures.push(rollback); }
+            if (failures.length) throw new AggregateError([cause, ...failures], 'Reviewed rebalance rollback failed; do not retry.', { cause });
             throw cause;
         }
         this.#definitions.set(techniqueId, replacement); this.#receipts.set(operationId, receipt);
+        this.#commitActorTechniqueContext(operationId, context);
         return clone(receipt);
     }
 
@@ -1792,11 +1933,16 @@ class TechniqueService {
         const request = { kind: 'improve', actorId: actor.id, techniqueId, mechanics: clone(plan.mechanics), evidenceIds: [], provenance: source, personalReset: reset };
         const receipt = { operationId, kind: 'improve', actorId: actor.id, techniqueId, committed: true, worldMinute: worldMinute(), request, evidenceIds: [], techniqueChanges: [{ kind: 'improved', actorId: actor.id, techniqueId, definitionRevision: targetDefinitionRevision, personalRevision: entry.personalRevision, provenance: source }] };
         this.#normalizeReceipt(receipt);
+        const context = this.#captureActorTechniqueContext(operationId, actor);
         try { actor.setTechniques(entries); } catch (cause) {
-            try { actor.setTechniques(before); } catch (rollback) { throw new AggregateError([cause, rollback], 'Personal reset rollback failed; do not retry.', { cause }); }
+            const failures = [];
+            try { actor.setTechniques(before); } catch (rollback) { failures.push(rollback); }
+            try { this.#abortActorTechniqueContext(context); } catch (rollback) { failures.push(rollback); }
+            if (failures.length) throw new AggregateError([cause, ...failures], 'Personal reset rollback failed; do not retry.', { cause });
             throw cause;
         }
         this.#receipts.set(operationId, receipt);
+        this.#commitActorTechniqueContext(operationId, context);
         return clone(receipt);
     }
 
@@ -2115,6 +2261,19 @@ class TechniqueService {
         });
         const utilityUndos = [];
         const receipt = { operationId: prepared.operationId, kind: 'use', actorId: actor.id, techniqueId: fresh.definition.id, turnId: prepared.turnId, worldMinute: worldMinute(), committed: true, display: this.#displaySnapshot(actor, fresh.definition, fresh.targets, fresh.effects), source: this.#sourceIdentity(fresh.source), success: prepared.success, costOutcome: prepared.success ? 'normal' : 'failure', costs: [], checks: clone(prepared.checks), effects: [], techniqueChanges: [], request: state.request };
+        const Globals = require('./Globals.js');
+        const contextInput = Globals.contextPublicationReady ? {
+            runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+            operationId: prepared.operationId, operationVersion: '1',
+            changes: affected.map(target => ({ type: 'entity', projection: 'actor', id: target.id,
+                set: [
+                    { path: 'statusEffects', value: [] },
+                    { path: 'isDead', value: false },
+                    ...(target === actor ? [{ path: 'techniques', value: [] }] : [])
+                ] }))
+        } : null;
+        const contextCapture = contextInput && Globals.captureContextBeforeChange(contextInput);
+        let committed = false;
         try {
             if (fresh.candidateDiscipline) this.#disciplines.set(fresh.candidateDiscipline.id, fresh.candidateDiscipline);
             if (fresh.candidate) this.#definitions.set(fresh.candidate.id, fresh.candidate);
@@ -2182,6 +2341,7 @@ class TechniqueService {
             this.#normalizeReceipt(receipt);
             this.#receipts.set(prepared.operationId, receipt);
             this.#prepared.delete(prepared);
+            committed = true;
         } catch (error) {
             const rollbackErrors = [];
             for (const undo of utilityUndos.reverse()) try { undo(); } catch (rollbackError) { rollbackErrors.push(rollbackError); }
@@ -2204,7 +2364,10 @@ class TechniqueService {
             if (fresh.candidateDiscipline) this.#disciplines.delete(fresh.candidateDiscipline.id);
             if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Technique commit failed and rollback was incomplete; do not retry this action.');
             throw error;
+        } finally {
+            if (!committed) Globals.releaseContextBeforeChange(contextCapture);
         }
+        if (contextInput) this.#pendingContextReceipts.set(prepared.operationId, { input: contextInput, capture: contextCapture });
         return this.#publishReceipt(receipt);
     }
 

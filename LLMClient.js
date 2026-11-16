@@ -19,6 +19,7 @@ const ClineBridgeClient = require('./ClineBridgeClient.js');
 const KimiBridgeClient = require('./KimiBridgeClient.js');
 const LlamaCppRouterClient = require('./LlamaCppRouterClient.js');
 const { resolveImageGenerationHandoff } = require('./ImageGenerationHandoff.js');
+const StrataImageContextCache = require('./StrataImageContextCache.js');
 const { resolveStrataRuntimeConfiguration } = require('./StrataRuntime.js');
 const { getPlayerActionToolDefinitions } = require('./ChatToolPolicy.js');
 const { formatMessageContent: formatBridgeMessageContent } = require('./bridge_client_utils.js');
@@ -293,6 +294,10 @@ class LLMClient {
     static #allModelsSemaphore = null;
     static #allModelsSemaphoreLimit = null;
     static #modelLifecycleGate = new AsyncReadWriteGate();
+    static #exclusiveModelLifecycleContext = new AsyncLocalStorage();
+    static #protectedStrataWorkflowContext = new AsyncLocalStorage();
+    static #heldStrataSession = { kind: 'cold' };
+    static #lastCanonicalStrataSession = null;
     static #comfyModelCleanupHandler = null;
     static #managedLocalModelStartupHandler = null;
     static #managedStrataRuntimeHandler = null;
@@ -2148,7 +2153,8 @@ class LLMClient {
         endpoint,
         boundaryMessage = null,
         isBaseContextPrompt = false,
-        metadataLabel = ''
+        metadataLabel = '',
+        baseContext = null
     } = {}) {
         const capability = LLMClient.resolveSharedPrefixCacheConfiguration(aiConfig);
         if (!capability) return payload;
@@ -2161,12 +2167,55 @@ class LLMClient {
             throw LLMClient.#configurationError('AI shared_prefix_cache cannot be combined with a manually supplied strata_prefix.');
         }
         const label = LLMClient.#normalizePromptLabel(metadataLabel);
-        if (!isBaseContextPrompt || !boundaryMessage || label === 'generic_prompt' || label === 'generic_prompt_nocontext') {
+        if (baseContext && !isBaseContextPrompt) {
+            throw new Error('Shared-prefix baseContext metadata requires the native base-context boundary.');
+        }
+        if (!isBaseContextPrompt || label === 'generic_prompt' || label === 'generic_prompt_nocontext') {
             return payload;
         }
         if (payload.messages.some(message => Array.isArray(message?.content)
             && message.content.some(part => part?.type === 'image_url'))) {
             return payload;
+        }
+        if (!baseContext && !boundaryMessage) return payload;
+        if (baseContext !== null) {
+            const prefix = baseContext?.generationPrefix;
+            const tail = `</contextUpdate>\n${BASE_CONTEXT_END_MARKER}`;
+            if (typeof prefix !== 'string' || !prefix.endsWith(tail)
+                || !Number.isSafeInteger(baseContext.revision) || baseContext.revision < 0
+                || !((typeof baseContext.runtimeGeneration === 'number'
+                    && Number.isSafeInteger(baseContext.runtimeGeneration) && baseContext.runtimeGeneration >= 0)
+                    || (typeof baseContext.runtimeGeneration === 'string' && baseContext.runtimeGeneration.trim()))
+                || typeof baseContext.turnToken !== 'string' || !baseContext.turnToken.trim()) {
+                throw new Error('Shared-prefix pin requires the current runtime, turn, revision and complete context-update generationPrefix.');
+            }
+            const beforeEndMarker = prefix.slice(0, -BASE_CONTEXT_END_MARKER.length);
+            const markers = [STABLE_CONTEXT_MESSAGE_BOUNDARY_MARKER,
+                BASE_CONTEXT_SECTION_MESSAGE_BOUNDARY_MARKER, RECENT_STORY_MESSAGE_BOUNDARY_MARKER];
+            let finalBoundaryEnd = 0;
+            for (const marker of markers) {
+                const index = beforeEndMarker.lastIndexOf(marker);
+                if (index >= 0 && index + marker.length > finalBoundaryEnd) {
+                    finalBoundaryEnd = index + marker.length;
+                }
+            }
+            const finalBaseMessage = beforeEndMarker.slice(finalBoundaryEnd);
+            if (!finalBaseMessage.endsWith('</contextUpdate>\n')) {
+                throw new Error('Shared-prefix pin could not locate the terminal context-update close in the composed base message.');
+            }
+            const matches = [];
+            payload.messages.forEach((message, index) => {
+                if (message?.role === 'user' && message.content === finalBaseMessage) matches.push(index);
+            });
+            if (matches.length !== 1) {
+                throw new Error(`Shared-prefix pin expected exactly one final normalized base envelope, found ${matches.length}.`);
+            }
+            const message = matches[0];
+            const chars = Array.from(finalBaseMessage.slice(0, -'</contextUpdate>\n'.length)).length;
+            if (chars <= 0 || message >= payload.messages.length - 1) {
+                throw new Error('Shared-prefix pin must precede the context-update close and a fresh task message.');
+            }
+            return { ...payload, strata_prefix: { message, chars } };
         }
         const prefixMessageCount = payload.messages.indexOf(boundaryMessage);
         if (prefixMessageCount < 1 || prefixMessageCount >= payload.messages.length) {
@@ -3117,17 +3166,245 @@ class LLMClient {
         if (typeof callback !== 'function') {
             throw new Error('withExclusiveModelLifecycle requires an async callback.');
         }
+        const inherited = LLMClient.#exclusiveModelLifecycleContext.getStore();
+        if (inherited?.active === true) {
+            return callback();
+        }
         const release = await LLMClient.#modelLifecycleGate.acquireExclusive();
+        const owner = { active: true };
         try {
-            return await callback();
+            return await LLMClient.#exclusiveModelLifecycleContext.run(owner, callback);
         } finally {
+            owner.active = false;
             release();
+        }
+    }
+
+    static hasExclusiveModelLifecycle() {
+        return LLMClient.#exclusiveModelLifecycleContext.getStore()?.active === true;
+    }
+
+    /** Retain one native lifecycle admission across a complete bounded side conversation. */
+    static async withProtectedStrataWorkflow(callback) {
+        if (typeof callback !== 'function') throw new TypeError('withProtectedStrataWorkflow requires a callback.');
+        const inherited = LLMClient.#protectedStrataWorkflowContext.getStore();
+        if (inherited?.active) return callback();
+        const currentOwner = LLMClient.#exclusiveModelLifecycleContext.getStore();
+        const ownsLifecycleOwner = currentOwner?.active !== true;
+        const owner = ownsLifecycleOwner ? { active: false } : currentOwner;
+        const scope = { active: true, release: null, cache: null, savedSession: null };
+        return LLMClient.#exclusiveModelLifecycleContext.run(owner, () =>
+            LLMClient.#protectedStrataWorkflowContext.run(scope, async () => {
+                let result;
+                const errors = [];
+                try { result = await callback(); }
+                catch (error) { errors.push(error); }
+                if (scope.cache?.hasSavedSnapshot) {
+                    try {
+                        await scope.cache.restore();
+                        LLMClient.#heldStrataSession = scope.savedSession;
+                        LLMClient.#lastCanonicalStrataSession = scope.savedSession;
+                    } catch (error) { errors.push(error); }
+                }
+                scope.active = false;
+                if (ownsLifecycleOwner) owner.active = false;
+                scope.release?.();
+                if (errors.length > 1) {
+                    throw new AggregateError(errors, 'Strata side workflow and native session recovery both failed.');
+                }
+                if (errors.length) throw errors[0];
+                return result;
+            }));
+    }
+
+    static hasProtectedStrataSnapshot() {
+        const scope = LLMClient.#protectedStrataWorkflowContext.getStore();
+        return scope?.active === true && scope.cache?.hasSavedSnapshot === true;
+    }
+
+    static #isTrackedStrataAttempt(attemptRuntime) {
+        if (!attemptRuntime || LLMClient.#isCliBridgeBackend(attemptRuntime.backend)) return false;
+        const capability = LLMClient.resolveSharedPrefixCacheConfiguration(attemptRuntime.aiConfig);
+        return capability?.endpoint === attemptRuntime.resolvedEndpoint
+            || LLMClient.#heldStrataSession?.endpoint === attemptRuntime.resolvedEndpoint
+            || LLMClient.#lastCanonicalStrataSession?.endpoint === attemptRuntime.resolvedEndpoint;
+    }
+
+    static #markStrataTransportStarted(attemptRuntime) {
+        if (LLMClient.#isTrackedStrataAttempt(attemptRuntime)) {
+            LLMClient.#heldStrataSession = {
+                kind: 'unknown', endpoint: attemptRuntime.resolvedEndpoint,
+                model: attemptRuntime.resolvedModel
+            };
+        }
+    }
+
+    static #canonicalStrataIdentity(attemptRuntime) {
+        const base = attemptRuntime?.effectiveBaseContext;
+        const payload = attemptRuntime?.payload;
+        const pin = payload?.strata_prefix;
+        if (!base || !pin || !Number.isSafeInteger(pin.message) || pin.message < 0
+            || !Number.isSafeInteger(pin.chars) || pin.chars <= 0
+            || typeof base.generationPrefix !== 'string'
+            || !base.generationPrefix.endsWith(`</contextUpdate>\n${BASE_CONTEXT_END_MARKER}`)
+            || !((typeof base.runtimeGeneration === 'number'
+                && Number.isSafeInteger(base.runtimeGeneration) && base.runtimeGeneration >= 0)
+                || (typeof base.runtimeGeneration === 'string' && base.runtimeGeneration.trim()))
+            || typeof base.turnToken !== 'string' || !base.turnToken.trim()
+            || !Number.isSafeInteger(base.revision) || base.revision < 0) return null;
+        const beforeEndMarker = base.generationPrefix.slice(0, -BASE_CONTEXT_END_MARKER.length);
+        const markers = [STABLE_CONTEXT_MESSAGE_BOUNDARY_MARKER,
+            BASE_CONTEXT_SECTION_MESSAGE_BOUNDARY_MARKER, RECENT_STORY_MESSAGE_BOUNDARY_MARKER];
+        let finalBoundaryEnd = 0;
+        for (const marker of markers) {
+            const index = beforeEndMarker.lastIndexOf(marker);
+            if (index >= 0 && index + marker.length > finalBoundaryEnd) finalBoundaryEnd = index + marker.length;
+        }
+        const finalBaseMessage = beforeEndMarker.slice(finalBoundaryEnd);
+        const close = '</contextUpdate>\n';
+        const pinned = payload.messages?.[pin.message];
+        if (!finalBaseMessage.endsWith(close) || pinned?.role !== 'user'
+            || pinned.content !== finalBaseMessage
+            || pin.message >= payload.messages.length - 1
+            || pin.chars !== Array.from(finalBaseMessage.slice(0, -close.length)).length) return null;
+        return { runtimeGeneration: base.runtimeGeneration };
+    }
+
+    static #strataTransportCompatibility(attemptRuntime) {
+        const payload = attemptRuntime.payload;
+        return createHash('sha256').update(JSON.stringify({
+            model: attemptRuntime.resolvedModel,
+            endpoint: attemptRuntime.resolvedEndpoint,
+            tools: payload?.tools ?? null,
+            functions: payload?.functions ?? null,
+            tool_choice: payload?.tool_choice ?? null,
+            function_call: payload?.function_call ?? null,
+            parallel_tool_calls: payload?.parallel_tool_calls ?? null,
+            chat_template_kwargs: payload?.chat_template_kwargs ?? null,
+            system: payload?.messages?.filter(message => message?.role === 'system') ?? []
+        })).digest('hex');
+    }
+
+    static #markStrataTransportCompleted(attemptRuntime, metadataLabel) {
+        if (!LLMClient.#isTrackedStrataAttempt(attemptRuntime)) return;
+        const handoff = resolveImageGenerationHandoff(attemptRuntime.aiConfig);
+        const runtimeTarget = handoff?.mode === 'elastic' && handoff.context_cache_directory
+            ? resolveStrataRuntimeConfiguration(attemptRuntime.aiConfig) : null;
+        const managedRuntime = LLMClient.#managedStrataRuntimeHandler;
+        const capturedOwnership = attemptRuntime.managedStrataOwnership;
+        const cacheTarget = runtimeTarget && typeof managedRuntime === 'function'
+            && capturedOwnership?.ownerId && capturedOwnership?.instanceId
+            && Number.isSafeInteger(capturedOwnership.hostPid)
+            && Number.isSafeInteger(capturedOwnership.apiStarted) ? {
+            endpoint: attemptRuntime.resolvedEndpoint,
+            model: attemptRuntime.resolvedModel,
+            headers: { ...attemptRuntime.baseAxiosOptions.headers },
+            contextCacheDirectory: handoff.context_cache_directory,
+            ensureRuntimeReady: async ({ signal = null } = {}) => {
+                const ownership = await managedRuntime({
+                    target: runtimeTarget, endpoint: attemptRuntime.resolvedEndpoint,
+                    model: attemptRuntime.resolvedModel, signal
+                });
+                if (['ownerId', 'instanceId', 'hostPid', 'apiStarted'].some(key =>
+                    ownership?.[key] !== capturedOwnership[key])) {
+                    throw new Error('Managed Strata owner/instance/API start changed after the canonical session was held.');
+                }
+                return ownership;
+            }
+        } : null;
+        const canonicalIdentity = LLMClient.#canonicalStrataIdentity(attemptRuntime);
+        const held = {
+            kind: 'held', endpoint: attemptRuntime.resolvedEndpoint,
+            model: attemptRuntime.resolvedModel,
+            metadataLabel,
+            cacheTarget,
+            canonical: Boolean(canonicalIdentity),
+            runtimeGeneration: canonicalIdentity?.runtimeGeneration ?? null,
+            compatibility: LLMClient.#strataTransportCompatibility(attemptRuntime)
+        };
+        LLMClient.#heldStrataSession = held;
+        if (held.canonical) LLMClient.#lastCanonicalStrataSession = held;
+    }
+
+    static async #admitProtectedStrataAttempt(attemptRuntime, signal) {
+        const scope = LLMClient.#protectedStrataWorkflowContext.getStore();
+        if (!scope?.active || scope.release || LLMClient.#isCliBridgeBackend(attemptRuntime.backend)) return;
+        const held = LLMClient.#heldStrataSession;
+        const endpoint = attemptRuntime.resolvedEndpoint;
+        const canonicalIdentity = LLMClient.#canonicalStrataIdentity(attemptRuntime);
+        const compatibleBase = Boolean(canonicalIdentity);
+        const compatibility = LLMClient.#strataTransportCompatibility(attemptRuntime);
+        const strata = LLMClient.resolveSharedPrefixCacheConfiguration(attemptRuntime.aiConfig);
+        const knownEndpoint = held.endpoint || LLMClient.#lastCanonicalStrataSession?.endpoint;
+        if (held.kind === 'held' && held.canonical
+            && (held.model !== attemptRuntime.resolvedModel || held.endpoint !== endpoint)
+            && LLMClient.resolveUnloadModelOnSwitch()) {
+            throw new Error('A model or endpoint switch could displace the protected Strata session; native restoration requires the original owned model to remain loaded.');
+        }
+        if ((endpoint !== strata?.endpoint && endpoint !== knownEndpoint)
+            || (held.kind === 'cold' && compatibleBase)
+            || (held.kind === 'held' && held.canonical && compatibleBase
+            && held.endpoint === endpoint && held.model === attemptRuntime.resolvedModel
+            && held.runtimeGeneration === canonicalIdentity.runtimeGeneration
+            && held.compatibility === compatibility)) return;
+        if (held.kind === 'held' && held.endpoint !== endpoint) {
+            // Independent endpoints leave Strata's held session alone. Switching
+            // a managed model/instance is handled only by its own explicit owner.
+            if (LLMClient.resolveUnloadModelOnSwitch()) {
+                throw new Error('Cannot switch models while a protected Strata canonical session is held.');
+            }
+            return;
+        }
+        if (held.kind === 'held' && held.canonical && held.model !== attemptRuntime.resolvedModel) {
+            throw new Error('Cannot protect the canonical Strata session while changing its loaded model.');
+        }
+        if (held.kind === 'unknown') {
+            throw new Error('Strata held-session provenance is unknown after a failed transport; refusing to overwrite a possible canonical session.');
+        }
+        if (held.kind === 'held' && !held.canonical && LLMClient.#lastCanonicalStrataSession) {
+            throw new Error('Strata canonical session was displaced before a protected workflow could save it.');
+        }
+        // Acquire after the prompt's native queue permit and before any model
+        // switching or HTTP transport. The owner remains active through retries.
+        const inheritedExclusive = LLMClient.hasExclusiveModelLifecycle();
+        const release = inheritedExclusive
+            ? () => {}
+            : await LLMClient.#modelLifecycleGate.acquireExclusive({ signal });
+        scope.release = release;
+        if (!inheritedExclusive) LLMClient.#exclusiveModelLifecycleContext.getStore().active = true;
+        try {
+            if (held.kind === 'held' && held.canonical) {
+                const target = held.cacheTarget;
+                if (!target || LLMClient.resolveChatEndpoint(target.endpoint) !== held.endpoint
+                    || target.model !== held.model) {
+                    throw new Error('Protected Strata session has no captured managed elastic cache target for its canonical endpoint/model.');
+                }
+                scope.cache = new StrataImageContextCache({ ...target });
+                const snapshot = await scope.cache.save();
+                if (snapshot.saved) scope.savedSession = held;
+                else {
+                    LLMClient.#heldStrataSession = { kind: 'cold' };
+                    LLMClient.#lastCanonicalStrataSession = null;
+                }
+            }
+        } catch (error) {
+            if (held.kind === 'held' && held.canonical) {
+                LLMClient.#heldStrataSession = {
+                    kind: 'unknown', endpoint: held.endpoint, model: held.model
+                };
+            }
+            if (!inheritedExclusive) LLMClient.#exclusiveModelLifecycleContext.getStore().active = false;
+            scope.release = null;
+            release();
+            throw error;
         }
     }
 
     static resetModelSwitchTracking() {
         LLMClient.#lastPromptModelTarget = null;
         LLMClient.#routerContextCachePaths.clear();
+        LLMClient.#heldStrataSession = { kind: 'cold' };
+        LLMClient.#lastCanonicalStrataSession = null;
     }
 
     static #trackRouterContextCacheTarget(target) {
@@ -3513,7 +3790,7 @@ class LLMClient {
             if (typeof LLMClient.#managedStrataRuntimeHandler !== 'function') {
                 throw new Error('AI RPG-owned Strata is not initialized; restart the game server after configuring ownership.');
             }
-            await LLMClient.#managedStrataRuntimeHandler({
+            return await LLMClient.#managedStrataRuntimeHandler({
                 target,
                 endpoint: attemptRuntime.resolvedEndpoint,
                 model: attemptRuntime.resolvedModel,
@@ -6747,7 +7024,7 @@ class LLMClient {
                     : state.cancellationController.signal
             };
         }
-        const complete = () => PromptFailureReporter.run({
+        const complete = () => LLMClient.withProtectedStrataWorkflow(() => PromptFailureReporter.run({
             metadataLabel: options.metadataLabel || 'unknown',
             signal: options.signal
         }, async () => {
@@ -6765,7 +7042,7 @@ class LLMClient {
             } finally {
                 completionObservation.finish({ outcome });
             }
-        });
+        }));
         const request = reservation
             ? LLMClient.#promptQueueRequestContext.run(reservation, complete)
             : complete();
@@ -6790,6 +7067,8 @@ class LLMClient {
         progressDisplayLabel = null,
         errorLogLabel = '',
         metadata,
+        baseContext = null,
+        materializeBaseContext = null,
         retryAttempts = null,
         headers = {},
         additionalPayload = {},
@@ -7145,12 +7424,50 @@ class LLMClient {
             if (responseValidator !== null && typeof responseValidator !== 'function') {
                 throw new TypeError('chatCompletion responseValidator must be a function when provided.');
             }
+            if (baseContext !== null && (typeof baseContext !== 'object' || Array.isArray(baseContext))) {
+                throw new TypeError('chatCompletion baseContext must be an object when provided.');
+            }
+            if (materializeBaseContext !== null && typeof materializeBaseContext !== 'function') {
+                throw new TypeError('chatCompletion materializeBaseContext must be a function when provided.');
+            }
             if (typeof preferDedicatedMultimodalConfiguration !== 'boolean') {
                 throw new TypeError('chatCompletion preferDedicatedMultimodalConfiguration must be a boolean.');
             }
             const resolvedSeed = Number.isFinite(seed) ? Math.trunc(seed) : LLMClient.#generateSeed();
             if (!Array.isArray(messages) || messages.length === 0) {
                 throw new Error('LLMClient.chatCompletion requires at least one message.');
+            }
+            const baseMaterializer = materializeBaseContext
+                || (typeof Globals?.materializeBasePromptContext === 'function'
+                    ? input => Globals.materializeBasePromptContext(input) : null);
+            let sourceMessages = messages;
+            const acquireMaterializedBase = async () => {
+                if (!baseMaterializer) return null;
+                const refreshed = await baseMaterializer({ messages: sourceMessages, baseContext });
+                if (refreshed === null) {
+                    if (baseContext) throw new Error('The current base-context materializer no longer recognizes this request.');
+                    return null;
+                }
+                if (!refreshed || !Array.isArray(refreshed.messages)
+                    || !refreshed.baseContext || typeof refreshed.baseContext !== 'object') {
+                    throw new Error('Base-context materializer must return {messages, baseContext} or null.');
+                }
+                if (baseContext && refreshed.baseContext.runtimeGeneration !== baseContext.runtimeGeneration) {
+                    throw new Error('A queued base-context request belongs to a replaced world runtime.');
+                }
+                if (baseContext && refreshed.baseContext.turnToken === baseContext.turnToken
+                    && refreshed.baseContext.revision === baseContext.revision
+                    && (refreshed.baseContext.generationPrefix !== baseContext.generationPrefix
+                        || refreshed.baseContext.systemPrompt !== baseContext.systemPrompt)) {
+                    throw new Error('A base-context revision changed its bytes without advancing its revision.');
+                }
+                return refreshed;
+            };
+            const initialBase = await acquireMaterializedBase();
+            if (initialBase) {
+                sourceMessages = initialBase.messages;
+                messages = sourceMessages;
+                baseContext = initialBase.baseContext;
             }
 
             const originalExecutionToolNames = LLMClient.#payloadToolNames(basePayload);
@@ -7727,7 +8044,8 @@ class LLMClient {
                     endpoint: resolvedEndpoint,
                     boundaryMessage: stablePrefixBoundaryMessage,
                     isBaseContextPrompt: baseContextToolPolicy.isBaseContextPrompt,
-                    metadataLabel
+                    metadataLabel,
+                    baseContext
                 });
                 const oauthKey = isCliBridgeBackend
                     ? null
@@ -7787,6 +8105,7 @@ class LLMClient {
                     return {
                         backend: resolvedBackend,
                         aiConfig,
+                        effectiveBaseContext: baseContext,
                         bridgeConfig: bridgeClient.resolveBridgeConfig(aiConfig),
                         payload,
                         requestMessages,
@@ -7841,6 +8160,7 @@ class LLMClient {
                 return {
                     backend: resolvedBackend,
                     aiConfig,
+                    effectiveBaseContext: baseContext,
                     contextProgressEnabled,
                     bridgeConfig: null,
                     payload,
@@ -7966,6 +8286,7 @@ class LLMClient {
                     return true;
                 };
                 const markTransportStarted = streaming => {
+                    LLMClient.#markStrataTransportStarted(attemptRuntime);
                     xmlEnforcementAudit?.generationStarted({ attempt: attempt + 1 });
                     completionObservation.transportStarted({
                         backend: resolvedBackend,
@@ -8085,13 +8406,6 @@ class LLMClient {
                         activeNonStreamTokenChunkSize = attemptRuntime.effectiveNonStreamTokenChunkSize;
 
                         LLMClient.#assertTinyBrainToolSchema(payload, activeToolSchema);
-                        if (typeof captureRequestPayload === 'function') {
-                            try {
-                                captureRequestPayload(JSON.parse(JSON.stringify(payload)));
-                            } catch (_) {
-                                captureRequestPayload(payload);
-                            }
-                        }
 
                         const resolvedAttemptSemaphore = LLMClient.#ensureSemaphore(
                             attemptRuntime.semaphoreKey,
@@ -8179,9 +8493,15 @@ class LLMClient {
                         const unloadModelOnSwitch = LLMClient.resolveUnloadModelOnSwitch();
                         const managesLocalModel = attemptRuntime.aiConfig
                             ?.terminate_during_image_generation === true;
-                        attemptModelLifecycleRelease = unloadModelOnSwitch || managesLocalModel
-                            ? await LLMClient.#modelLifecycleGate.acquireExclusive({ signal: controller.signal })
-                            : await LLMClient.#modelLifecycleGate.acquireShared({ signal: controller.signal });
+                        await LLMClient.#admitProtectedStrataAttempt(attemptRuntime, controller.signal);
+                        // A retained no-base/image workflow already owns the exclusive
+                        // lifecycle lease. Its awaited child completions join that lease;
+                        // reacquiring either mode here would deadlock behind itself.
+                        attemptModelLifecycleRelease = LLMClient.hasExclusiveModelLifecycle()
+                            ? null
+                            : (unloadModelOnSwitch || managesLocalModel
+                                ? await LLMClient.#modelLifecycleGate.acquireExclusive({ signal: controller.signal })
+                                : await LLMClient.#modelLifecycleGate.acquireShared({ signal: controller.signal }));
                         LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                         if (LLMClient.#managedLocalLlmGuard) {
                             await LLMClient.#managedLocalLlmGuard({ attemptRuntime, signal: controller.signal });
@@ -8192,7 +8512,7 @@ class LLMClient {
                             signal: controller.signal
                         });
                         LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
-                        await LLMClient.#ensureManagedStrataBeforePrompt({
+                        attemptRuntime.managedStrataOwnership = await LLMClient.#ensureManagedStrataBeforePrompt({
                             attemptRuntime,
                             metadataLabel,
                             signal: controller.signal
@@ -8215,6 +8535,54 @@ class LLMClient {
                             LLMClient.#recordPromptModelTarget(attemptRuntime);
                         }
                         LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+
+                        const dispatchedBase = await acquireMaterializedBase();
+                        if (dispatchedBase && (dispatchedBase.baseContext.runtimeGeneration !== baseContext?.runtimeGeneration
+                            || dispatchedBase.baseContext.turnToken !== baseContext?.turnToken
+                            || dispatchedBase.baseContext.revision !== baseContext?.revision)) {
+                            if (baseContext && dispatchedBase.baseContext.runtimeGeneration !== baseContext.runtimeGeneration) {
+                                throw new Error('A queued base-context request belongs to a replaced world runtime.');
+                            }
+                            const refreshedPolicy = LLMClient.applyBaseContextToolPolicy(dispatchedBase.messages, {
+                                metadataLabel, additionalPayload: basePayload,
+                                preserveCallerToolDefinitions: activeToolSchema ? true : preserveBaseContextToolDefinitions,
+                                fixedToolSchema: Boolean(activeToolSchema)
+                            });
+                            if (refreshedPolicy.isBaseContextPrompt !== baseContextToolPolicy.isBaseContextPrompt
+                                || refreshedPolicy.baseContextTaskContent !== baseContextToolPolicy.baseContextTaskContent) {
+                                throw new Error('Dispatch base-context refresh changed the retained task or prompt policy.');
+                            }
+                            let refreshedBoundary = null;
+                            const refreshedMessages = LLMClient.expandPromptMessageBoundaries(refreshedPolicy.messages, {
+                                onStablePrefixBoundary: message => { refreshedBoundary = message; }
+                            });
+                            sourceMessages = dispatchedBase.messages;
+                            messages = await LLMClient.#convertMessagesToWebp(refreshedMessages);
+                            baseContext = dispatchedBase.baseContext;
+                            stablePrefixBoundaryMessage = refreshedBoundary;
+                            const refreshedRuntime = await resolveAttemptRuntime({ attemptNumber: attempt });
+                            if (refreshedRuntime.backend !== attemptRuntime.backend
+                                || refreshedRuntime.resolvedEndpoint !== attemptRuntime.resolvedEndpoint
+                                || refreshedRuntime.resolvedModel !== attemptRuntime.resolvedModel
+                                || refreshedRuntime.semaphoreKey !== attemptRuntime.semaphoreKey) {
+                                throw new Error('Dispatch base-context refresh changed the effective target after queue admission.');
+                            }
+                            attemptRuntime = refreshedRuntime;
+                            payload = attemptRuntime.payload;
+                            requestMessages = attemptRuntime.requestMessages;
+                            resolvedPrefill = attemptRuntime.resolvedPrefill;
+                            resolvedTimeout = attemptRuntime.resolvedTimeout;
+                            streamStartTimeoutMs = attemptRuntime.streamStartTimeoutMs;
+                            streamContinueTimeoutMs = attemptRuntime.streamContinueTimeoutMs;
+                            const progressEntry = LLMClient.#streamProgress.active.get(streamTrackerId);
+                            if (progressEntry) {
+                                progressEntry.promptText = LLMClient.formatMessagesForPromptProgress(payload.messages);
+                            }
+                        }
+                        if (typeof captureRequestPayload === 'function') {
+                            try { captureRequestPayload(JSON.parse(JSON.stringify(payload))); }
+                            catch (_) { captureRequestPayload(payload); }
+                        }
 
                         // All queue and model-lifecycle prerequisites are now complete. In
                         // particular, an exclusive image-render lifecycle has released the
@@ -8306,6 +8674,7 @@ class LLMClient {
                                     const progressEntry = LLMClient.#streamProgress.active.get(streamTrackerId);
                                     if (progressEntry) progressEntry.startDeadline = null;
                                 }
+                                LLMClient.#markStrataTransportStarted(attemptRuntime);
                                 const primeResponse = await axios.post(resolvedEndpoint, sharedPrefixPrime.payload,
                                     { ...attemptRuntime.baseAxiosOptions, signal: controller.signal,
                                         responseType: sharedPrefixPrime.payload.stream ? 'stream' : undefined,
@@ -9243,6 +9612,7 @@ class LLMClient {
                         streamTrackerId = null;
                     }
                     attemptOutcome = 'completed';
+                    LLMClient.#markStrataTransportCompleted(attemptRuntime, metadataLabel);
                     break;
 
                 } catch (error) {

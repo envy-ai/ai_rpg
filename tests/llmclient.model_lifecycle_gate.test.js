@@ -72,12 +72,6 @@ test('exclusive model lifecycle waits for active requests and blocks new LLM req
         let exclusiveEntered = false;
         const exclusive = LLMClient.withExclusiveModelLifecycle(async () => {
             exclusiveEntered = true;
-            secondRequest = LLMClient.chatCompletion({
-                messages: [{ role: 'user', content: 'second' }],
-                metadataLabel: 'lifecycle_gate_second',
-                validateXML: false,
-                output: 'silent'
-            });
             await releaseExclusive.promise;
         });
 
@@ -87,6 +81,13 @@ test('exclusive model lifecycle waits for active requests and blocks new LLM req
         await firstRequest;
         await flushTurn();
         assert.equal(exclusiveEntered, true);
+        secondRequest = LLMClient.chatCompletion({
+            messages: [{ role: 'user', content: 'second' }],
+            metadataLabel: 'lifecycle_gate_second',
+            validateXML: false,
+            output: 'silent'
+        });
+        await flushTurn();
         assert.deepEqual(started, ['first']);
 
         releaseExclusive.resolve();
@@ -96,6 +97,47 @@ test('exclusive model lifecycle waits for active requests and blocks new LLM req
     } finally {
         firstResponse.resolve();
         releaseExclusive.resolve();
+        axios.post = originalPost;
+        Globals.config = originalConfig;
+    }
+});
+
+test('nested lifecycle and prompt complete while unrelated requests wait', { concurrency: false, timeout: 3000 }, async () => {
+    const originalConfig = Globals.config;
+    const originalPost = axios.post;
+    const entered = deferred();
+    const nestedDone = deferred();
+    const release = deferred();
+    const events = [];
+    Globals.config = { ai: { backend: 'openai_compatible', endpoint: 'https://example.invalid/v1',
+        apiKey: 'test-key', model: 'nested-lifecycle-test', stream: false, retryAttempts: 0,
+        max_concurrent_requests: 1, supress_seed: true } };
+    axios.post = async (_url, payload) => {
+        events.push(payload.messages[0].content);
+        return responseFor(payload);
+    };
+    try {
+        const outer = LLMClient.withExclusiveModelLifecycle(async () => {
+            entered.resolve();
+            await LLMClient.withExclusiveModelLifecycle(async () => {
+                await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'nested' }],
+                    metadataLabel: 'nested_lifecycle', validateXML: false, output: 'silent' });
+            });
+            nestedDone.resolve();
+            await release.promise;
+        });
+        await entered.promise;
+        const other = LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'other' }],
+            metadataLabel: 'unrelated_lifecycle', validateXML: false, output: 'silent' });
+        await nestedDone.promise;
+        await flushTurn();
+        assert.deepEqual(events, ['nested']);
+        release.resolve();
+        await outer;
+        await other;
+        assert.deepEqual(events, ['nested', 'other']);
+    } finally {
+        release.resolve();
         axios.post = originalPost;
         Globals.config = originalConfig;
     }

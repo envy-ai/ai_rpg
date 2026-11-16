@@ -1,7 +1,9 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const IdGenerator = require('./IdGenerator.js');
+const TurnPromptContext = require('./TurnPromptContext.js');
 const { normalizeFactionHousekeepingState } = require('./FactionHousekeepingState.js');
 
 class Globals {
@@ -29,6 +31,268 @@ class Globals {
   static factionHousekeepingState = normalizeFactionHousekeepingState();
 
   static #testLogDirectory = null;
+  static #turnPromptContext = null;
+  static #contextUpdateStage = new AsyncLocalStorage();
+  static #pendingStagedContextUpdates = new Map();
+  static #pendingFactionContextCommit = null;
+  static #worldTimeContextVersion = 0;
+  static #pendingWorldTimeNotification = null;
+  // Hydration/new-world construction has no coherent ordinary base projection yet.
+  // The server enables this only after its native projection adapter is installed.
+  static contextPublicationReady = false;
+
+  /** Replace all transient prompt ownership when the authoritative world changes. */
+  static rotateContextRuntime(runtimeGeneration, { projectChange, schemas = {} } = {}) {
+    Globals.contextPublicationReady = false;
+    Globals.#pendingFactionContextCommit = null;
+    Globals.#worldTimeContextVersion = 0;
+    Globals.#pendingWorldTimeNotification = null;
+    Globals.#pendingStagedContextUpdates.clear();
+    Globals.#turnPromptContext = new TurnPromptContext({ runtimeGeneration, projectChange, schemas });
+    return Globals.#turnPromptContext;
+  }
+
+  /** Capture a new admitted turn while retaining same-runtime native receipts. */
+  static installTurnPromptContext({ turnToken, core, baselineCoverage }) {
+    if (!Globals.#turnPromptContext) {
+      throw new Error('Globals.installTurnPromptContext requires an installed context runtime.');
+    }
+    return Globals.#turnPromptContext.installEpoch({ turnToken, core, baselineCoverage });
+  }
+
+  static getTurnPromptContext() {
+    return Globals.#turnPromptContext;
+  }
+
+  /** The single synchronous native publication API. */
+  static appendContextUpdate(input) {
+    if (!Globals.#turnPromptContext) {
+      throw new Error('Globals.appendContextUpdate requires an installed context runtime.');
+    }
+    return Globals.#turnPromptContext.append(input);
+  }
+
+  /** Internal native-commit notification path; callers do not receive a publication result. */
+  static queueContextUpdate(input) {
+    if (!Globals.#turnPromptContext) throw new Error('Globals.queueContextUpdate requires an installed context runtime.');
+    if (!Globals.contextPublicationReady) throw new Error('Context publication cannot run before native base projection is coherent.');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Context update notification must be an object.');
+    if (input.runtimeGeneration !== Globals.#turnPromptContext.runtimeGeneration) {
+      throw new Error('Context update notification belongs to a replaced world runtime.');
+    }
+    if (typeof input.operationId !== 'string' || !input.operationId.trim()
+      || typeof input.operationVersion !== 'string' || !input.operationVersion.trim()
+      || !Array.isArray(input.changes)) {
+      throw new TypeError('Context update notification needs operationId, operationVersion and a changes list.');
+    }
+    Globals.#turnPromptContext.validateCandidate(input, { allowPendingReady: true });
+    const changes = typeof Globals.holdPendingContextUpdate === 'function'
+      ? Globals.holdPendingContextUpdate(input)
+      : input.changes;
+    if (!Array.isArray(changes)) throw new TypeError('Native pending-context holder must return a changes list.');
+    if (!changes.length) return;
+    const remaining = changes === input.changes ? input : { ...input, changes };
+    const stage = Globals.#contextUpdateStage.getStore();
+    if (stage?.active) {
+      stage.changes.push(...remaining.changes);
+      return;
+    }
+    Globals.appendContextUpdate(remaining);
+  }
+
+  /** Capture only affected native components before a committed model mutation. */
+  static captureContextBeforeChange(input) {
+    if (!Globals.contextPublicationReady) return null;
+    if (!Globals.#turnPromptContext || input?.runtimeGeneration !== Globals.#turnPromptContext.runtimeGeneration) {
+      throw new Error('Native context before-capture belongs to a replaced or missing world runtime.');
+    }
+    if (typeof Globals.captureContextBefore !== 'function' || typeof Globals.releaseContextBefore !== 'function') {
+      throw new Error('Native context projection before-capture is unavailable.');
+    }
+    Globals.#turnPromptContext.validateCandidate(input, { allowPendingReady: true });
+    const stage = Globals.#contextUpdateStage.getStore();
+    const operationId = stage?.active ? stage.operationId : input.operationId;
+    const operationVersion = stage?.active ? stage.operationVersion : input.operationVersion;
+    Globals.captureContextBefore({ operationId, operationVersion, changes: input.changes });
+    if (stage?.active) stage.captured = true;
+    return { operationId, operationVersion, staged: Boolean(stage?.active) };
+  }
+
+  static releaseContextBeforeChange(capture) {
+    if (capture && !capture.staged) {
+      Globals.releaseContextBefore({ operationId: capture.operationId,
+        operationVersion: capture.operationVersion });
+    }
+  }
+
+  static retryWorldTimeContextNotification() {
+    const pending = Globals.#pendingWorldTimeNotification;
+    if (!pending) return false;
+    try {
+      Globals.queueContextUpdate(pending.input);
+      Globals.releaseContextBeforeChange(pending.capture);
+      Globals.#pendingWorldTimeNotification = null;
+    } catch (cause) {
+      const error = new Error(`World time ${pending.input.operationVersion} committed, but its context notification failed: ${cause.message}`, { cause });
+      error.committedOperationId = pending.input.operationId;
+      throw error;
+    }
+    return true;
+  }
+
+  static #commitWorldConditions(mutator) {
+    if (!Globals.contextPublicationReady) return mutator();
+    Globals.retryWorldTimeContextNotification();
+    const before = JSON.stringify({ worldTime: Globals.worldTime,
+      calendarDefinition: Globals.calendarDefinition });
+    const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: 'world_time', operationVersion: String(Globals.#worldTimeContextVersion + 1),
+      changes: [{ type: 'entity', projection: 'world', id: 'current', set: [
+        { path: 'time', value: 'changed' }, { path: 'date', value: 'changed' },
+        { path: 'season', value: 'changed' }, { path: 'weather', value: 'changed' }
+      ] }] };
+    const capture = Globals.captureContextBeforeChange(input);
+    let result;
+    let mutationError = null;
+    try { result = mutator(); }
+    catch (error) { mutationError = error; }
+    const changed = JSON.stringify({ worldTime: Globals.worldTime,
+      calendarDefinition: Globals.calendarDefinition }) !== before;
+    if (changed) {
+      Globals.#worldTimeContextVersion++;
+      Globals.#pendingWorldTimeNotification = { input, capture };
+      try { Globals.retryWorldTimeContextNotification(); }
+      catch (error) { mutationError = mutationError
+        ? new AggregateError([mutationError, error], 'World conditions changed, but mutation and context publication failed.', { cause: mutationError })
+        : error; }
+    } else Globals.releaseContextBeforeChange(capture);
+    if (mutationError) throw mutationError;
+    return result;
+  }
+
+  /** Replay a committed native stage after publication or capture cleanup failed. */
+  static retryStagedContextUpdates({ runtimeGeneration, operationId, operationVersion } = {}) {
+    if (!Globals.#turnPromptContext || runtimeGeneration !== Globals.#turnPromptContext.runtimeGeneration) {
+      throw new Error('Staged context replay belongs to a replaced or missing world runtime.');
+    }
+    const key = JSON.stringify([runtimeGeneration, operationId, operationVersion]);
+    const pending = Globals.#pendingStagedContextUpdates.get(key);
+    if (!pending) return null;
+    if (!pending.published && pending.changes.length) {
+      try {
+        Globals.appendContextUpdate({ runtimeGeneration, operationId, operationVersion,
+          changes: pending.changes });
+        pending.published = true;
+      } catch (cause) {
+        const error = new Error(`Native operation ${operationId} committed, but its context publication retry failed: ${cause.message}`, { cause });
+        error.committedOperationId = operationId;
+        error.operationVersion = operationVersion;
+        throw error;
+      }
+    }
+    try {
+      if (pending.captured) Globals.releaseContextBefore({ operationId, operationVersion });
+    } catch (cause) {
+      const error = new Error(`Native operation ${operationId} committed, but its context before-capture cleanup failed: ${cause.message}`, { cause });
+      error.committedOperationId = operationId;
+      error.operationVersion = operationVersion;
+      throw error;
+    }
+    Globals.#pendingStagedContextUpdates.delete(key);
+    return pending.result;
+  }
+
+  /** Stage notifications only within an existing native atomic rollback boundary. */
+  static withStagedContextUpdates({ runtimeGeneration, operationId, operationVersion, changes = [] } = {}, callback) {
+    if (typeof callback !== 'function') throw new TypeError('withStagedContextUpdates requires a callback.');
+    if (!Globals.#turnPromptContext || runtimeGeneration !== Globals.#turnPromptContext.runtimeGeneration) {
+      throw new Error('Context update staging belongs to a replaced or missing world runtime.');
+    }
+    if (!Globals.contextPublicationReady) throw new Error('Context update staging cannot run before native base projection is coherent.');
+    if (typeof operationId !== 'string' || !operationId.trim()
+      || typeof operationVersion !== 'string' || !operationVersion.trim()) {
+      throw new TypeError('Context update staging needs a stable native operationId and operationVersion.');
+    }
+    if (!Array.isArray(changes)) throw new TypeError('Context update staging before-changes must be a list.');
+    const pendingKey = JSON.stringify([runtimeGeneration, operationId, operationVersion]);
+    if (Globals.#pendingStagedContextUpdates.has(pendingKey)) {
+      return Globals.retryStagedContextUpdates({ runtimeGeneration, operationId, operationVersion });
+    }
+    for (const pending of Globals.#pendingStagedContextUpdates.values()) {
+      if (pending.operationId === operationId) {
+        throw new Error(`Native operation ${operationId} has a committed context notification awaiting replay; retry its exact version before another mutation.`);
+      }
+    }
+    const parent = Globals.#contextUpdateStage.getStore();
+    if (parent?.active) {
+      if (parent.runtimeGeneration !== runtimeGeneration) throw new Error('Nested context update staging belongs to another runtime.');
+      if (changes.length) {
+        Globals.captureContextBefore({ operationId: parent.operationId,
+          operationVersion: parent.operationVersion, changes });
+        parent.captured = true;
+      }
+      const start = parent.changes.length;
+      try {
+        const result = callback();
+        return result && typeof result.then === 'function'
+          ? Promise.resolve(result).catch(error => { parent.changes.length = start; throw error; })
+          : result;
+      } catch (error) {
+        parent.changes.length = start;
+        throw error;
+      }
+    }
+    const stage = { active: true, runtimeGeneration, operationId, operationVersion,
+      changes: [], captured: false, released: false };
+    if (changes.length) {
+      if (typeof Globals.captureContextBefore !== 'function'
+        || typeof Globals.releaseContextBefore !== 'function') {
+        throw new Error('Native context projection before-capture is unavailable.');
+      }
+      Globals.captureContextBefore({ operationId, operationVersion, changes });
+      stage.captured = true;
+    }
+    const releaseBefore = () => {
+      if (stage.captured && !stage.released) {
+        stage.released = true;
+        Globals.releaseContextBefore({ operationId, operationVersion });
+      }
+    };
+    const finish = result => {
+      stage.active = false;
+      const pending = { runtimeGeneration, operationId, operationVersion,
+        changes: [...stage.changes], captured: stage.captured, published: false, result };
+      try {
+        if (stage.changes.length) {
+          Globals.appendContextUpdate({ runtimeGeneration, operationId, operationVersion, changes: stage.changes });
+        }
+        pending.published = true;
+        releaseBefore();
+      } catch (cause) {
+        Globals.#pendingStagedContextUpdates.set(pendingKey, pending);
+        const error = new Error(`Native operation ${operationId} committed, but its context publication or cleanup failed: ${cause.message}`, { cause });
+        error.committedOperationId = operationId;
+        error.operationVersion = operationVersion;
+        throw error;
+      }
+      return result;
+    };
+    const fail = error => {
+      stage.active = false; stage.changes.length = 0;
+      try { releaseBefore(); }
+      catch (releaseError) { throw new AggregateError([error, releaseError], 'Native mutation failed and context before-capture cleanup failed.', { cause: error }); }
+      throw error;
+    };
+    return Globals.#contextUpdateStage.run(stage, () => {
+      let result;
+      try {
+        result = callback();
+      } catch (error) { return fail(error); }
+      return result && typeof result.then === 'function'
+        ? Promise.resolve(result).then(finish, fail)
+        : finish(result);
+    });
+  }
 
   /**
    * Directory for prompt logs, error logs and timing/stat files.
@@ -52,7 +316,24 @@ class Globals {
   }
 
   static setFactionHousekeepingState(value) {
-    Globals.factionHousekeepingState = normalizeFactionHousekeepingState(value);
+    const next = normalizeFactionHousekeepingState(value);
+    if (Globals.#pendingFactionContextCommit) {
+      Globals.#pendingFactionContextCommit();
+      Globals.#pendingFactionContextCommit = null;
+    }
+    let commit = null;
+    if (Globals.contextPublicationReady) {
+      if (typeof Globals.prepareFactionHousekeepingContext !== 'function') {
+        throw new Error('Faction housekeeping publication requires its native context adapter.');
+      }
+      commit = Globals.prepareFactionHousekeepingContext(Globals.factionHousekeepingState, next);
+    }
+    Globals.factionHousekeepingState = next;
+    if (commit) {
+      Globals.#pendingFactionContextCommit = commit;
+      commit();
+      Globals.#pendingFactionContextCommit = null;
+    }
   }
 
   static getFactionHousekeepingState() {
@@ -680,17 +961,18 @@ class Globals {
   }
 
   static resetWorldTime({ settingName = null, calendarDefinition = null } = {}) {
-    if (calendarDefinition !== null && calendarDefinition !== undefined) {
-      Globals.calendarDefinition = Globals.#normalizeCalendarDefinition(calendarDefinition);
-    } else {
-      Globals.calendarDefinition = Globals.generateCalendarDefinition({ settingName });
-    }
-    Globals.worldTime = {
-      dayIndex: 0,
-      timeMinutes: Globals.#resolveDefaultStartMinute()
-    };
-    Globals.syncWorldTimeToPlayer();
-    return Globals.getWorldTimeContext();
+    const normalizedCalendar = calendarDefinition !== null && calendarDefinition !== undefined
+      ? Globals.#normalizeCalendarDefinition(calendarDefinition)
+      : Globals.generateCalendarDefinition({ settingName });
+    return Globals.#commitWorldConditions(() => {
+      Globals.calendarDefinition = normalizedCalendar;
+      Globals.worldTime = {
+        dayIndex: 0,
+        timeMinutes: Globals.#resolveDefaultStartMinute()
+      };
+      Globals.syncWorldTimeToPlayer();
+      return Globals.getWorldTimeContext();
+    });
   }
 
   static hydrateWorldTime({
@@ -730,10 +1012,12 @@ class Globals {
         timeMinutes: Globals.#resolveDefaultStartMinute()
       };
 
-    Globals.calendarDefinition = normalizedCalendarDefinition;
-    Globals.worldTime = normalizedWorldTime;
-    Globals.syncWorldTimeToPlayer();
-    return Globals.getSerializedCalendarDefinition();
+    return Globals.#commitWorldConditions(() => {
+      Globals.calendarDefinition = normalizedCalendarDefinition;
+      Globals.worldTime = normalizedWorldTime;
+      Globals.syncWorldTimeToPlayer();
+      return Globals.getSerializedCalendarDefinition();
+    });
   }
 
   static getSerializedWorldTime() {
@@ -1018,6 +1302,7 @@ class Globals {
     if (!Number.isFinite(amount) || amount < 0 || !Number.isInteger(amount)) {
       throw new Error('Globals.advanceTime requires a non-negative integer minute amount.');
     }
+    if (Globals.contextPublicationReady) Globals.retryWorldTimeContextNotification();
 
     Globals.ensureWorldTimeInitialized();
 
@@ -1036,10 +1321,37 @@ class Globals {
     const totalMinutes = Globals.getTotalWorldMinutes() + amount;
     const dayIndex = Math.floor(totalMinutes / timeConfig.cycleLengthMinutes);
     const timeMinutes = totalMinutes - (dayIndex * timeConfig.cycleLengthMinutes);
-
-    Globals.worldTime = Globals.#normalizeWorldTime({ dayIndex, timeMinutes });
-    Globals.syncWorldTimeToPlayer();
-    require('./TechniqueUtilityEffects.js').expireDue(totalMinutes);
+    const contextInput = Globals.contextPublicationReady ? {
+      runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: 'world_time', operationVersion: String(Globals.#worldTimeContextVersion + 1),
+      changes: [{ type: 'entity', projection: 'world', id: 'current', set: [
+        { path: 'time', value: 'changed' }, { path: 'date', value: 'changed' },
+        { path: 'season', value: 'changed' }, { path: 'weather', value: 'changed' }
+      ] }]
+    } : null;
+    const capture = contextInput && Globals.captureContextBeforeChange(contextInput);
+    let mutationError = null;
+    try {
+      Globals.worldTime = Globals.#normalizeWorldTime({ dayIndex, timeMinutes });
+      Globals.syncWorldTimeToPlayer();
+    } catch (error) { mutationError = error; }
+    const timeCommitted = Globals.worldTime?.dayIndex === dayIndex
+      && Globals.worldTime?.timeMinutes === timeMinutes;
+    if (timeCommitted && contextInput) {
+      Globals.#worldTimeContextVersion++;
+      Globals.#pendingWorldTimeNotification = { input: contextInput, capture };
+      try { Globals.retryWorldTimeContextNotification(); }
+      catch (error) { mutationError = mutationError
+        ? new AggregateError([mutationError, error], 'World time changed, but sync and context notification failed.', { cause: mutationError })
+        : error; }
+    } else Globals.releaseContextBeforeChange(capture);
+    if (timeCommitted) {
+      try { require('./TechniqueUtilityEffects.js').expireDue(totalMinutes); }
+      catch (error) { mutationError = mutationError
+        ? new AggregateError([mutationError, error], 'World time changed, but follow-up work failed.', { cause: mutationError })
+        : error; }
+    }
+    if (mutationError) throw mutationError;
 
     const after = Globals.getWorldTimeContext();
     const transitions = [];
@@ -1307,15 +1619,15 @@ class Globals {
     if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value)) {
       throw new Error('Globals.elapsedTime must be set to a non-negative integer minute value.');
     }
-    const player = Globals.currentPlayer;
-    if (player) {
-      player.elapsedTime = value;
-    }
-    Globals.ensureWorldTimeInitialized();
-    const timeConfig = Globals.getTimeConfig();
-    const dayIndex = Math.floor(value / timeConfig.cycleLengthMinutes);
-    const timeMinutes = value - (dayIndex * timeConfig.cycleLengthMinutes);
-    Globals.worldTime = Globals.#normalizeWorldTime({ dayIndex, timeMinutes });
+    Globals.#commitWorldConditions(() => {
+      const player = Globals.currentPlayer;
+      if (player) player.elapsedTime = value;
+      Globals.ensureWorldTimeInitialized();
+      const timeConfig = Globals.getTimeConfig();
+      const dayIndex = Math.floor(value / timeConfig.cycleLengthMinutes);
+      const timeMinutes = value - (dayIndex * timeConfig.cycleLengthMinutes);
+      Globals.worldTime = Globals.#normalizeWorldTime({ dayIndex, timeMinutes });
+    });
   }
 
   static locationById(id) {

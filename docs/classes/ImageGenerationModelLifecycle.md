@@ -57,6 +57,12 @@ refusal is logged explicitly and admits rendering without a disk snapshot. Other
 snapshot failures prevent rendering. The configured directory must match native
 `slot_save_path`, and managed ownership is required. The directory preference is
 unused for unmanaged and RAM standby handoffs; their behavior is unchanged.
+Each independent image batch uses the installation's one stable disposable cache
+filename. When an image batch runs inside an already protected no-base workflow,
+it joins that workflow's exclusive lifecycle owner and leaves the outer canonical
+snapshot untouched. Strata's elastic VRAM operation changes the expert cache
+between requests; the outer workflow restores its saved canonical session after
+all side work and image recovery settle.
 
 RAM standby (`mode: "strata_ram_standby"`) uses the same exclusive text gate
 and captured target. It requests `/v1/standby`, verifies both Strata GPU workers

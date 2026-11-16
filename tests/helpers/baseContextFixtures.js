@@ -183,6 +183,9 @@ function loadBuildBasePromptContext({
             })
         },
         currentTurnToken: null,
+        NATIVE_BASE_CONTEXT_BUILD: Symbol('native base capture'),
+        createBaseContextProjection: require('../../BaseContextProjection.js').createBaseContextProjection,
+        promptEnv: createPromptEnv(),
         chatHistory,
         factions: new Map(),
         gameLocations: new Map(),
@@ -197,6 +200,7 @@ function loadBuildBasePromptContext({
             strength: {}
         },
         Globals: {
+            getTurnPromptContext: () => null,
             ensureWorldTimeInitialized: () => ({}),
             getPlotAnalysis: () => null,
             getFactionHousekeepingState: () => ({ factionPlans: [] }),

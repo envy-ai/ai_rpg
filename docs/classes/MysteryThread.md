@@ -1,5 +1,7 @@
 # MysteryThread
 
+Existing thread `applyUpdate`, `applyManualEdit` and `replaceBoxIds` validate all fields before one native mutation, capture the affected active mystery projection, and queue its final canonical state afterward. The adapter treats capped/inactive threads as out of scope, renders a newly visible active thread's full native representation, and removes previously visible threads that leave scope. Transient accepted revisions and precommit capture are retained for notification retry.
+
 ## Purpose
 `MysteryThread` groups related `MysteryBox` records into one GM-private continuity thread. The thread stores the broader hidden situation, consistency constraints, and ordered contained box ids. Active threads are eligible for base-context prompt injection and automatic mystery tracking; inactive and concluded threads remain persisted, searchable, and editable.
 

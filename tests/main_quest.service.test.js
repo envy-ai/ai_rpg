@@ -11,7 +11,7 @@ const stageXml = n => Array.from({ length: n }, (_, index) =>
     `<stage><title>S${index + 1}</title><outline>O${index + 1}</outline><exitCondition>E${index + 1}</exitCondition></stage>`).join('');
 const detail = tag => `<${tag}><objective>Do stage work.</objective><hiddenDirection>Secret.</hiddenDirection><hooks><hook>A hook.</hook></hooks></${tag}>`;
 
-function harness({ config = {}, responses = {}, beforePrompt = async () => {}, createQuestOperation = work => work(), beforeStageProse = () => {}, assertCurrent = () => {} } = {}) {
+function harness({ config = {}, responses = {}, beforePrompt = async () => {}, createQuestOperation = work => work(), beforeStageProse = () => {}, assertCurrent = () => {}, withContextUpdates = undefined } = {}) {
     const quests = new Map();
     const player = { id: 'player', name: 'Baato' };
     const queues = Object.fromEntries(Object.entries(responses).map(([key, list]) => [key, [...list]]));
@@ -25,7 +25,7 @@ function harness({ config = {}, responses = {}, beforePrompt = async () => {}, c
     const stageProse = [];
     const stageQuestRequests = [];
     const runtime = Service.createMainQuestRuntime({
-        assertCurrent,
+        assertCurrent, withContextUpdates,
         getConfig: () => ({ main_quest: { stage_count: 3, full_check_interval: 2, ...config } }),
         getPlayer: () => player,
         getWorldMinute: () => worldMinute,
@@ -570,4 +570,17 @@ test('a pending current stage becomes active only when its missing quest is link
     assert.ok(h.quests.has(mainQuest.currentStage.questId));
     assert.equal(h.calls.length, promptCount);
     assert.deepEqual(h.stageProse, prose);
+});
+
+test('serialized main quest operations retain native errors through the context observer', async () => {
+    MainQuest.clear();
+    const events = [];
+    const h = harness({ withContextUpdates: async operation => {
+        events.push('before');
+        try { return await operation(); } finally { events.push('after'); }
+    } });
+    try {
+        await assert.rejects(h.runtime.abandon(), /no active main quest/i);
+        assert.deepEqual(events, ['before', 'after']);
+    } finally { MainQuest.clear(); }
 });

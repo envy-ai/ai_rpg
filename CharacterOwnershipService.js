@@ -1,6 +1,22 @@
 'use strict';
 const State = require('./CharacterOwnershipState.js');
+const Globals = require('./Globals.js');
 class CharacterOwnershipService {
+    #pendingContextNotifications = new Map();
+    #publishContextNotification(operationId) {
+        const pending = this.#pendingContextNotifications.get(operationId);
+        if (!pending) return false;
+        try {
+            Globals.queueContextUpdate(pending.input);
+            Globals.releaseContextBeforeChange(pending.capture);
+            this.#pendingContextNotifications.delete(operationId);
+        } catch (cause) {
+            const error = new Error(`Ownership operation ${operationId} committed, but its context notification failed: ${cause.message}`, {cause});
+            error.committedOperationId = operationId;
+            throw error;
+        }
+        return true;
+    }
     constructor({ getLocation, getRegion, getCharacter, getPendingRegion, listLocations, listRegions, listPendingRegions, allocateOperationId, now, authorize } = {}) {
         this.getLocation = getLocation || (id => require('./Location.js').get(id));
         this.getRegion = getRegion || (id => require('./Region.js').get(id));
@@ -81,7 +97,7 @@ class CharacterOwnershipService {
     }
     commit(input, { writeResult = null, restoreResult = null } = {}) {
         const p = this.validatePrepared(input), entity = this.resolveTarget(p.targetKind,p.targetId), before = this.read(entity), replay = before.operations[p.operationId];
-        if (replay) { if (replay.fingerprint !== p.fingerprint) throw new Error(`ownership.operationId ${p.operationId} was used with different input.`); if (writeResult) writeResult(State.clone(replay)); return State.clone(replay); }
+        if (replay) { if (replay.fingerprint !== p.fingerprint) throw new Error(`ownership.operationId ${p.operationId} was used with different input.`); if (writeResult) writeResult(State.clone(replay)); this.#publishContextNotification(p.operationId); return State.clone(replay); }
         const recipientIdentity = p.recipientCharacterId === null ? null : this.recipient(p.recipientCharacterId);
         this.validatePreconditions(p,before);
         if (this.authorize) this.authorize(State.clone(p),entity);
@@ -92,8 +108,19 @@ class CharacterOwnershipService {
         Object.defineProperty(next.operations,p.operationId,{value:result,enumerable:true,writable:true,configurable:true});
         if (changed) next.lastChange = {operationId:p.operationId,source:p.source.source,...Object.fromEntries(['questId','benefitId','worldMinutes'].filter(k=>p.source[k]!==undefined).map(k=>[k,p.source[k]]))};
         State.normalize(next);
-        try { this.write(entity,next,before.revision); if (writeResult) writeResult(State.clone(result)); }
+        const contextChange = changed && Globals.contextPublicationReady && Globals.characterOwnershipService === this
+            ? { type:'entity', projection:'rights', id:Globals.currentPlayer.id,
+                set:[{ path:'owners', value:[] }] }
+            : null;
+        const contextInput = contextChange && { runtimeGeneration:Globals.getTurnPromptContext().runtimeGeneration,
+            operationId:p.operationId, operationVersion:String(result.afterRevision), changes:[contextChange] };
+        const capture = contextInput && Globals.captureContextBeforeChange(contextInput);
+        let committed = false;
+        try { this.write(entity,next,before.revision); if (writeResult) writeResult(State.clone(result)); committed = true; }
         catch (error) { const errors=[error]; try { this.restore(entity,before); } catch (rollback) { errors.push(rollback); } if (restoreResult) try { restoreResult(); } catch (rollback) { errors.push(rollback); } if (errors.length>1) throw new AggregateError(errors,'Ownership commit and rollback failed.',{cause:error}); throw error; }
+        finally { if (!committed) Globals.releaseContextBeforeChange(capture); }
+        if (contextInput) this.#pendingContextNotifications.set(p.operationId, {input:contextInput, capture});
+        this.#publishContextNotification(p.operationId);
         return State.clone(result);
     }
     prepareSequence(commands) {

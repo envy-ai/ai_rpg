@@ -248,3 +248,28 @@ test('legacy-state audit warns precisely without repairing the invalid Thing', (
         Globals.modExtensionRegistry = previousRegistry;
     }
 });
+
+test('a failed item notification replays the accepted mutation without replacing state again', () => {
+    const old = { ready: Globals.contextPublicationReady, owner: Globals.getTurnPromptContext, capture: Globals.captureContextBeforeChange,
+        release: Globals.releaseContextBeforeChange, queue: Globals.queueContextUpdate };
+    let sends = 0, releases = 0;
+    Globals.contextPublicationReady = true;
+    Globals.getTurnPromptContext = () => ({ runtimeGeneration: 'world_1' });
+    Globals.captureContextBeforeChange = () => 'capture';
+    Globals.releaseContextBeforeChange = () => { releases++; };
+    Globals.queueContextUpdate = input => { sends++; assert.equal(input.operationVersion, '1'); if (sends === 1) throw new Error('notification failed'); };
+    try {
+        const original = makeThing();
+        const service = new ThingMutationService();
+        const prepared = service.prepareUpdate(original, { name: 'Rebuilt Pistol' });
+        assert.throws(() => service.commitUpdate(original, prepared), /committed.*notification failed/);
+        assert.equal(original.name, 'Rebuilt Pistol');
+        const result = service.commitUpdate(original, prepared);
+        assert.equal(result.thing, original);
+        assert.equal(sends, 2);
+        assert.equal(releases, 1);
+    } finally {
+        Globals.contextPublicationReady = old.ready; Globals.getTurnPromptContext = old.owner;
+        Globals.captureContextBeforeChange = old.capture; Globals.releaseContextBeforeChange = old.release; Globals.queueContextUpdate = old.queue;
+    }
+});

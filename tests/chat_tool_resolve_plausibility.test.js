@@ -48,6 +48,7 @@ function makeRuntime({
         resolvePlausibilityCheck,
         resolveOpposedPlausibilityCheck,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
             ...require('./helpers/llmClientRuntimeFixture.js'),
             chatCompletion: async (options) => {
                 capturedMessagesByRound.push(structuredClone(options.messages));

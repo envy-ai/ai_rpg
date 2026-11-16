@@ -577,13 +577,15 @@ class TinyBrainPromptRunner {
             })
             ))
         )));
-        if (LLMClient.isTinyBrainXmlRepetitionFixEnabled()) {
-            return await LLMClient.withTinyBrainXmlRepetitionFix({
-                metadataLabel: this.metadataLabel,
-                maxContinuations: this.retryAttempts
-            }, runWithReservation);
-        }
-        return await runWithReservation();
+        return await LLMClient.withProtectedStrataWorkflow(async () => {
+            if (LLMClient.isTinyBrainXmlRepetitionFixEnabled()) {
+                return await LLMClient.withTinyBrainXmlRepetitionFix({
+                    metadataLabel: this.metadataLabel,
+                    maxContinuations: this.retryAttempts
+                }, runWithReservation);
+            }
+            return await runWithReservation();
+        });
     }
 
     async #runProgram({

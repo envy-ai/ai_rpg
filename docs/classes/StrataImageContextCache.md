@@ -1,9 +1,9 @@
 # StrataImageContextCache
 
-`StrataImageContextCache.js` retains one held Strata conversation across an image
-batch through the native session-file API. It preserves ordinary full text
-requests and shared-prefix policy. It implements only the image handoff portion
-of the broader [disk-cache proposal](../strata_disk_context_cache.md).
+`StrataImageContextCache.js` retains one held Strata conversation across a
+protected no-base workflow or image batch through the native session-file API.
+It preserves ordinary full text requests and shared-prefix policy. The active
+filename policy follows the [frozen-base plan](../superpowers/plans/2026-11-16-frozen-base-context-append-only-updates.md).
 
 Enable it on the effective `image_prompt_generation` AI profile:
 
@@ -51,6 +51,15 @@ file owned by the game user with the exact returned size. Recovery additionally
 requires unchanged device, inode, size and modification time and matching
 restored token/byte counts.
 
+Native SAVE keeps the full completed live token stream, its images/KV state, and
+the deepest pinned checkpoint's token/state bytes. Native RESTORE validates the
+model geometry and replaces the live session and checkpoint arrays. The native
+file format does **not** serialize the checkpoint's `pinned` boolean. The next
+request supplies its own `strata_prefix` and repins a matching restored
+checkpoint or reads to a new pin. A changed update journal therefore still
+requires suffix prefill; saved token/byte acknowledgements alone do not prove
+a cache hit. This is established from native source, not a live model probe.
+
 Only the installed typed native refusal `HTTP 400`, `error.kind: "invalid"`,
 `error.message: "no complete session to save"`, without `published: true`, means
 no held snapshot exists. The lifecycle logs that explicit outcome and continues.
@@ -59,18 +68,19 @@ does not abort that bounded request, allowing its acknowledgement to determine
 whether recovery is needed. Recovery ignores a cancelled image signal and uses
 bounded requests. Original errors remain in causes or an AggregateError.
 
-Each lifecycle allocates one filename through
-`IdGenerator.nextSequential('strata_image_cache')`. Successful verified restore
-deletes only that artifact. Failed restore or ambiguous save retains it. An
-existing file blocks a subsequent SAVE at that filename, with an explicit
-recovery/removal instruction, preventing stale-file acceptance and unlimited
-failure accumulation during a live process. No startup replay or scanning is
-performed; crash artifacts remain for explicit cleanup. Game saves and logs are
-never deleted. External API clients must remain quiescent during the transaction;
+`installationFilename` is stable for the installation path across restarts and
+is the sole disposable filename in the configured directory. A new SAVE first
+invalidates the old in-memory receipt, rejects a foreign, linked, or nonprivate
+existing file, then relies on Strata's native same-directory atomic replacement
+of an owned prior artifact. An active verified snapshot cannot be overwritten.
+Successful verified RESTORE deletes only its acknowledged file. Failed recovery
+leaves that one disposable file for a later independent SAVE; there is no
+pre-unlink, startup replay, or directory scan. Game saves and logs are never
+deleted. External API clients must remain quiescent during the transaction;
 the in-process gate cannot serialize independent callers.
 
 The constructor supports injected `httpClient`, `fileSystem` (`fs.promises`
-methods), `uid`, `ensureRuntimeReady`, `filename`, `signal`, and `timeoutMs`
+methods), `uid`, `ensureRuntimeReady`, the exact installation `filename`, `signal`, and `timeoutMs`
 (default 600000; the lifecycle passes the effective connection timeout). The client
 also defaults `contextCacheDirectory` to `/tmp`.
 `save()` returns `{saved: true, filename, tokens, bytes}` or

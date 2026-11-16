@@ -6,6 +6,7 @@ const axios = require('axios');
 const LLMClient = require('./LLMClient.js');
 const PromptAuditLog = require('./PromptAuditLog.js');
 const PromptFailureReporter = require('./PromptFailureReporter.js');
+const { createBaseContextProjection } = require('./BaseContextProjection.js');
 const { withResponseRetryFeedback } = require('./XmlRetryFeedback.js');
 const { getWorldGenerationTokenBudgetConfigurationErrors } = require('./WorldGenerationTokenBudget.js');
 const {
@@ -1376,6 +1377,18 @@ const entityImageJobs = new Map(); // Track active jobs per entity key
 
 function advanceRuntimeGeneration(reason = 'runtime-reset') {
     runtimeGenerationId += 1;
+    nativeBaseContextProjection = null;
+    nativeBaseHistoryProjection = null;
+    contextHistoryVersions = new WeakMap();
+    pendingContextHistoryPublications = new Map();
+    deferredContextUserEntry = null;
+    baseContextMaterializer?.reset();
+    contextEntityReadiness?.reset();
+    require('./ItemPlacementContext.js').resetRuntime();
+    Globals.rotateContextRuntime(runtimeGenerationId, {
+        projectChange: (change, ownership) => getNativeBaseContextProjection().projectChange(change, ownership),
+        schemas: require('./BaseContextProjection.js').schemasForPlayerPromptFields(getRegisteredPlayerEntityFields())
+    });
     Globals.notifySlopHistoryReset?.();
     apiScope.resetTurnContextWorkErrors?.();
     modExtensionRegistry.runRuntimeResetContributors({
@@ -5012,6 +5025,14 @@ async function initializeImageEngine() {
 // In-memory chat history storage
 let chatHistory = [];
 let currentTurnToken = null;
+const NATIVE_BASE_CONTEXT_BUILD = Symbol('native base capture');
+let nativeBaseContextProjection = null;
+let nativeBaseHistoryProjection = null;
+let baseContextMaterializer = null;
+let contextEntityReadiness = null;
+let contextHistoryVersions = new WeakMap();
+let pendingContextHistoryPublications = new Map();
+let deferredContextUserEntry = null;
 
 let baseContextMemoryCache = {
     turnKey: null,
@@ -6089,6 +6110,8 @@ function pushChatEntry(entry, collector = null, locationId = null) {
     }
 
     chatHistory.push(normalized);
+    if (normalized.role === 'user' && Globals.contextPublicationReady) deferredContextUserEntry = normalized;
+    publishFinalContextHistoryEntry(normalized);
     Globals.notifySlopHistoryChanged?.(normalized);
     if (Array.isArray(collector)) {
         collector.push(normalized);
@@ -8248,6 +8271,9 @@ function resolveRegionWeatherForPrompt({ region, location, worldTimeContext }) {
 }
 
 function buildBasePromptContext(options = {}) {
+    if (!options[NATIVE_BASE_CONTEXT_BUILD] && Globals.getTurnPromptContext()?.turnToken) {
+        return getBaseContextMaterializer().prepare(options);
+    }
     const {
         locationOverride = null,
         isExterior = false,
@@ -8513,15 +8539,18 @@ function buildBasePromptContext(options = {}) {
     const normalizeLocationOrRegionName = value => typeof value === 'string'
         ? value.trim().replace(/\s+/g, ' ').toLowerCase()
         : '';
-    const exitSummaries = [];
-    if (locationDetails && typeof locationDetails.exits === 'object' && locationDetails.exits !== null) {
-        for (const [directionKey, exitInfo] of Object.entries(locationDetails.exits)) {
+    const buildScopedLocationContext = (targetLocation, paths = null, { excludePending = false } = {}) => {
+        if (!targetLocation) return null;
+        const details = targetLocation.getDetails({ includeOwnershipHistory: false });
+        const exitSummaries = [];
+        if ((!paths || paths.includes('exits')) && details && typeof details.exits === 'object' && details.exits !== null) {
+        for (const [directionKey, exitInfo] of Object.entries(details.exits)) {
             if (!exitInfo) {
                 continue;
             }
 
-            const locationExit = typeof location?.getExit === 'function'
-                ? location.getExit(directionKey)
+            const locationExit = typeof targetLocation?.getExit === 'function'
+                ? targetLocation.getExit(directionKey)
                 : null;
             const destinationRegion = locationExit?.region || null;
             const destinationRegionName = typeof destinationRegion?.name === 'string'
@@ -8555,10 +8584,8 @@ function buildBasePromptContext(options = {}) {
                 discoveryDifficulty: locationExit?.discoveryDifficulty ?? exitInfo.discoveryDifficulty ?? null
             });
         }
-    }
-    const currentLocationName = location
-        ? (locationDetails?.name || location?.name || 'Unknown Location')
-        : null;
+        }
+        const currentLocationName = details?.name || targetLocation?.name || 'Unknown Location';
     const normalizedCurrentLocationName = normalizeLocationOrRegionName(currentLocationName);
     const expectedInteriorRegionName = normalizedCurrentLocationName
         ? `${normalizedCurrentLocationName} interior`
@@ -8569,23 +8596,27 @@ function buildBasePromptContext(options = {}) {
             normalizeLocationOrRegionName(exit.destinationRegionName) === expectedInteriorRegionName
         )
     );
-    const currentLocationContext = location ? {
+        return {
         name: currentLocationName,
         isExterior: currentLocationIsExterior,
-        description: locationDetails?.description || location?.description
-            || location?.stubMetadata?.stubDescription
-            || location?.stubMetadata?.blueprintDescription
-            || location?.stubMetadata?.shortDescription
+        description: details?.description || targetLocation?.description
+            || targetLocation?.stubMetadata?.stubDescription
+            || targetLocation?.stubMetadata?.blueprintDescription
+            || targetLocation?.stubMetadata?.shortDescription
             || 'No description available.',
-        statusEffects: normalizeStatusEffects(location || locationDetails),
+        statusEffects: !paths || paths.includes('statusEffects') ? normalizeStatusEffects(targetLocation || details) : [],
         exits: exitSummaries,
-        items: Array.isArray(location.items)
-            ? location.items.map(item => mapItemContext(item)).filter(Boolean)
+        items: (!paths || paths.includes('items')) && Array.isArray(targetLocation.items)
+            ? targetLocation.items.filter(item => !excludePending || !Globals.isContextEntityPending?.('thing', item.id))
+                .map(item => mapItemContext(item)).filter(Boolean)
             : [],
-        scenery: Array.isArray(location.scenery)
-            ? location.scenery.map(item => mapItemContext(item)).filter(Boolean)
+        scenery: (!paths || paths.includes('items')) && Array.isArray(targetLocation.scenery)
+            ? targetLocation.scenery.filter(item => !excludePending || !Globals.isContextEntityPending?.('thing', item.id))
+                .map(item => mapItemContext(item)).filter(Boolean)
             : []
-    } : null;
+        };
+    };
+    const currentLocationContext = buildScopedLocationContext(location);
 
     const regionStatus = region && typeof region.toJSON === 'function' ? region.toJSON() : null;
     const regionLocations = [];
@@ -8908,7 +8939,7 @@ function buildBasePromptContext(options = {}) {
             : new Set();
         const containerContents = [];
         const actualContainerId = actualThing?.id || item?.id || null;
-        if (isContainer && actualThing && typeof actualThing.getInventoryItems === 'function' && actualContainerId && !visitedContainers.has(actualContainerId)) {
+        if (!options.shallow && isContainer && actualThing && typeof actualThing.getInventoryItems === 'function' && actualContainerId && !visitedContainers.has(actualContainerId)) {
             visitedContainers.add(actualContainerId);
             const containedItems = actualThing.getInventoryItems();
             for (const contained of containedItems) {
@@ -8923,7 +8954,7 @@ function buildBasePromptContext(options = {}) {
         // Let mods contribute extra XML detail rendered inside this item's full
         // prompt representation (e.g. the modules mod listing installed modules).
         let modPromptXml = '';
-        if (modExtensionRegistry && typeof modExtensionRegistry.collectThingPromptContributions === 'function') {
+        if (!options.shallow && modExtensionRegistry && typeof modExtensionRegistry.collectThingPromptContributions === 'function') {
             const promptThing = actualThing || item;
             const fragments = modExtensionRegistry.collectThingPromptContributions(promptThing, {
                 things,
@@ -9066,12 +9097,6 @@ function buildBasePromptContext(options = {}) {
         return [];
     };
 
-    const currentPlayerInventory = !shouldOmitInventoryItems && Array.isArray(playerStatus?.inventory)
-        ? playerStatus.inventory.map(item => mapItemContext(item, item?.equippedSlot || null)).filter(Boolean)
-        : [];
-
-    const currentPlayerSkills = collectActorSkills(playerStatus, currentPlayer);
-
     const collectNeedBarsForPrompt = (actor, status, options = {}) => {
         if (actor && typeof actor.getNeedBarPromptContext === 'function') {
             return actor.getNeedBarPromptContext(options);
@@ -9127,12 +9152,6 @@ function buildBasePromptContext(options = {}) {
             .filter(Boolean);
     };
 
-    const currentPlayerNeedBars = collectNeedBarsForPrompt(currentPlayer, playerStatus);
-    const currentPlayerNeeds = collectNeedSentencesForPrompt(
-        currentPlayer,
-        playerStatus,
-        playerStatus?.name || currentPlayer?.name || 'Unknown Adventurer'
-    );
     const rawPartyMemberIds = currentPlayer && typeof currentPlayer.getPartyMembers === 'function'
         ? currentPlayer.getPartyMembers()
         : [];
@@ -9188,42 +9207,41 @@ function buildBasePromptContext(options = {}) {
         return values;
     };
 
-    const gearSnapshot = playerStatus?.gear && typeof playerStatus.gear === 'object'
-        ? Object.entries(playerStatus.gear).map(([slotName, slotData]) => ({
-            slot: slotName,
-            itemId: slotData?.itemId || null
-        }))
-        : [];
-
-    const abilities = shouldOmitAbilities ? [] : (currentPlayer.getAbilities() || []);
-
-    const currentPlayerPersonality = extractPersonality(playerStatus, currentPlayer);
-    const currentPlayerContext = {
-        name: playerStatus?.name || currentPlayer?.name || 'Unknown Adventurer',
-        description: playerStatus?.description || currentPlayer?.description || '',
-        health: playerStatus?.health ?? 'Unknown',
-        maxHealth: playerStatus?.maxHealth ?? 'Unknown',
-        level: playerStatus?.level ?? currentPlayer?.level ?? 'Unknown',
-        class: playerStatus?.class || currentPlayer?.class || 'Adventurer',
-        race: playerStatus?.race || currentPlayer?.race || 'Unknown',
-        statusEffects: normalizeStatusEffects(currentPlayer || playerStatus),
-        inventory: currentPlayerInventory,
-        abilities: abilities,
-        skills: currentPlayerSkills,
-        gear: gearSnapshot,
-        personality: currentPlayerPersonality,
-        aiNotes: currentPlayerPersonality.aiNotes || '',
-        playerGuidance: playerStatus?.playerGuidance ?? currentPlayer?.playerGuidance ?? '',
-        currency: playerStatus?.currency ?? currentPlayer?.currency ?? 0,
-        needBars: currentPlayerNeedBars,
-        needs: currentPlayerNeeds,
-        modStatusSections: collectActorModStatusSections(currentPlayer),
-        currentQuests: Array.isArray(currentPlayer.currentQuests)
-            ? currentPlayer.currentQuests.map(quest => quest.toJSON())
-            : [],
-        ...collectPlayerExtensionFieldsForPrompt(currentPlayer, playerStatus),
-        ...relationshipPromptContextFor(currentPlayer)
+    const buildCurrentPlayerContext = (actor, paths = null) => {
+        if (!actor) throw new Error('Native player projection requires the current player.');
+        const status = typeof actor.getStatus === 'function' ? actor.getStatus() : null;
+        const inventory = (!paths || paths.includes('inventory')) && !shouldOmitInventoryItems && Array.isArray(status?.inventory)
+            ? status.inventory.map(item => mapItemContext(item, item?.equippedSlot || null)).filter(Boolean)
+            : [];
+        const personality = extractPersonality(status, actor);
+        return {
+            name: status?.name || actor?.name || 'Unknown Adventurer',
+            description: status?.description || actor?.description || '',
+            health: status?.health ?? 'Unknown',
+            maxHealth: status?.maxHealth ?? 'Unknown',
+            level: status?.level ?? actor?.level ?? 'Unknown',
+            class: status?.class || actor?.class || 'Adventurer',
+            race: status?.race || actor?.race || 'Unknown',
+            statusEffects: normalizeStatusEffects(actor || status),
+            inventory,
+            abilities: shouldOmitAbilities ? [] : (actor.getAbilities() || []),
+            skills: collectActorSkills(status, actor),
+            gear: status?.gear && typeof status.gear === 'object'
+                ? Object.entries(status.gear).map(([slotName, slotData]) => ({ slot: slotName, itemId: slotData?.itemId || null }))
+                : [],
+            personality,
+            aiNotes: personality.aiNotes || '',
+            playerGuidance: status?.playerGuidance ?? actor?.playerGuidance ?? '',
+            currency: status?.currency ?? actor?.currency ?? 0,
+            needBars: collectNeedBarsForPrompt(actor, status),
+            needs: collectNeedSentencesForPrompt(actor, status, status?.name || actor?.name || 'Unknown Adventurer'),
+            modStatusSections: collectActorModStatusSections(actor),
+            currentQuests: Array.isArray(actor.currentQuests) ? actor.currentQuests.map(quest => quest.toJSON()) : [],
+            ...collectPlayerExtensionFieldsForPrompt(actor, status),
+            ...relationshipPromptContextFor(actor)
+        };
     };
+    const currentPlayerContext = buildCurrentPlayerContext(currentPlayer);
 
     function computeDispositionsTowardsPlayer(actor) {
         if (!actor || !currentPlayer || typeof currentPlayer.id !== 'string' || !currentPlayer.id || !dispositionTypes.length) {
@@ -9253,7 +9271,6 @@ function buildBasePromptContext(options = {}) {
         return dispositions;
     }
 
-    const npcs = [];
     const dispositionDefinitions = Player.getDispositionDefinitions();
     const dispositionTypes = Object.values(dispositionDefinitions?.types || {});
     const dispositionTypesForPrompt = dispositionTypes.map((type) => ({
@@ -9264,6 +9281,60 @@ function buildBasePromptContext(options = {}) {
         move_down: Array.isArray(type.moveDown) ? type.moveDown : [],
         move_way_down: Array.isArray(type.moveWayDown) ? type.moveWayDown : []
     }));
+    const buildScopedActorContext = (actor, scope, paths = null) => {
+        if (!actor || (scope !== 'local' && scope !== 'party')) {
+            throw new Error('Native actor projection requires a live actor and local or party scope.');
+        }
+        const status = typeof actor.getStatus === 'function' ? actor.getStatus() : null;
+        const inventory = (!paths || paths.includes('inventory')) && !shouldOmitInventoryItems && Array.isArray(status?.inventory)
+            ? status.inventory.map(item => mapItemContext(item, item?.equippedSlot || null)).filter(Boolean)
+            : [];
+        const personality = extractPersonality(status, actor);
+        const displayName = status?.name || actor.name || (scope === 'party' ? 'Unknown Ally' : 'Unknown NPC');
+        const importantMemories = sanitizeImportantMemories(status?.importantMemories || actor.importantMemories || []);
+        const memorySignature = `${actor.id}::${importantMemories.join('||')}`;
+        const selectedMemoryCache = baseContextMemoryCache.selections.get(actor.id);
+        const maxConfiguredMemories = Number(config.max_memories_to_recall);
+        const maxSelectedMemories = Number.isInteger(maxConfiguredMemories) && maxConfiguredMemories > 0 ? maxConfiguredMemories : 10;
+        const selectedImportantMemories = selectedMemoryCache?.signature === memorySignature
+            ? cloneSelectedEntries(selectedMemoryCache.selected)
+            : (importantMemories.length <= maxSelectedMemories
+                ? createSelectedEntries(importantMemories.map((_, index) => index), importantMemories)
+                : []);
+        return {
+            id: actor.id,
+            name: displayName,
+            isDead: Boolean(actor.isDead),
+            description: status?.description || actor.description || '',
+            hiddenFromPlayer: Boolean(actor.hiddenFromPlayer && !actor.isDead),
+            class: status?.class || actor.class || null,
+            race: status?.race || actor.race || null,
+            level: status?.level || actor.level || null,
+            health: status?.health ?? actor.health ?? null,
+            maxHealth: status?.maxHealth ?? actor.maxHealth ?? null,
+            statusEffects: normalizeStatusEffects(actor || status),
+            inventory,
+            abilities: shouldOmitAbilities ? [] : actor.getAbilities(),
+            dispositionsTowardsPlayer: computeDispositionsTowardsPlayer(actor),
+            skills: collectActorSkills(status, actor),
+            personality,
+            aiNotes: personality.aiNotes || '',
+            disposition: status?.disposition ?? actor.disposition ?? null,
+            needBars: collectNeedBarsForPrompt(actor, status),
+            needs: collectNeedSentencesForPrompt(actor, status, displayName),
+            modStatusSections: collectActorModStatusSections(actor),
+            importantMemories,
+            selectedImportantMemories,
+            ...(scope === 'local' ? {
+                last_seen_time: actor.last_seen_time,
+                last_seen_location: actor.last_seen_location,
+                was_in_player_location_previous_round: Boolean(actor.was_in_player_location_previous_round)
+            } : {}),
+            ...collectPlayerExtensionFieldsForPrompt(actor, status),
+            ...relationshipPromptContextFor(actor)
+        };
+    };
+    const npcs = [];
     if (location) {
         const npcIds = locationNpcIds;
         for (const npcId of npcIds) {
@@ -9274,56 +9345,7 @@ function buildBasePromptContext(options = {}) {
             if (!npc) {
                 continue;
             }
-            const npcStatus = typeof npc.getStatus === 'function' ? npc.getStatus() : null;
-            const npcInventory = !shouldOmitInventoryItems && Array.isArray(npcStatus?.inventory)
-                ? npcStatus.inventory.map(item => mapItemContext(item, item?.equippedSlot || null)).filter(Boolean)
-                : [];
-
-            const dispositionsTowardsPlayer = computeDispositionsTowardsPlayer(npc);
-            const skills = collectActorSkills(npcStatus, npc);
-            const personality = extractPersonality(npcStatus, npc);
-            const needBars = collectNeedBarsForPrompt(npc, npcStatus);
-            const needs = collectNeedSentencesForPrompt(
-                npc,
-                npcStatus,
-                npcStatus?.name || npc.name || 'Unknown NPC'
-            );
-            const importantMemories = sanitizeImportantMemories(
-                npcStatus?.importantMemories
-                || npc?.importantMemories
-                || []
-            );
-
-            npcs.push({
-                id: npc.id,
-                name: npcStatus?.name || npc.name || 'Unknown NPC',
-                isDead: Boolean(npc.isDead),
-                description: npcStatus?.description || npc.description || '',
-                hiddenFromPlayer: Boolean(npc.hiddenFromPlayer && !npc.isDead),
-                class: npcStatus?.class || npc.class || null,
-                race: npcStatus?.race || npc.race || null,
-                level: npcStatus?.level || npc.level || null,
-                health: npcStatus?.health ?? npc.health ?? null,
-                maxHealth: npcStatus?.maxHealth ?? npc.maxHealth ?? null,
-                statusEffects: normalizeStatusEffects(npc || npcStatus),
-                inventory: npcInventory,
-                abilities: shouldOmitAbilities ? [] : npc.getAbilities(),
-                dispositionsTowardsPlayer,
-                skills,
-                personality,
-                aiNotes: personality.aiNotes || '',
-                disposition: npcStatus?.disposition ?? npc.disposition ?? null,
-                needBars,
-                needs,
-                modStatusSections: collectActorModStatusSections(npc),
-                importantMemories,
-                selectedImportantMemories: [],
-                last_seen_time: npc.last_seen_time,
-                last_seen_location: npc.last_seen_location,
-                was_in_player_location_previous_round: Boolean(npc.was_in_player_location_previous_round),
-                ...collectPlayerExtensionFieldsForPrompt(npc, npcStatus),
-                ...relationshipPromptContextFor(npc)
-            });
+            npcs.push(buildScopedActorContext(npc, 'local'));
         }
     }
 
@@ -9334,52 +9356,7 @@ function buildBasePromptContext(options = {}) {
             if (!member) {
                 continue;
             }
-            const memberStatus = typeof member.getStatus === 'function' ? member.getStatus() : null;
-            const memberInventory = !shouldOmitInventoryItems && Array.isArray(memberStatus?.inventory)
-                ? memberStatus.inventory.map(item => mapItemContext(item, item?.equippedSlot || null)).filter(Boolean)
-                : [];
-            const personality = extractPersonality(memberStatus, member);
-            const dispositionsTowardsPlayer = computeDispositionsTowardsPlayer(member);
-            const skills = collectActorSkills(memberStatus, member);
-            const needBars = collectNeedBarsForPrompt(member, memberStatus);
-            const needs = collectNeedSentencesForPrompt(
-                member,
-                memberStatus,
-                memberStatus?.name || member.name || 'Unknown Ally'
-            );
-            const importantMemories = sanitizeImportantMemories(
-                memberStatus?.importantMemories
-                || member?.importantMemories
-                || []
-            );
-
-            party.push({
-                id: member.id,
-                name: memberStatus?.name || member.name || 'Unknown Ally',
-                isDead: Boolean(member.isDead),
-                description: memberStatus?.description || member.description || '',
-                hiddenFromPlayer: Boolean(member.hiddenFromPlayer && !member.isDead),
-                class: memberStatus?.class || member.class || null,
-                race: memberStatus?.race || member.race || null,
-                level: memberStatus?.level || member.level || null,
-                health: memberStatus?.health ?? member.health ?? null,
-                maxHealth: memberStatus?.maxHealth ?? member.maxHealth ?? null,
-                statusEffects: normalizeStatusEffects(member || memberStatus),
-                inventory: memberInventory,
-                abilities: shouldOmitAbilities ? [] : member.getAbilities(),
-                personality,
-                aiNotes: personality.aiNotes || '',
-                disposition: memberStatus?.disposition ?? member.disposition ?? null,
-                skills,
-                dispositionsTowardsPlayer,
-                needBars,
-                needs,
-                modStatusSections: collectActorModStatusSections(member),
-                importantMemories,
-                selectedImportantMemories: [],
-                ...collectPlayerExtensionFieldsForPrompt(member, memberStatus),
-                ...relationshipPromptContextFor(member)
-            });
+            party.push(buildScopedActorContext(member, 'party'));
         }
     }
 
@@ -10294,23 +10271,25 @@ function buildBasePromptContext(options = {}) {
         factionSummaries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
     }
 
-    const weatherScope = resolveEffectiveLocationHasWeather(location, region);
-    const hasLocalWeather = weatherScope !== 'no';
-    const regionalWeather = resolveRegionWeatherForPrompt({
-        region,
-        location,
-        worldTimeContext
-    });
-    const worldTimeContextWithConditions = {
-        ...worldTimeContext,
-        hasLocalWeather,
-        weatherScope,
-        hasWeatherSheltered: weatherScope === 'sheltered',
-        hasWeatherOutside: weatherScope === 'sheltered',
-        weatherName: regionalWeather?.name || 'Unspecified weather',
-        weatherDescription: regionalWeather?.description || 'Weather conditions are not currently available.',
-        lightLevelDescription: worldTimeContext.lightLevelDescription || worldTimeContext.lighting || 'Ambient conditions are unknown.'
+    const buildScopedWorldConditions = (timeContext = Globals.getWorldTimeContext(), liveLocation = Globals.location, liveRegion = Globals.region) => {
+        const weatherScope = resolveEffectiveLocationHasWeather(liveLocation, liveRegion);
+        const regionalWeather = resolveRegionWeatherForPrompt({
+            region: liveRegion,
+            location: liveLocation,
+            worldTimeContext: timeContext
+        });
+        return {
+            ...timeContext,
+            hasLocalWeather: weatherScope !== 'no',
+            weatherScope,
+            hasWeatherSheltered: weatherScope === 'sheltered',
+            hasWeatherOutside: weatherScope === 'sheltered',
+            weatherName: regionalWeather?.name || 'Unspecified weather',
+            weatherDescription: regionalWeather?.description || 'Weather conditions are not currently available.',
+            lightLevelDescription: timeContext.lightLevelDescription || timeContext.lighting || 'Ambient conditions are unknown.'
+        };
     };
+    const worldTimeContextWithConditions = buildScopedWorldConditions(worldTimeContext, location, region);
 
     const currentVehicleCandidate = currentPlayer?.currentVehicle || null;
     const currentVehicle = currentVehicleCandidate
@@ -10465,6 +10444,243 @@ function buildBasePromptContext(options = {}) {
         // The main quest progress gate is only offered while a main quest is active.
         .filter(schema => schema?.name !== MainQuestService.PROGRESS_SIGNAL_SCHEMA.name || Boolean(context.mainQuest));
 
+    // A live, focused target resolver shares the ordinary base's DTO mappers.
+    // It is attached privately; Nunjucks and saves never receive these methods.
+    const resolveNativeBaseTarget = ({ projection, id, scope, paths = null }) => {
+        if (projection === 'actor') {
+            const actor = players.get(id) || (currentPlayer?.id === id ? currentPlayer : null);
+            if (!actor) return null;
+            if (currentPlayer?.id === id) return { id, scope: 'player', dto: buildCurrentPlayerContext(actor, paths), techniqueSummaries: context.techniqueSummaries };
+            const liveParty = currentPlayer?.getPartyMembers?.() || [];
+            const partyIds = liveParty instanceof Set ? liveParty : new Set(liveParty);
+            const playerLocation = Globals.location;
+            const liveLocalIds = new Set(playerLocation?.npcIds || []);
+            const actualScope = partyIds.has(id) ? 'party' : (liveLocalIds.has(id) ? 'local' : 'remote');
+            if (scope?.kind === 'membership') return { id, scope: actualScope, dto: { name: actor.getStatus?.()?.name || actor.name } };
+            if (actualScope === 'remote') return { id, scope: 'remote', dto: buildAllNpcPromptEntry(actor) };
+            return {
+                id, scope: actualScope,
+                dto: buildScopedActorContext(actor, actualScope, paths),
+                techniqueSummaries: !paths || paths.includes('techniques') ? TechniqueService.getTechniqueSummaries([actor]) : {}
+            };
+        }
+        if (projection === 'location') {
+            const target = gameLocations.get(id) || Location.get(id);
+            if (!target) return null;
+            if (scope?.kind === 'task') return { id, scope: 'task', dto: buildScopedLocationContext(target), native: target };
+            const isCurrent = Globals.location?.id === id;
+            if (!isCurrent) {
+                const shortDescription = target.shortDescription || target.stubMetadata?.stubShortDescription
+                    || target.stubMetadata?.shortDescription || '';
+                const names = (target.npcIds || []).map(actorId => players.get(actorId)?.name).filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+                const name = target.name || id;
+                return { id, scope: 'remote', dto: {
+                    name, description: shortDescription,
+                    label: `${name}${shortDescription ? ` - ${shortDescription}` : ''}; Characters: ${names.length ? names.join(', ') : 'none'}`
+                } };
+            }
+            const needsNpcs = !paths || paths.includes('npcs');
+            const needsItems = !paths || paths.includes('items');
+            const cohortActors = needsNpcs ? (target.npcIds || [])
+                .filter(actorId => !Globals.isContextEntityPending?.('npc', actorId))
+                .map(actorId => players.get(actorId)).filter(Boolean) : [];
+            const sceneItems = needsItems ? (target.thingIds || [])
+                .filter(itemId => !Globals.isContextEntityPending?.('thing', itemId))
+                .map(itemId => things.get(itemId) || Thing.getById?.(itemId))
+                .filter(Boolean).map(item => mapItemContext(item)).filter(Boolean) : [];
+            return {
+                id, scope: 'current', dto: buildScopedLocationContext(target, paths, { excludePending: true }),
+                npcs: cohortActors.map(actor => buildScopedActorContext(actor, 'local')),
+                itemsInScene: sceneItems,
+                partyMemberIds: Array.from(currentPlayer?.getPartyMembers?.() || []),
+                techniqueSummaries: needsNpcs ? TechniqueService.getTechniqueSummaries(cohortActors) : {}
+            };
+        }
+        if (projection === 'region') {
+            const target = regions.get(id) || Region.get(id);
+            if (!target) return null;
+            const status = target.toJSON();
+            const isCurrent = Globals.region?.id === id;
+            if (!isCurrent && scope?.kind !== 'task') {
+                const name = target.name || id;
+                const shortDescription = target.shortDescription || '';
+                return { id, scope: 'remote', dto: {
+                    name, description: shortDescription, label: shortDescription ? `${name} - ${shortDescription}` : name
+                } };
+            }
+            return { id, scope: scope?.kind === 'task' ? 'task' : 'current', dto: {
+                name: status.name || target.name || 'Unknown Region',
+                description: status.description || target.description || 'No region description available.',
+                secrets: config.regions?.secrets_enabled === true ? (status.secrets || []) : [],
+                locations: Array.isArray(status.locationIds) ? status.locationIds.map(locationId => {
+                    const child = gameLocations.get(locationId) || Location.get(locationId);
+                    return { id: locationId, name: child?.getDetails?.()?.name || child?.name || locationId };
+                }) : [],
+                connectedRegions: Array.isArray(status.connectedRegions) ? status.connectedRegions.map(entry => ({ name: typeof entry === 'string' ? entry : entry.name })) : []
+            } };
+        }
+        if (projection === 'item') {
+            const item = things.get(id) || Thing.getById?.(id);
+            if (!item) return null;
+            const metadata = item.metadata || {};
+            const candidates = new Set([
+                metadata.ownerId, metadata.containerId, metadata.locationId,
+                currentPlayer?.id, Globals.location?.id,
+                ...(currentPlayer?.getPartyMembers?.() || []),
+                ...(Globals.location?.npcIds || []),
+                ...(scope?.kind === 'holder' ? [scope.id] : [])
+            ].filter(value => typeof value === 'string' && value));
+            const holders = [];
+            for (const candidateId of candidates) {
+                const actor = players.get(candidateId) || (currentPlayer?.id === candidateId ? currentPlayer : null);
+                if (actor?.hasInventoryItem?.(id)) { holders.push(candidateId); continue; }
+                const container = things.get(candidateId) || Thing.getById?.(candidateId);
+                if (container?.hasInventoryItem?.(id)) { holders.push(candidateId); continue; }
+                const place = gameLocations.get(candidateId) || Location.get(candidateId);
+                if (place?.thingIds?.includes(id)) holders.push(candidateId);
+            }
+            if (holders.length > 1) throw new Error(`Thing ${id} occurs in multiple authoritative holder ledgers: ${holders.join(', ')}.`);
+            const holderId = holders[0] || null;
+            if (!holderId) return { id, outOfScope: true };
+            const partyIds = new Set(currentPlayer?.getPartyMembers?.() || []);
+            const localNpcIds = new Set(Globals.location?.npcIds || []);
+            const ownerIsPlayer = holderId === currentPlayer?.id;
+            const ownerIsParty = partyIds.has(holderId);
+            const ownerIsLocal = localNpcIds.has(holderId);
+            const ownerIsScene = holderId === Globals.location?.id;
+            const isVisibleContainer = (containerId, visited = new Set()) => {
+                if (visited.has(containerId)) throw new Error(`Thing holder cycle at ${containerId}.`);
+                visited.add(containerId);
+                const container = things.get(containerId) || Thing.getById?.(containerId);
+                if (!container) return false;
+                const parentCandidates = new Set([
+                    container.metadata?.ownerId, container.metadata?.locationId, container.metadata?.containerId,
+                    currentPlayer?.id, Globals.location?.id, ...partyIds, ...localNpcIds
+                ].filter(value => typeof value === 'string' && value));
+                const parents = [];
+                for (const candidateId of parentCandidates) {
+                    const actor = players.get(candidateId) || (currentPlayer?.id === candidateId ? currentPlayer : null);
+                    if (actor?.hasInventoryItem?.(containerId)) { parents.push(candidateId); continue; }
+                    const parentContainer = things.get(candidateId) || Thing.getById?.(candidateId);
+                    if (parentContainer?.hasInventoryItem?.(containerId)) { parents.push(candidateId); continue; }
+                    const place = gameLocations.get(candidateId) || Location.get(candidateId);
+                    if (place?.thingIds?.includes(containerId)) parents.push(candidateId);
+                }
+                if (parents.length > 1) throw new Error(`Container ${containerId} occurs in multiple authoritative holder ledgers.`);
+                const parentId = parents[0];
+                return Boolean(parentId && (parentId === currentPlayer?.id || partyIds.has(parentId) || localNpcIds.has(parentId)
+                    || parentId === Globals.location?.id || isVisibleContainer(parentId, visited)));
+            };
+            if (!ownerIsPlayer && !ownerIsParty && !ownerIsLocal && !ownerIsScene && !isVisibleContainer(holderId)) return { id, outOfScope: true };
+            return { id, scope: `holder:${holderId}`,
+                dto: mapItemContext(item, null, { shallow: Boolean(paths && !paths.includes('containerContents')) }), holderId };
+        }
+        if (projection === 'quest') {
+            const quest = currentPlayer?.currentQuests?.find?.(entry => entry.id === id);
+            if (quest) return { id, scope: 'player', dto: quest.toJSON() };
+            return require('./Quest.js').getById(id) ? { id, outOfScope: true } : null;
+        }
+        if (projection === 'faction') {
+            const faction = factions.get(id);
+            return faction ? { id, scope: 'global', dto: {
+                id: faction.id, name: faction.name, description: faction.description || null,
+                shortDescription: faction.shortDescription || null,
+                tags: Array.isArray(faction.tags) ? faction.tags : [],
+                goals: Array.isArray(faction.goals) ? faction.goals : [],
+                homeRegionName: faction.homeRegionName || null
+            } } : null;
+        }
+        if (projection === 'mystery') {
+            const thread = buildActiveMysteryThreadsForPrompt(config).find(entry => entry.id === id);
+            if (thread) return { id, scope: 'active', dto: thread };
+            return MysteryThread.getById(id) ? { id, outOfScope: true } : null;
+        }
+        if (projection === 'tracker') {
+            const tracker = buildTrackersForPrompt().find(entry => entry.id === id);
+            return tracker ? { id, scope: 'global', dto: tracker } : null;
+        }
+        if (projection === 'world') return { id, scope: 'current', dto: buildScopedWorldConditions() };
+        if (projection === 'continuity') return { id, scope: 'current', sourceId: MainQuest.getActive()?.id || null, dto: {
+            mainQuest: buildMainQuestForPrompt()
+        } };
+        if (projection === 'rights') return { id, scope: 'current', dto: { ...require('./RewardPromptContext.js').build({
+            player: currentPlayer, location: Globals.location, region: Globals.region,
+            regions, pendingRegions: pendingRegionStubs, findCharacter: characterId => players.get(characterId) || null
+        }), factionFavors: buildFactionFavorsForPrompt() } };
+        throw new Error(`No native target resolver for ${projection}.`);
+    };
+    const resolveNativeTaskScope = locationOverrideForTask => {
+        const targetId = locationOverrideForTask?.id || Globals.location?.id;
+        if (typeof targetId !== 'string' || !targetId.trim()) {
+            if (locationOverrideForTask) throw new Error('Task location override requires an exact native location ID.');
+            return { regionContext: null, locationContext: null, npcs: [], itemsInScene: [], techniqueSummaries: {} };
+        }
+        const targetLocation = gameLocations.get(targetId) || Location.get(targetId);
+        if (!targetLocation) throw new Error(`Task location ${targetId} is unavailable.`);
+        const locationTarget = resolveNativeBaseTarget({ projection: 'location', id: targetId, scope: { kind: 'task' } });
+        const targetRegion = findRegionByLocationId(targetId)
+            || (targetLocation.stubMetadata?.regionId ? regions.get(targetLocation.stubMetadata.regionId) : null);
+        const regionTarget = targetRegion
+            ? resolveNativeBaseTarget({ projection: 'region', id: targetRegion.id, scope: { kind: 'task' } })
+            : null;
+        const taskActors = (targetLocation.npcIds || []).map(actorId => players.get(actorId)).filter(Boolean);
+        const taskNpcs = taskActors.map(actor => buildScopedActorContext(actor, 'local'));
+        const taskItems = (targetLocation.thingIds || []).map(thingId => things.get(thingId) || Thing.getById?.(thingId))
+            .filter(Boolean).map(item => mapItemContext(item)).filter(Boolean);
+        return {
+            regionContext: regionTarget?.dto || null,
+            locationContext: locationTarget.dto,
+            npcs: taskNpcs,
+            itemsInScene: taskItems,
+            techniqueSummaries: TechniqueService.getTechniqueSummaries(taskActors)
+        };
+    };
+    const nativeProjection = createBaseContextProjection({
+        promptEnv, context, resolveTarget: resolveNativeBaseTarget, resolveTaskScope: resolveNativeTaskScope
+    });
+    Object.defineProperty(context, 'nativeRemoteActorIndex', {
+        value: new Map(Array.from(allNpcEntriesByKey, ([key, entry]) => [key.startsWith('id:') ? key.slice(3) : null, entry]).filter(([id]) => id)),
+        enumerable: false
+    });
+    const nativeWorldIndex = { regions: new Map(), locations: new Map() };
+    const outlineByRegionName = new Map((worldOutline.regions || []).map(entry => [entry.name, entry]));
+    if (regions instanceof Map) for (const regionRecord of regions.values()) {
+        if (!regionRecord?.id) continue;
+        const regionName = regionRecord.name || regionRecord.id;
+        const regionShort = regionRecord.shortDescription || '';
+        nativeWorldIndex.regions.set(regionRecord.id, {
+            name: regionName, description: regionShort,
+            label: regionShort ? `${regionName} - ${regionShort}` : regionName
+        });
+        const outlineLocations = new Map((outlineByRegionName.get(regionName)?.locations || []).map(entry => [entry.name, entry.label]));
+        for (const locationRecord of regionRecord.locations || []) {
+            if (!locationRecord?.id) continue;
+            const locationShort = locationRecord.shortDescription || locationRecord.stubMetadata?.stubShortDescription
+                || locationRecord.stubMetadata?.shortDescription || '';
+            const label = outlineLocations.get(locationRecord.name) || locationRecord.name;
+            nativeWorldIndex.locations.set(locationRecord.id, {
+                name: locationRecord.name, description: locationShort, label
+            });
+        }
+    }
+    Object.defineProperty(context, 'nativeWorldIndex', { value: nativeWorldIndex, enumerable: false });
+    Object.defineProperty(context, 'nativeProjection', { value: nativeProjection, enumerable: false });
+    Object.defineProperty(context, 'nativeHistoryProjection', { enumerable: false, value: entry => {
+        if (!entry) return null;
+        if (!shouldIncludeEntryInHistory(entry) && !shouldIncludeRecentOnlyHistoryEntry(entry)) return null;
+        const content = sanitizeEventSummaryText(entry, typeof entry.content === 'string' ? entry.content.trim() : '')
+            || formatEventSummaryEntry(entry);
+        if (!content) return null;
+        const roleRaw = typeof entry.role === 'string' && entry.role.trim() ? entry.role.trim() : 'system';
+        const roleLabel = resolveRoleLabelForHistory(entry, roleRaw);
+        return {
+            text: `${entry.type === 'npc-action' ? '[Intention] ' : ''}${formatHistoryEntrySpeakerPrefix(entry, { roleLabel, roleRaw })} ${content}`,
+            evidenceKind: isHiddenChatEntry(entry) ? 'hidden-story-note' : 'published-passage'
+        };
+    } });
+
+
     // The game-state section always shows the player's actual location so the
     // prompt prefix stays cacheable; a different task location is rendered after
     // the base context (see renderLocationScope in base-context.xml.njk).
@@ -10496,7 +10712,8 @@ function buildBasePromptContext(options = {}) {
         itemsInScene: context.itemsInScene,
         // Lookup map by actor id: covers both the shared and the task characters.
         techniqueSummaries: { ...(context.techniqueSummaries || {}), ...(shared.techniqueSummaries || {}) },
-        sharedLocationScope: sharedLocationScopeOf(shared)
+        sharedLocationScope: sharedLocationScopeOf(shared),
+        nativeProjection: shared.nativeProjection
     };
 }
 
@@ -10708,6 +10925,7 @@ function parseChooseImportantMemoriesResponse(responseText, maxCount) {
 }
 
 function kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, turnKey }) {
+    const selectionRuntimeGeneration = runtimeGenerationId;
     const canCallAi = hasConfiguredAiBackend();
     if (!canCallAi || !actors.length) {
         return;
@@ -10780,12 +10998,15 @@ function kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, t
             return;
         }
 
-        if (baseContextMemoryCache.turnKey !== turnKey) {
+        if (selectionRuntimeGeneration !== runtimeGenerationId || baseContextMemoryCache.turnKey !== turnKey) {
             return;
         }
 
         for (const entry of needsSelection) {
             const { actorId, important, actor } = entry;
+            const canonicalActor = players.get(actorId);
+            const signature = `${actorId}::${important.join('||')}`;
+            if (!canonicalActor || `${actorId}::${sanitizeImportantMemories(canonicalActor.importantMemories || []).join('||')}` !== signature) continue;
             const normalizedName = (actor.name || actor.id || '').trim().toLowerCase();
             const selectedIndices = selectionsByName.get(normalizedName) || [];
             if (!selectedIndices.length) {
@@ -10793,11 +11014,24 @@ function kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, t
             }
             const indicesToUse = selectedIndices.slice(0, maxMemories);
             const selected = createSelectedEntries(indicesToUse, important);
-            baseContextMemoryCache.selections.set(actorId, {
-                signature: `${actorId}::${important.join('||')}`,
-                selected: cloneSelectedEntries(selected),
-                fromFallback: false
-            });
+            const notification = {
+                runtimeGeneration: selectionRuntimeGeneration,
+                operationId: `memory-selection:${turnKey}:${actorId}`,
+                operationVersion: require('crypto').createHash('sha256').update(JSON.stringify(selected.map(item => item.memory))).digest('hex'),
+                changes: [{ type: 'entity', projection: 'actor', id: actorId,
+                    set: [{ path: 'selectedImportantMemories', value: selected.map(item => item.memory) }] }]
+            };
+            const capture = Globals.contextPublicationReady ? Globals.captureContextBeforeChange(notification) : null;
+            try {
+                baseContextMemoryCache.selections.set(actorId, {
+                    signature,
+                    selected: cloneSelectedEntries(selected),
+                    fromFallback: false
+                });
+                if (Globals.contextPublicationReady) Globals.queueContextUpdate(notification);
+            } finally {
+                if (capture) Globals.releaseContextBeforeChange(capture);
+            }
         }
 
         LLMClient.logPrompt({
@@ -10854,12 +11088,204 @@ function populateNpcSelectedMemories(baseContext, { deferSelectionJob = false } 
     kickOffChooseImportantMemoriesJob({ actors, maxMemories, baseContext, turnKey });
 }
 
+function publishFinalContextHistoryEntry(entry, { includeUserInput = false } = {}) {
+    if (!Globals.contextPublicationReady || !entry || (entry.role === 'user' && !includeUserInput)) return;
+    const pending = pendingContextHistoryPublications.get(entry.id);
+    if (pending) {
+        Globals.queueContextUpdate(pending.notification);
+        pendingContextHistoryPublications.delete(entry.id);
+    }
+    getNativeBaseContextProjection();
+    if (typeof nativeBaseHistoryProjection !== 'function') throw new Error('The native history projector is unavailable.');
+    const guidanceKind = ['plot-summary', 'plot-expander'].includes(entry.type) ? entry.type : null;
+    const projected = guidanceKind && typeof entry.content === 'string' && entry.content.trim()
+        ? { text: entry.content.trim() } : nativeBaseHistoryProjection(entry);
+    if (!projected) return;
+    // The current input is task-local during the player's response. Release its
+    // eligible history once a finalized response exists, for later consumers.
+    if (entry.role !== 'user' && deferredContextUserEntry) {
+        const userEntry = deferredContextUserEntry;
+        deferredContextUserEntry = null;
+        publishFinalContextHistoryEntry(userEntry, { includeUserInput: true });
+    }
+    const previous = contextHistoryVersions.get(entry);
+    if (previous?.text === projected.text) return;
+    const revision = (previous?.revision || 0) + 1;
+    const notification = {
+        runtimeGeneration: runtimeGenerationId,
+        operationId: `history-entry:${entry.id}`,
+        operationVersion: String(revision),
+        changes: guidanceKind
+            ? [{ type: 'guidance', guidanceKind, sourceId: entry.id, text: projected.text }]
+            : [{ type: 'evidence', evidenceId: entry.id, evidenceKind: projected.evidenceKind,
+                text: projected.text, sourceIds: [entry.id] }]
+    };
+    contextHistoryVersions.set(entry, { text: projected.text, revision });
+    pendingContextHistoryPublications.set(entry.id, { entry, notification });
+    Globals.queueContextUpdate(notification);
+    pendingContextHistoryPublications.delete(entry.id);
+}
+
+function flushPendingContextHistoryPublications() {
+    if (!Globals.contextPublicationReady) return;
+    for (const [id, pending] of pendingContextHistoryPublications) {
+        Globals.queueContextUpdate(pending.notification);
+        pendingContextHistoryPublications.delete(id);
+    }
+}
+
+function getNativeBaseContextProjection() {
+    if (!nativeBaseContextProjection) {
+        const context = buildBasePromptContext({ [NATIVE_BASE_CONTEXT_BUILD]: true });
+        if (!context.nativeProjection) throw new Error('The native base projection adapter is unavailable.');
+        nativeBaseContextProjection = context.nativeProjection;
+        nativeBaseHistoryProjection = context.nativeHistoryProjection;
+    }
+    return nativeBaseContextProjection;
+}
+
+function getContextEntityReadiness() {
+    if (!contextEntityReadiness) {
+        const ContextEntityReadiness = require('./ContextEntityReadiness.js');
+        contextEntityReadiness = new ContextEntityReadiness({
+            getOwner: () => Globals.getTurnPromptContext(),
+            isEnabled: () => Globals.contextPublicationReady,
+            append: input => Globals.queueContextUpdate(input),
+            resolveScope: (kind, id) => getNativeBaseContextProjection().resolveReadyScope(kind, id)
+        });
+    }
+    return contextEntityReadiness;
+}
+
+function getBaseContextMaterializer() {
+    if (!Globals.getTurnPromptContext()) {
+        Globals.rotateContextRuntime(runtimeGenerationId, {
+            projectChange: (change, ownership) => getNativeBaseContextProjection().projectChange(change, ownership),
+            schemas: require('./BaseContextProjection.js').schemasForPlayerPromptFields(getRegisteredPlayerEntityFields())
+        });
+    }
+    if (!baseContextMaterializer) {
+        const BaseContextMaterializer = require('./BaseContextMaterializer.js');
+        baseContextMaterializer = new BaseContextMaterializer({
+            getOwner: () => Globals.getTurnPromptContext(),
+            buildContext: options => {
+                const context = buildBasePromptContext({ ...options, [NATIVE_BASE_CONTEXT_BUILD]: true });
+                if (!context.nativeProjection) throw new Error('The native base projection adapter is unavailable.');
+                nativeBaseContextProjection = context.nativeProjection;
+                nativeBaseHistoryProjection = context.nativeHistoryProjection;
+                return context;
+            },
+            prepareSelection: context => populateNpcSelectedMemoriesSync(context),
+            captureBaseline: context => getNativeBaseContextProjection().captureBaseline(context),
+            refreshTaskContext: (context, options) => getNativeBaseContextProjection().refreshTaskContext(context, options),
+            resolveSystemPrefix: promptType => resolveSystemPromptPrefix(promptType, { globalPrefix: config.systemPromptPrefix }),
+            renderSnapshot: context => {
+                const captureMarker = `[[[AI_RPG_BASE_CAPTURE_${require('crypto').randomBytes(16).toString('hex')}]]]`;
+                const rendered = parseXMLTemplate(promptEnv.render('base-context.xml.njk', {
+                    ...context,
+                    frozenBaseContext: null,
+                    baseContextEndMarker: captureMarker,
+                    promptType: 'external-task',
+                    externalTaskPrompt: ''
+                }));
+                const parts = rendered.generationPrompt.split(captureMarker);
+                if (parts.length !== 2) throw new Error('Native base capture must contain exactly one private boundary.');
+                // Reserved marker-like source text remains text, never a second
+                // transport boundary or nested journal element.
+                const generationPrefix = parts[0]
+                    .replaceAll(LLMClient.getBaseContextEndMarker(), '&#91;[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]')
+                    .replace(/<\/?contextUpdate(?=[\s>])/g, text => `&lt;${text.slice(1)}`);
+                return { systemPrompt: rendered.systemPrompt, generationPrefix };
+            }
+        });
+    }
+    flushPendingContextHistoryPublications();
+    return baseContextMaterializer;
+}
+
+function beginTurnPromptContext(turnToken) {
+    const materializer = getBaseContextMaterializer();
+    const context = materializer.beginTurn(turnToken);
+    deferredContextUserEntry = null;
+    Globals.contextPublicationReady = true;
+    const selection = materializer.snapshot.selection;
+    if (selection) scheduleChooseImportantMemoriesJob({ ...selection, baseContext: materializer.snapshot.context });
+    return context;
+}
+
 async function prepareBasePromptContext(options = {}) {
+    if (Globals.getTurnPromptContext()?.turnToken) return getBaseContextMaterializer().prepare(options);
     const baseContext = buildBasePromptContext(options);
     populateNpcSelectedMemories(baseContext, { deferSelectionJob: true });
     return baseContext;
 }
 Globals.getBasePromptContext = prepareBasePromptContext;
+Globals.materializeBasePromptContext = input => getBaseContextMaterializer().materialize(input);
+Globals.captureContextBefore = input => getNativeBaseContextProjection().captureBefore(input);
+Globals.releaseContextBefore = input => getNativeBaseContextProjection().releaseBefore(input);
+Globals.publishFinalContextHistoryEntry = entry => publishFinalContextHistoryEntry(entry);
+Globals.holdPendingContextUpdate = input => getContextEntityReadiness().hold(input);
+Globals.registerContextGeneratedEntity = (kind, entity) => {
+    const readiness = getContextEntityReadiness();
+    if (readiness.isActive()) readiness.register(kind, entity);
+};
+Globals.markContextGenerationFailure = error => getContextEntityReadiness().fail(error);
+Globals.discardContextGeneratedEntity = (kind, id) => getContextEntityReadiness().discard(kind, id);
+Globals.publishContextGeneratedEntity = (kind, entity, identity) => getContextEntityReadiness().publish(kind, entity, identity);
+Globals.runContextGeneration = callback => getContextEntityReadiness().run(callback);
+Globals.isContextEntityPending = (kind, id) => getContextEntityReadiness().isPending(kind, id);
+Globals.resolveContextEntityScope = (kind, id) => getNativeBaseContextProjection().resolveReadyScope(kind, id);
+Globals.prepareFactionHousekeepingContext = (previous, next) => {
+    const beforePlans = new Map(previous.factionPlans.map(plan => [plan.factionRef, plan]));
+    const afterPlans = new Map(next.factionPlans.map(plan => [plan.factionRef, plan]));
+    const changed = [...new Set([...beforePlans.keys(), ...afterPlans.keys()])]
+        .filter(id => JSON.stringify(beforePlans.get(id)) !== JSON.stringify(afterPlans.get(id)));
+    if (!changed.length) return null;
+    const identity = { runtimeGeneration: runtimeGenerationId,
+        operationId: IdGenerator.nextSequential('faction_plan_update'), operationVersion: 'committed' };
+    const removed = id => ({ type: 'entity', projection: 'continuity', id, set: [], remove: ['factionPlan'] });
+    const capture = Globals.captureContextBeforeChange({ ...identity, changes: changed.map(removed) });
+    return () => {
+        const projection = getNativeBaseContextProjection();
+        Globals.queueContextUpdate({ ...identity, changes: changed.map(id => afterPlans.has(id)
+            ? { type: 'guidance', guidanceKind: 'faction-plan', sourceId: id, text: projection.renderFactionPlan(id) }
+            : removed(id)) });
+        Globals.releaseContextBeforeChange(capture);
+    };
+};
+Globals.isContextEntityInstalled = (kind, id, entity) => {
+    if (kind === 'npc' || kind === 'actor') return players.get(id) === entity || currentPlayer === entity;
+    if (kind === 'location') return gameLocations.get(id) === entity;
+    if (kind === 'region') return regions.get(id) === entity;
+    if (kind === 'thing' || kind === 'item') return things.get(id) === entity;
+    if (kind === 'faction') return factions.get(id) === entity;
+    if (kind === 'quest') return currentPlayer?.getQuestById?.(id) === entity;
+    throw new Error(`Unknown native context installation kind ${kind}.`);
+};
+
+// Compose around the existing complete native generation programs. Required
+// descendants join the owning location/region cohort; image jobs are excluded.
+function withGeneratedContextReadiness(generate) {
+    const wrapped = function (...args) {
+        return getContextEntityReadiness().run(() => generate.apply(this, args));
+    };
+    Object.defineProperty(wrapped, 'name', { value: generate.name });
+    return wrapped;
+}
+generateNpcFromEvent = withGeneratedContextReadiness(generateNpcFromEvent);
+generateLocationNPCs = withGeneratedContextReadiness(generateLocationNPCs);
+generateRegionNPCs = withGeneratedContextReadiness(generateRegionNPCs);
+runLocationHostileArrival = withGeneratedContextReadiness(runLocationHostileArrival);
+generateInventoryForCharacter = withGeneratedContextReadiness(generateInventoryForCharacter);
+generateItemsByNames = withGeneratedContextReadiness(generateItemsByNames);
+generateContainerContentsForThing = withGeneratedContextReadiness(generateContainerContentsForThing);
+generateLocationThingsForLocation = withGeneratedContextReadiness(generateLocationThingsForLocation);
+generateLocationFromPrompt = withGeneratedContextReadiness(generateLocationFromPrompt);
+generateRegionFromPrompt = withGeneratedContextReadiness(generateRegionFromPrompt);
+createLocationFromEvent = withGeneratedContextReadiness(createLocationFromEvent);
+createRegionStubFromEvent = withGeneratedContextReadiness(createRegionStubFromEvent);
+createSuggestedExitStubs = withGeneratedContextReadiness(createSuggestedExitStubs);
+expandRegionEntryStub = withGeneratedContextReadiness(expandRegionEntryStub);
 
 // Renders a module-built task after the shared base context (see BaseContextTaskPrompt.js).
 Globals.renderBaseContextTaskPrompt = async ({ taskPrompt }) => {
@@ -14054,6 +14480,7 @@ async function createLocationFromEvent({ name, originLocation = null, descriptio
     });
 
     gameLocations.set(stub.id, stub);
+            Globals.registerContextGeneratedEntity('location', stub);
 
     try {
         await ensureLocationNameAllowed(stub);
@@ -14432,6 +14859,7 @@ async function createRegionStubFromEvent(options = {}) {
     });
 
     gameLocations.set(regionEntryStub.id, regionEntryStub);
+            Globals.registerContextGeneratedEntity('location', regionEntryStub);
 
     try {
         await ensureLocationNameAllowed(regionEntryStub);
@@ -15277,6 +15705,7 @@ async function expandRegionEntryStub(stubLocation) {
             });
 
             regions.set(region.id, region);
+            Globals.registerContextGeneratedEntity('region', region);
 
             let stubMap = new Map();
             try {
@@ -15937,6 +16366,7 @@ async function finalizeRegionEntry({ stubLocation, entranceLocation, region, ori
 
             if (things instanceof Map) {
                 things.set(thing.id, thing);
+            Globals.registerContextGeneratedEntity('thing', thing);
             }
         }
     }
@@ -16274,8 +16704,35 @@ const rarityDefinitions = Thing.getAllRarityDefinitions();
 });
 if (promptEnv && typeof promptEnv.addGlobal === 'function') {
     promptEnv.addGlobal('getSystemPromptPrefix', resolveSystemPromptPrefix);
+    promptEnv.addGlobal('selectFrozenBaseContext', (candidate, promptType, systemPrefix) => (
+        candidate ? getBaseContextMaterializer().selectFrozen(candidate, promptType, systemPrefix) : null
+    ));
     promptEnv.addGlobal('canonicalItemFamiliesV3', true);
 }
+// Explicit native self-exclusions and SYSTEM-policy variants render their own
+// fresh native view without recapturing or invalidating the canonical epoch.
+const renderNativePromptTemplate = promptEnv.render.bind(promptEnv);
+promptEnv.render = function renderPromptTemplate(name, data, callback) {
+    let context = data;
+    if (name === 'base-context.xml.njk' && data?.frozenBaseContext) {
+        const materializer = getBaseContextMaterializer();
+        const prefix = resolveSystemPromptPrefix(data.promptType, {
+            globalPrefix: config.systemPromptPrefix, explicitPrefix: data.systemPromptPrefix
+        });
+        if (!materializer.selectFrozen(data.frozenBaseContext, data.promptType, prefix)) {
+            const source = data[require('./BaseContextMaterializer.js').SOURCE];
+            if (!source?.context) throw new Error('A standalone base policy variant needs its native context source.');
+            const fresh = buildBasePromptContext({ ...source.options, [NATIVE_BASE_CONTEXT_BUILD]: true });
+            populateNpcSelectedMemoriesSync(fresh);
+            const taskValues = Object.fromEntries(Object.entries(data).filter(([key, value]) => (
+                key !== 'frozenBaseContext'
+                && (!Object.hasOwn(source.context, key) || source.context[key] !== value)
+            )));
+            context = { ...fresh, ...taskValues, frozenBaseContext: null };
+        }
+    }
+    return renderNativePromptTemplate(name, context, callback);
+};
 
 // Add JSON escape filter for ComfyUI templates
 imagePromptEnv.addFilter('json', function (str) {
@@ -17081,6 +17538,7 @@ async function generateOwnedInventoryForCharacter({
                     location: resolvedLocation, settingDescription, timeoutScale
                 });
             } catch (equipError) {
+                Globals.markContextGenerationFailure(equipError);
                 console.warn('Failed to run equip-best flow:', equipError.message);
             }
         }
@@ -19095,6 +19553,7 @@ async function preparePortableAlterationByPrompt({ thing, changeDescription = ''
                         const copy = targetThing.copy({ count: 1 });
                         addedUnits.push(copy);
                         things.set(copy.id, copy);
+            Globals.registerContextGeneratedEntity('thing', copy);
                         const holder = originalHolder.split(':');
                         const holderType = holder[0];
                         const holderId = holder.slice(1).join(':');
@@ -21215,6 +21674,7 @@ async function generateNpcFromEvent({
                     skillAssignments = skillResult.assignments;
                 }
             } catch (skillError) {
+                Globals.markContextGenerationFailure(skillError);
                 console.warn('Failed to generate skills for single NPC:', skillError?.message || skillError);
             }
         })();
@@ -21232,6 +21692,7 @@ async function generateNpcFromEvent({
                     abilityAssignments = abilityResult.assignments;
                 }
             } catch (abilityError) {
+                Globals.markContextGenerationFailure(abilityError);
                 console.warn('Failed to generate abilities for single NPC:', abilityError?.message || abilityError);
             }
         })();
@@ -21333,6 +21794,7 @@ async function generateNpcFromEvent({
         const startingHealthState = applyGeneratedNpcStartingHealth(npc, npcData?.startingHealth || null);
 
         players.set(npc.id, npc);
+            Globals.registerContextGeneratedEntity('npc', npc);
 
         if (resolvedLocation && typeof resolvedLocation.addNpcId === 'function') {
             resolvedLocation.addNpcId(npc.id);
@@ -21356,6 +21818,7 @@ async function generateNpcFromEvent({
                 npcNames: [npc.name]
             });
         } catch (skillPointError) {
+                Globals.markContextGenerationFailure(skillPointError);
             console.warn('Failed to generate initial skill point allocation for single NPC:', skillPointError?.message || skillPointError);
         }
 
@@ -21388,6 +21851,7 @@ async function generateNpcFromEvent({
                     location: resolvedLocation
                 });
             } catch (inventoryError) {
+                Globals.markContextGenerationFailure(inventoryError);
                 console.warn('Failed to generate inventory for new NPC:', inventoryError.message);
             }
         })();
@@ -21414,6 +21878,7 @@ async function generateNpcFromEvent({
                 try {
                     npc.importantMemories = memoryEntry.slice(0);
                 } catch (memoryError) {
+                Globals.markContextGenerationFailure(memoryError);
                     console.warn(`Failed to assign generated memories to NPC ${npc.name}:`, memoryError.message);
                 }
             }
@@ -21449,6 +21914,7 @@ async function generateNpcFromEvent({
         return npc;
     })().catch(error => {
         if (isGeneratedNpcTechniqueError(error) || isGeneratedNpcAbilityAttachmentError(error)) throw error;
+        Globals.markContextGenerationFailure(error);
         console.warn(`NPC generation failed for ${name}:`, error.message);
 
         if (normalizedPortraitImageDataUrl) {
@@ -21475,6 +21941,7 @@ async function generateNpcFromEvent({
                 hiddenFromPlayer: Boolean(seedSource?.hiddenFromPlayer || seedSource?.hideFromPlayer)
             });
             players.set(fallbackNpc.id, fallbackNpc);
+            Globals.registerContextGeneratedEntity('npc', fallbackNpc);
             if (location && typeof location.addNpcId === 'function') {
                 location.addNpcId(fallbackNpc.id);
             }
@@ -22151,6 +22618,7 @@ function cloneGeneratedNpcInventoryAndGear(sourceNpc, targetNpc, baseSnapshot, q
         const copiedItem = sourceItem.copy({ name: baseItemName });
         if (things && typeof things.set === 'function') {
             things.set(copiedItem.id, copiedItem);
+            Globals.registerContextGeneratedEntity('thing', copiedItem);
         }
         if (typeof targetNpc.addInventoryItem === 'function') {
             targetNpc.addInventoryItem(copiedItem, { suppressNpcEquip: true });
@@ -22238,6 +22706,7 @@ function expandGeneratedNpcQuantityGroup({
         }
         if (players && typeof players.set === 'function') {
             players.set(clone.id, clone);
+            Globals.registerContextGeneratedEntity('npc', clone);
         }
         if (targetLocation && typeof targetLocation.addNpcId === 'function') {
             targetLocation.addNpcId(clone.id);
@@ -23129,6 +23598,7 @@ function constructHostilePresenceBatch(plan, drafts, destination) {
         }
         for (const npc of created) {
             players.set(npc.id, npc);
+            Globals.registerContextGeneratedEntity('npc', npc);
             destination.addNpcId(npc.id);
         }
         return created;
@@ -24474,13 +24944,30 @@ function applyNpcAbilities(npc, abilityList) {
         throw new Error('NPC ability assignment requires setAbilities().');
     }
 
-    const before = new Set(getCharacterAbilities(npc).map(ability => ability.id));
-    npc.setAbilities(abilityList);
-    const added = getCharacterAbilities(npc).filter(ability => !before.has(ability.id));
-    if (added.length !== abilityList.length) {
-        throw new Error(`NPC ability assignment added ${added.length} owned abilities; expected ${abilityList.length}.`);
-    }
-    return added.map(ability => ability.id);
+    const priorAbilities = npc.getAbilities();
+    const before = new Set(priorAbilities.map(ability => ability.id));
+    const notify = Globals.contextPublicationReady && Player.getById(npc.id) === npc;
+    const identity = notify ? { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+        operationId: IdGenerator.nextSequential('npc_ability_assignment'), operationVersion: '1' } : null;
+    const changes = notify ? [{ type: 'entity', projection: 'actor', id: npc.id,
+        set: [{ path: 'abilities', value: [] }, { path: 'statusEffects', value: [] },
+            { path: 'techniques', value: [] }, { path: 'needs', value: [] }] }] : [];
+    const commit = () => {
+        try {
+            if (notify) Globals.queueContextUpdate({ ...identity, changes });
+            npc.setAbilities(abilityList);
+            const added = getCharacterAbilities(npc).filter(ability => !before.has(ability.id));
+            if (added.length !== abilityList.length) {
+                throw new Error(`NPC ability assignment added ${added.length} owned abilities; expected ${abilityList.length}.`);
+            }
+            return added.map(ability => ability.id);
+        } catch (cause) {
+            try { npc.setAbilities(priorAbilities); }
+            catch (rollback) { throw new AggregateError([cause, rollback], 'NPC ability assignment failed and rollback was incomplete.', { cause }); }
+            throw cause;
+        }
+    };
+    return notify ? Globals.withStagedContextUpdates({ ...identity, changes }, commit) : commit();
 }
 
 async function initializeGeneratedNpcAbilityAttachments(actors) {
@@ -25564,7 +26051,15 @@ async function applyPlayerAbilitySelection(character, {
         pendingAbilityAttachmentDraftsByLevel: character.getPendingAbilityAttachmentDraftsByLevel()
     };
 
-    try {
+    const notifyAbilities = Globals.contextPublicationReady && Player.getById(character.id) === character;
+    const abilityIdentity = notifyAbilities ? { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+        operationId: IdGenerator.nextSequential('player_ability_selection'), operationVersion: '1' } : null;
+    const abilityChanges = notifyAbilities ? [{ type: 'entity', projection: 'actor', id: character.id,
+        set: [{ path: 'abilities', value: [] }, { path: 'statusEffects', value: [] },
+            { path: 'techniques', value: [] }, { path: 'needs', value: [] }] }] : [];
+    const commitSelection = async () => {
+      try {
+        if (notifyAbilities) Globals.queueContextUpdate({ ...abilityIdentity, changes: abilityChanges });
         character.setAbilities(mergedAbilities);
         if (declinedAbilitiesToSave.length) {
             character.addDeclinedAbilities(declinedAbilitiesToSave);
@@ -25610,7 +26105,11 @@ async function applyPlayerAbilitySelection(character, {
             );
         }
         throw error;
-    }
+      }
+    };
+    return notifyAbilities
+        ? Globals.withStagedContextUpdates({ ...abilityIdentity, changes: abilityChanges }, commitSelection)
+        : commitSelection();
 }
 
 async function generateLevelUpAbilitiesForCharacter(character, {
@@ -25767,7 +26266,15 @@ async function generateLevelUpAbilitiesForCharacter(character, {
         // failure can restore the old ability set without leaving allocated points.
         if (accepted.additions.length) {
             const originalAbilities = getCharacterAbilities(character);
-            try {
+            const notifyAbilities = Globals.contextPublicationReady && Player.getById(character.id) === character;
+            const abilityIdentity = notifyAbilities ? { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+                operationId: IdGenerator.nextSequential('npc_levelup_abilities'), operationVersion: '1' } : null;
+            const abilityChanges = notifyAbilities ? [{ type: 'entity', projection: 'actor', id: character.id,
+                set: [{ path: 'abilities', value: [] }, { path: 'statusEffects', value: [] },
+                    { path: 'techniques', value: [] }, { path: 'needs', value: [] }] }] : [];
+            const commitAbilities = async () => {
+              try {
+                if (notifyAbilities) Globals.queueContextUpdate({ ...abilityIdentity, changes: abilityChanges });
                 character.setAbilities(accepted.mergedAbilities);
                 const addedKeys = new Set(accepted.additions.map(ability => normalizeAbilityNameForLookup(ability.name)));
                 const addedIds = getCharacterAbilities(character)
@@ -25786,7 +26293,10 @@ async function generateLevelUpAbilitiesForCharacter(character, {
                         { cause: new AggregateError([cause, rollbackError]) });
                 }
                 throw cause;
-            }
+              }
+            };
+            if (notifyAbilities) await Globals.withStagedContextUpdates({ ...abilityIdentity, changes: abilityChanges }, commitAbilities);
+            else await commitAbilities();
         }
         // Existing progression allocation may roll/rebalance and mutate; do not
         // include it in a validation retry.
@@ -31235,6 +31745,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
                     const rawAssignments = skillResult.assignments || new Map();
                     npcSkillAssignments = rekeyNpcLookupMap(rawAssignments, npcRenameMap) || new Map();
                 } catch (skillError) {
+                Globals.markContextGenerationFailure(skillError);
                     console.warn(`Failed to generate skills for location NPCs (${location.id}):`, skillError.message);
                     console.debug(skillError);
                 }
@@ -31254,6 +31765,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
                     const rawAbilityAssignments = abilityResult.assignments || new Map();
                     npcAbilityAssignments = rekeyNpcLookupMap(rawAbilityAssignments, npcRenameMap) || new Map();
                 } catch (abilityError) {
+                Globals.markContextGenerationFailure(abilityError);
                     console.warn(`Failed to generate abilities for location NPCs (${location.id}):`, abilityError.message);
                 }
             })();
@@ -31345,6 +31857,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
             const startingHealthState = applyGeneratedNpcStartingHealth(npc, npcData?.startingHealth || null);
 
             players.set(npc.id, npc);
+            Globals.registerContextGeneratedEntity('npc', npc);
             location.addNpcId(npc.id);
             created.push(npc);
             console.log(`🤝 Created NPC ${npc.name} (${npc.id}) for location ${location.id}`);
@@ -31371,6 +31884,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
                     try {
                         npc.importantMemories = memoryEntry.slice(0);
                     } catch (memoryError) {
+                Globals.markContextGenerationFailure(memoryError);
                         console.warn(`Failed to assign memories to location NPC ${npc.name}:`, memoryError.message);
                     }
                 }
@@ -31389,6 +31903,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
                     timeoutScale: npctimeoutScale
                 });
             } catch (skillPointError) {
+                Globals.markContextGenerationFailure(skillPointError);
                 console.warn(`Failed to assign skill points for location NPCs (${location.id}):`, skillPointError?.message || skillPointError);
             }
         }
@@ -31405,6 +31920,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
                     autoEquip: false
                 });
             } catch (inventoryError) {
+                Globals.markContextGenerationFailure(inventoryError);
                 console.warn(`Failed to generate inventory for location NPC ${name}:`, inventoryError.message);
             }
         });
@@ -31443,6 +31959,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
                     timeoutScale: npctimeoutScale
                 });
             } catch (equipError) {
+                Globals.markContextGenerationFailure(equipError);
                 console.warn(`Failed to run equip-best flow for location NPC ${name}:`, equipError.message);
             }
         })());
@@ -31478,6 +31995,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
         return created;
     } catch (error) {
         if (isGeneratedNpcTechniqueError(error) || isGeneratedNpcAbilityAttachmentError(error)) throw error;
+        Globals.markContextGenerationFailure(error);
         console.warn(`NPC generation skipped for location ${location.id}:`, error.message);
         console.debug(error);
         return [];
@@ -31675,6 +32193,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
                     const rawAssignments = skillResult.assignments || new Map();
                     regionNpcSkillAssignments = rekeyNpcLookupMap(rawAssignments, regionNpcRenameMap) || new Map();
                 } catch (skillError) {
+                Globals.markContextGenerationFailure(skillError);
                     console.warn(`Failed to generate skills for region NPCs (${region.id}):`, skillError.message);
                 }
             })();
@@ -31693,6 +32212,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
                     const rawAbilityAssignments = abilityResult.assignments || new Map();
                     regionNpcAbilityAssignments = rekeyNpcLookupMap(rawAbilityAssignments, regionNpcRenameMap) || new Map();
                 } catch (abilityError) {
+                Globals.markContextGenerationFailure(abilityError);
                     console.warn(`Failed to generate abilities for region NPCs (${region.id}):`, abilityError.message);
                 }
             })();
@@ -31820,6 +32340,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
             npc.isRegionImportant = true;
 
             players.set(npc.id, npc);
+            Globals.registerContextGeneratedEntity('npc', npc);
 
             if (targetLocation && typeof targetLocation.addNpcId === 'function') {
                 targetLocation.addNpcId(npc.id);
@@ -31852,6 +32373,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
                     try {
                         npc.importantMemories = memoryEntry.slice(0);
                     } catch (memoryError) {
+                Globals.markContextGenerationFailure(memoryError);
                         console.warn(`Failed to assign memories to region NPC ${npc.name}:`, memoryError.message);
                     }
                 }
@@ -31870,6 +32392,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
                     timeoutScale: npctimeoutScale
                 });
             } catch (skillPointError) {
+                Globals.markContextGenerationFailure(skillPointError);
                 console.warn(`Failed to assign skill points for region NPCs (${region.id}):`, skillPointError?.message || skillPointError);
             }
         }
@@ -31886,6 +32409,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
                     autoEquip: false
                 });
             } catch (inventoryError) {
+                Globals.markContextGenerationFailure(inventoryError);
                 console.warn(`Failed to generate inventory for region NPC ${name}:`, inventoryError.message);
             }
         });
@@ -31924,6 +32448,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
                     timeoutScale: npctimeoutScale
                 });
             } catch (equipError) {
+                Globals.markContextGenerationFailure(equipError);
                 console.warn(`Failed to run equip-best flow for region NPC ${name}:`, equipError.message);
             }
         })());
@@ -35038,6 +35563,7 @@ async function generateLocationFromPrompt(options = {}) {
 
         // Store the location in gameLocations
         gameLocations.set(location.id, location);
+            Globals.registerContextGeneratedEntity('location', location);
 
         try {
             await ensureLocationNameAllowed(location);
@@ -36524,6 +37050,7 @@ async function generateRegionExitStubs({
         });
 
         gameLocations.set(regionEntryStub.id, regionEntryStub);
+            Globals.registerContextGeneratedEntity('location', regionEntryStub);
         try {
             await ensureLocationNameAllowed(regionEntryStub);
         } catch (error) {
@@ -36835,6 +37362,7 @@ async function generateVehicleStubs({
                 });
 
                 gameLocations.set(vehicleLocation.id, vehicleLocation);
+            Globals.registerContextGeneratedEntity('location', vehicleLocation);
                 region.addLocationId(vehicleLocation.id);
 
                 try {
@@ -37182,6 +37710,7 @@ async function instantiateRegionLocations({
             continue;
         }
         gameLocations.set(location.id, location);
+            Globals.registerContextGeneratedEntity('location', location);
         region.addLocationId(location.id);
         if (location.isStub) {
             const metadata = location.stubMetadata || {};
@@ -37273,6 +37802,7 @@ async function instantiateRegionLocations({
             });
 
             gameLocations.set(stub.id, stub);
+            Globals.registerContextGeneratedEntity('location', stub);
             region.addLocationId(stub.id);
             createdLocationIds.add(stub.id);
 
@@ -37839,6 +38369,7 @@ async function generateRegionFromPrompt(options = {}) {
         const region = new Region({ ...regionData, averageLevel: regionAverageLevel, controllingFactionId: factionResolution.id });
         await ensureRegionNameAllowed(region);
         regions.set(region.id, region);
+            Globals.registerContextGeneratedEntity('region', region);
         report('region:parse', { message: 'Interpreting region blueprint...' });
 
         const themeHint = generationOptions.regionNotes || null;
@@ -38718,6 +39249,14 @@ const apiScope = {
     runPlausibilityCheck,
     parsePlausibilityOutcome,
     prepareBasePromptContext,
+    beginTurnPromptContext,
+    initializeBaseContextProjection: () => {
+        getBaseContextMaterializer();
+        const projection = getNativeBaseContextProjection();
+        Globals.contextPublicationReady = true;
+        return projection;
+    },
+    renderMainQuestContext: () => getNativeBaseContextProjection().renderMainQuest(),
     normalizeChatEntry,
     pushChatEntry,
     players,

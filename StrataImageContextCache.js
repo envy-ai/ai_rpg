@@ -1,21 +1,27 @@
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
+const { createHash } = require('crypto');
 const StrataVramClient = require('./StrataVramClient.js');
 const { DEFAULT_STRATA_CONTEXT_CACHE_DIRECTORY } = require('./ImageGenerationHandoff.js');
 const { throwIfAborted } = require('./image_client_utils.js');
 
+// Stable for this installation across normal restarts, including when the
+// configured cache directory is shared with unrelated applications.
+const INSTALLATION_CACHE_FILENAME = `strata_context_cache_${createHash('sha256').update(__dirname).digest('hex').slice(0, 16)}.bin`;
+
 /** One disposable disk snapshot across an already-exclusive image batch. */
 class StrataImageContextCache {
-    constructor({ endpoint, model, headers = {}, contextCacheDirectory = DEFAULT_STRATA_CONTEXT_CACHE_DIRECTORY, filename,
+    constructor({ endpoint, model, headers = {}, contextCacheDirectory = DEFAULT_STRATA_CONTEXT_CACHE_DIRECTORY,
+        filename = INSTALLATION_CACHE_FILENAME,
         ensureRuntimeReady, timeoutMs = 600000, httpClient = axios,
         fileSystem = fs.promises, uid = process.getuid(), signal = null } = {}) {
         if (typeof model !== 'string' || !model.trim()) throw new Error('Strata image context cache requires a model.');
         if (typeof contextCacheDirectory !== 'string' || !path.isAbsolute(contextCacheDirectory)) {
             throw new Error('Strata image context cache requires an absolute contextCacheDirectory.');
         }
-        if (typeof filename !== 'string' || !/^strata_image_cache_[1-9]\d*\.bin$/.test(filename)) {
-            throw new Error('Strata image context cache filename must use an allocated strata_image_cache integer ID and .bin extension.');
+        if (filename !== INSTALLATION_CACHE_FILENAME) {
+            throw new Error(`Strata context cache filename must be this installation's owned disposable filename: ${INSTALLATION_CACHE_FILENAME}.`);
         }
         if (typeof ensureRuntimeReady !== 'function') throw new TypeError('Strata image context cache requires ensureRuntimeReady().');
         if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Strata image context cache timeoutMs must be positive.');
@@ -33,6 +39,8 @@ class StrataImageContextCache {
     }
 
     get hasSavedSnapshot() { return this.snapshot !== null; }
+
+    static get installationFilename() { return INSTALLATION_CACHE_FILENAME; }
 
     options({ recovery = false, dispatchedSave = false } = {}) {
         return { headers: { ...this.headers }, timeout: this.timeoutMs,
@@ -97,21 +105,26 @@ class StrataImageContextCache {
         catch (cause) {
             throw new Error(`Cannot inspect Strata image context snapshot ${this.filePath}. Check the native slot_save_path matches ai.strata_context_cache_directory. ${cause.message}`, { cause });
         }
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== this.uid || (stat.mode & 0o077) !== 0 || stat.size !== bytes) {
-            throw new Error(`Strata image context snapshot ${this.filePath} must be a private regular file owned by AI RPG with exactly ${bytes} bytes. Check the native slot_save_path matches ai.strata_context_cache_directory.`);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== this.uid || (stat.mode & 0o077) !== 0
+            || (bytes !== null && stat.size !== bytes)) {
+            throw new Error(`Strata image context snapshot ${this.filePath} must be a private regular file owned by AI RPG${bytes === null ? '' : ` with exactly ${bytes} bytes`}. Check the native slot_save_path matches ai.strata_context_cache_directory.`);
         }
         return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeMs: stat.mtimeMs };
     }
 
     async save() {
         try {
+            if (this.snapshot) throw new Error('A Strata context snapshot is still active; restore it before another SAVE.');
+            // A failed or cancelled new SAVE cannot leave an older receipt usable.
+            this.identity = null;
+            this.ownership = null;
             await this.validateDirectory();
             await this.verifyIdentity();
             let existing = null;
             try { existing = await this.fileSystem.lstat(this.filePath); }
             catch (error) { if (error.code !== 'ENOENT') throw error; }
             if (existing) {
-                throw new Error(`An earlier Strata image context snapshot remains at ${this.filePath}; recover or remove that disposable snapshot explicitly before retrying. Refusing to overwrite or restore an older batch's context.`);
+                await this.verifyFile(null);
             }
             let response;
             try {

@@ -1,5 +1,9 @@
 # Quest
 
+Accepted current-player objective edits through `addObjective` and `completeObjective` capture only the quest's native objective component before mutation and queue it after success. Completing the final required objective publishes removal from the ordinary incomplete-quest projection. Detached/generated and hydration records wait for their accepted installation/readiness boundary. A failed context notification retains the same transient accepted-result revision for retry before another objective edit.
+
+`replaceObjectives(objectives)` validates a complete objective list before one native swap. `commitEditableFields(fields)` accepts the existing editor fields, prevalidates the objective list and relative level, derives the affected ordinary quest components, and commits them together with a rollback snapshot. It emits one scoped notification after success; nonprojected editor fields remain saved without expanding the shared base.
+
 ## Purpose
 Represents a player-owned quest with objectives, reward metadata, giver metadata, pause/reward flags, and derived completion state. The class also maintains process-local indexes for lookup by id and sanitized name.
 

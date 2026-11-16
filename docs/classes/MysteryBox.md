@@ -1,5 +1,7 @@
 # MysteryBox
 
+An edit or resolution of an existing box runs inside its containing `MysteryThread`'s targeted native context mutation boundary. The thread captures its active ordinary box component before the box changes and publishes the final scoped projection afterward; unattached boxes wait for a later thread attachment. Update/manual-edit inputs are preflighted before assignment, so invalid names, text and key-list types cannot publish partial state.
+
 ## Purpose
 `MysteryBox` stores private continuity notes for offscreen actors, secrets, conspiracies, unexplained artifacts, and other unresolved background threads. It is intentionally free-form: the object keeps searchable keys/aliases plus GM-only text, rather than trying to model a full quest, NPC, or faction.
 

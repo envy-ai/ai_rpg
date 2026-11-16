@@ -561,7 +561,8 @@ function createMainQuestRuntime(deps) {
     const exclusive = (operation) => {
         const perform = () => {
             deps.assertCurrent();
-            return operation();
+            return typeof deps.withContextUpdates === 'function'
+                ? deps.withContextUpdates(operation) : operation();
         };
         const run = chain.then(perform, perform);
         chain = run.catch(() => {});

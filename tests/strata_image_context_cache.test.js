@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const StrataImageContextCache = require('../StrataImageContextCache.js');
+const filename = StrataImageContextCache.installationFilename;
 
 function fixture() {
     const calls = [], state = { owner: { ownerId: 'owner', instanceId: 'instance', hostPid: 42, apiStarted: 8 }, inode: 3, size: 12, restoreTokens: 7, refusal: null, exists: false, dirUid: 100, dirMode: 0o700, fileUid: 100, fileMode: 0o600 };
@@ -14,20 +15,20 @@ function fixture() {
             const action = url.includes('action=save') ? 'save' : 'restore'; calls.push(action);
             if (action === 'save' && state.refusal) throw state.refusal;
             if (action === 'save') state.exists = true;
-            return { data: action === 'save' ? { id_slot: 0, filename: 'strata_image_cache_1.bin', n_saved: 7, n_written: 12, timings: { save_ms: 1 } } : { id_slot: 0, filename: 'strata_image_cache_1.bin', n_restored: state.restoreTokens, n_read: 12, timings: { restore_ms: 1 } } };
+            return { data: action === 'save' ? { id_slot: 0, filename: filename, n_saved: 7, n_written: 12, timings: { save_ms: 1 } } : { id_slot: 0, filename: filename, n_restored: state.restoreTokens, n_read: 12, timings: { restore_ms: 1 } } };
         }
     };
-    const options = { endpoint: 'http://127.0.0.1:8080/v1', model: 'model', contextCacheDirectory: '/private', filename: 'strata_image_cache_1.bin', ensureRuntimeReady: async () => state.owner, httpClient, fileSystem, uid: 100 };
+    const options = { endpoint: 'http://127.0.0.1:8080/v1', model: 'model', contextCacheDirectory: '/private', filename: filename, ensureRuntimeReady: async () => state.owner, httpClient, fileSystem, uid: 100 };
     return { cache: new StrataImageContextCache(options), calls, state, options };
 }
 
 test('owned snapshot verifies identity and counts and deletes only after successful restore', async () => {
     const { cache, calls } = fixture();
-    assert.deepEqual(await cache.save(), { saved: true, filename: 'strata_image_cache_1.bin', tokens: 7, bytes: 12 });
+    assert.deepEqual(await cache.save(), { saved: true, filename: filename, tokens: 7, bytes: 12 });
     assert.equal(cache.hasSavedSnapshot, true);
     await cache.restore();
     assert.equal(cache.hasSavedSnapshot, false);
-    assert.deepEqual(calls, ['save', 'restore', 'unlink /private/strata_image_cache_1.bin']);
+    assert.deepEqual(calls, ['save', 'restore', `unlink /private/${filename}`]);
 });
 
 test('only exact unpublished no-session refusal is skipped', async () => {
@@ -64,7 +65,7 @@ test('failed restore retains snapshot and prevents later overwrite', async () =>
     await cache.save();
     state.restoreTokens++;
     await assert.rejects(cache.restore(), /counts do not match/);
-    await assert.rejects(cache.save(), /earlier Strata image context snapshot remains/);
+    await assert.rejects(cache.save(), /snapshot is still active/);
     assert.deepEqual(calls, ['save', 'restore']);
 });
 
@@ -89,6 +90,31 @@ test('cache client defaults to /tmp when no directory is supplied', () => {
 });
 
 test('system /tmp passes directory validation with its actual ownership and mode', async () => {
-    const cache = new StrataImageContextCache({ endpoint: 'http://127.0.0.1:8080/v1', model: 'model', filename: 'strata_image_cache_1.bin', ensureRuntimeReady: async () => ({}) });
+    const cache = new StrataImageContextCache({ endpoint: 'http://127.0.0.1:8080/v1', model: 'model', filename: filename, ensureRuntimeReady: async () => ({}) });
     await cache.validateDirectory();
+});
+
+test('a later client reuses the owned filename while rejecting an unsafe existing file', async () => {
+    const safe = fixture();
+    safe.state.exists = true; // a file left by an earlier process
+    const next = new StrataImageContextCache(safe.options);
+    await next.save();
+    await next.restore();
+    assert.deepEqual(safe.calls, ['save', 'restore', `unlink /private/${filename}`]);
+
+    const unsafe = fixture();
+    unsafe.state.exists = true;
+    unsafe.state.fileMode = 0o644;
+    await assert.rejects(unsafe.cache.save(), /private regular file/);
+    assert.deepEqual(unsafe.calls, []);
+});
+
+test('a failed new save cannot make an old disk snapshot restorable', async () => {
+    const { cache, state, calls } = fixture();
+    state.exists = true;
+    state.refusal = new Error('save failed');
+    await assert.rejects(cache.save(), /save failed/);
+    assert.equal(cache.hasSavedSnapshot, false);
+    await assert.rejects(cache.restore(), /requires a verified snapshot/);
+    assert.deepEqual(calls, ['save']);
 });

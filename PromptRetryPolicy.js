@@ -41,9 +41,14 @@ async function runPromptWithParseRetries(options = {}) {
         }));
     // Generic/unlabelled use has no real prompt identity to notify. Production
     // callers supply the completion label so inner attempts join this owner.
-    return typeof metadataLabel === 'string' && metadataLabel.trim()
-        ? await PromptFailureReporter.run({ metadataLabel, kind: 'parse_retry', signal: options.signal }, run)
-        : await run();
+    // Resolve lazily: LLMClient imports the retry configuration helpers above.
+    // Keep a standalone conversation's cache protection across parser retries,
+    // rather than restoring its parent session between rejected responses.
+    return await require('./LLMClient.js').withProtectedStrataWorkflow(() => (
+        typeof metadataLabel === 'string' && metadataLabel.trim()
+            ? PromptFailureReporter.run({ metadataLabel, kind: 'parse_retry', signal: options.signal }, run)
+            : run()
+    ));
 }
 
 async function runPromptWithParseRetriesInternal({

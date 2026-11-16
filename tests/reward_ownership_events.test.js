@@ -35,3 +35,64 @@ test('standard, TinyBrain and grouped ownership events preserve ordered commands
         assert.throws(() => Reprocessor.runPass(pass, () => PropertyEvents.applyOwnership(altered, {})), /candidates changed/);
     } finally { Globals.characterOwnershipService = old.service; Globals.emitToClient = old.emit; Globals.assertRewardGameplayCurrent = old.assert; }
 });
+
+test('ownership retries publication after a committed notification failure without repeating the transfer', () => {
+    const owner = { id: 'player_1', name: 'Hero', health: 10 };
+    const target = { id: 'house_1', name: 'House' };
+    const service = new Ownership({ getLocation: () => target, getCharacter: () => owner, now: () => '2026-01-01T00:00:00Z' });
+    const old = { service: Globals.characterOwnershipService, player: Globals.currentPlayer,
+        ready: Globals.contextPublicationReady, getOwner: Globals.getTurnPromptContext,
+        capture: Globals.captureContextBeforeChange, release: Globals.releaseContextBeforeChange, queue: Globals.queueContextUpdate };
+    let calls = 0, releases = 0;
+    Globals.characterOwnershipService = service;
+    Globals.currentPlayer = owner;
+    Globals.contextPublicationReady = true;
+    Globals.getTurnPromptContext = () => ({ runtimeGeneration: 'world_1' });
+    Globals.captureContextBeforeChange = () => 'capture';
+    Globals.releaseContextBeforeChange = () => { releases++; };
+    Globals.queueContextUpdate = input => { calls++; assert.equal(input.operationId, 'ownership_1'); if (calls === 1) throw new Error('notification failed'); };
+    try {
+        const command = { command: 'gain', targetKind: 'location', targetId: target.id, recipientCharacterId: owner.id,
+            operationId: 'ownership_1', source: { source: 'admin', reason: 'Deed.', authority: 'administrative' } };
+        service.prepareSequence([command]);
+        assert.equal(calls, 0, 'simulation cannot publish');
+        const prepared = service.prepareGain(command);
+        assert.throws(() => service.commit(prepared), /committed.*notification failed/);
+        assert.equal(service.read(target).ownerCharacterId, owner.id);
+        assert.equal(service.read(target).revision, 1);
+        service.commit(prepared);
+        assert.equal(service.read(target).revision, 1);
+        assert.equal(calls, 2);
+        assert.equal(releases, 1);
+    } finally {
+        Globals.characterOwnershipService = old.service; Globals.currentPlayer = old.player;
+        Globals.contextPublicationReady = old.ready; Globals.getTurnPromptContext = old.getOwner;
+        Globals.captureContextBeforeChange = old.capture; Globals.releaseContextBeforeChange = old.release; Globals.queueContextUpdate = old.queue;
+    }
+});
+
+test('failed ownership commit restores native state and releases before-capture without notification', () => {
+    const owner = { id: 'player_1', name: 'Hero', health: 10 }, target = { id: 'house_1', name: 'House' };
+    const service = new Ownership({ getLocation: () => target, getCharacter: () => owner, now: () => '2026-01-01T00:00:00Z' });
+    const old = { service: Globals.characterOwnershipService, player: Globals.currentPlayer, ready: Globals.contextPublicationReady,
+        getOwner: Globals.getTurnPromptContext, capture: Globals.captureContextBeforeChange,
+        release: Globals.releaseContextBeforeChange, queue: Globals.queueContextUpdate };
+    const events = [];
+    Globals.characterOwnershipService = service; Globals.currentPlayer = owner; Globals.contextPublicationReady = true;
+    Globals.getTurnPromptContext = () => ({ runtimeGeneration: 'world_1' });
+    Globals.captureContextBeforeChange = () => { events.push('capture'); return 'token'; };
+    Globals.releaseContextBeforeChange = () => events.push('release');
+    Globals.queueContextUpdate = () => events.push('publish');
+    try {
+        const prepared = service.prepareGain({ targetKind: 'location', targetId: target.id, recipientCharacterId: owner.id,
+            operationId: 'ownership_2', source: { source: 'admin', reason: 'Deed.', authority: 'administrative' } });
+        assert.throws(() => service.commit(prepared, { writeResult: () => { throw new Error('receipt write failed'); } }), /receipt write failed/);
+        assert.equal(service.read(target).ownerCharacterId, null);
+        assert.equal(service.read(target).revision, 0);
+        assert.deepEqual(events, ['capture', 'release']);
+    } finally {
+        Globals.characterOwnershipService = old.service; Globals.currentPlayer = old.player; Globals.contextPublicationReady = old.ready;
+        Globals.getTurnPromptContext = old.getOwner; Globals.captureContextBeforeChange = old.capture;
+        Globals.releaseContextBeforeChange = old.release; Globals.queueContextUpdate = old.queue;
+    }
+});

@@ -98,8 +98,14 @@ class FavorService {
         IdGenerator.registerSequential(operationId);
         const immutable = { actorId: player.id, request };
         const requestFingerprint = Grants.fingerprint(immutable);
+        const Globals = require('./Globals.js');
+        const contextIdentity = { runtimeGeneration: Globals.getTurnPromptContext()?.runtimeGeneration,
+            operationId, operationVersion: '1' };
         const prior = this.getActivationReceipt(operationId, requestFingerprint);
-        if (prior) return clone(prior.result);
+        if (prior) {
+            if (Globals.contextPublicationReady) Globals.retryStagedContextUpdates(contextIdentity);
+            return clone(prior.result);
+        }
         if (this.#inflight.has(operationId)) { const error = new Error('This favor activation is already running; retry after it settles.'); error.code = 'GAMEPLAY_BUSY'; throw error; }
         this.#inflight.add(operationId);
         try {
@@ -136,8 +142,19 @@ class FavorService {
             const rollbackActor = player.captureFavorMutationRollback();
             const Charge = require('./ItemChargeService.js');
             const rollbackCharge = favor.effect?.type === 'refill-item' ? Charge.captureOperationRollback(`${operationId}:charge:${plan.itemId}`) : null;
+            if (Globals.contextPublicationReady && Globals.currentPlayer !== player) {
+                throw new Error('Favor context publication requires the installed canonical player.');
+            }
+            const contextChanges = [{ type: 'entity', projection: 'rights', id: player.id,
+                set: [{ path: 'repeatableFavors', value: [] }] }];
+            if (favor.effect?.type === 'refill-item') contextChanges.push({ type: 'entity', projection: 'item', id: plan.itemId,
+                set: [{ path: 'charge', value: {} }] });
+            if (favor.effect?.type === 'reveal-route') contextChanges.push({ type: 'entity', projection: 'location', id: plan.location.id,
+                set: [{ path: 'exits', value: [] }] });
             let effectResult = null;
-            try {
+            const commit = async () => {
+              try {
+                if (Globals.contextPublicationReady) Globals.queueContextUpdate({ ...contextIdentity, changes: contextChanges });
                 deps.assertCurrent?.();
                 if (deps.findActorById && deps.findActorById(player.id) !== player) throw new Error('Favor activation player changed after preparation; start a new activation.');
                 effectResult = handler ? await handler.apply(favor.effect, plan, context) : null;
@@ -163,7 +180,11 @@ class FavorService {
                 restore(rollbackActor); this.#activations.delete(operationId);
                 if (errors.length) throw new AggregateError([error, ...errors], `Favor activation failed and rollback was incomplete: ${error.message}`, { cause: error });
                 const wrapped = new Error(`Applying ${favor.name} failed: ${error.message}. The favor was not used and its cooldown did not start.`, { cause: error }); wrapped.favorStage = 'apply'; throw wrapped;
-            }
+              }
+            };
+            return Globals.contextPublicationReady
+                ? await Globals.withStagedContextUpdates({ ...contextIdentity, changes: contextChanges }, commit)
+                : await commit();
         } finally { this.#inflight.delete(operationId); }
     }
     static serialize() { return { version: 1, activations: [...this.#activations.values()].map(clone) }; }

@@ -16,6 +16,7 @@ function findToolDefinition(name) {
 
 function createMinimalRuntime({
     llmResponses = [],
+    withProtectedStrataWorkflow = callback => callback(),
     capturedMessagesByRound = [],
     promptLogCalls = [],
     promptProgressEvents = [],
@@ -62,6 +63,7 @@ function createMinimalRuntime({
         }),
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow,
             // These unit fixtures do not enter TinyBrain run-schema scopes.
             assertTinyBrainAllowedToolNames: () => {},
             getTinyBrainToolChoice: () => null,
@@ -1200,6 +1202,27 @@ test('runChatCompletionWithToolLoop sends requestUserInput answers back as tool 
     assert.match(toolMessage.content, /<answer>Check the manifest tab for the crate serial\.<\/answer>/);
 });
 
+test('tool loop retains its accepted tool result within one workflow when a later completion fails', async () => {
+    const events = [];
+    const rounds = [];
+    const runtime = createMinimalRuntime({
+        capturedMessagesByRound: rounds,
+        withProtectedStrataWorkflow: async callback => {
+            events.push('enter');
+            try { return await callback(); } finally { events.push('restore'); }
+        },
+        requestUserInput: async () => { events.push('tool'); return { answer: 'Accepted answer', requestId: 'answer_1' }; },
+        llmResponses: [{ data: { choices: [{ message: { content: '', tool_calls: [{ id: 'call_1', type: 'function',
+            function: { name: 'requestUserInput', arguments: JSON.stringify({ question: 'Which one?' }) } }] } }] } }]
+    });
+    await assert.rejects(runtime.runChatCompletionWithToolLoop({
+        requestOptions: { messages: [{ role: 'user', content: 'Ask.' }] }, metadataLabel: 'player_action'
+    }), /Expected a queued LLM response/);
+    assert.deepEqual(events, ['enter', 'tool', 'restore']);
+    assert.equal(rounds.length, 2);
+    assert.match(rounds[1].find(message => message.role === 'tool').content, /Accepted answer/);
+});
+
 test('requestUserInput yields the parent TinyBrain prompt reservation while the client answer is generated', async () => {
     const queueReservationYields = [];
     const queueReservation = Object.freeze({ prompt: 'tinybrain-player-action' });
@@ -1625,6 +1648,7 @@ test('runChatCompletionWithToolLoop converts async ToolVisibleError rejections i
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -1737,6 +1761,7 @@ test('runChatCompletionWithToolLoop reports tool-call debug lifecycle events', a
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -1940,6 +1965,7 @@ test('moreInfo returns matched entities as direct toJSON payloads', async () => 
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -2093,6 +2119,7 @@ test('moreInfo omits bulky runtime fields unless full state is requested', async
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -2282,6 +2309,7 @@ test('moreInfo omits bulky region and location scaffolding while keeping region 
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -2425,6 +2453,7 @@ test('moreInfo includeFullState preserves runtime fields but filters diagnostics
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -2627,6 +2656,7 @@ test('runChatCompletionWithToolLoop returns toolError and continues after tool-c
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -2793,6 +2823,7 @@ test('runChatCompletionWithToolLoop uses top-level max_tool_calls for tool round
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -2923,6 +2954,7 @@ test('getFullScene tool returns delineated actions and prose for a numbered scen
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,
@@ -3037,6 +3069,7 @@ test('getFullScene out-of-range errors return toolError and continue the loop', 
         },
         findRegionByLocationId: () => null,
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
                     // These unit fixtures do not enter TinyBrain run-schema scopes.
                     assertTinyBrainAllowedToolNames: () => {},
                     getTinyBrainToolChoice: () => null,

@@ -223,6 +223,8 @@ class QuestTechniqueRewards {
         if (!receipt) {
             if (typeof context.assertCurrent === 'function') context.assertCurrent();
             receipt = serviceFor(context).applyQuestReward({ actor: context.player, quest: context.quest, entry: normalized });
+        } else {
+            serviceFor(context).retryReceiptNotification(receipt.operationId);
         }
         Results.set(context.quest, receipt.questRewardResult);
         return clone(receipt);

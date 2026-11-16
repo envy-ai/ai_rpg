@@ -120,15 +120,33 @@ class IndividualFavorGrants {
     static commit(command, context = {}) {
         const checked = this.normalizeCommand(command);
         text(checked.operationId, 'Favor grant command.operationId');
+        const Globals = require('./Globals.js');
+        const contextIdentity = { runtimeGeneration: Globals.getTurnPromptContext()?.runtimeGeneration,
+            operationId: checked.operationId, operationVersion: '1' };
         const prior = this.getReceipt(checked.operationId, checked.requestFingerprint);
-        if (prior) { context.writeResult?.(clone(prior.result)); return clone(prior.result); }
+        if (prior) {
+            if (Globals.contextPublicationReady) Globals.retryStagedContextUpdates(contextIdentity);
+            context.writeResult?.(clone(prior.result));
+            return clone(prior.result);
+        }
         const { actor, provider, oldGrant } = this.validate(checked, context);
         context.assertCurrent?.();
         const [getGrant, grant, remove, ownerKey] = grantMethods(checked.providerKind);
         const identitySnapshot = Identity.snapshot(), oldFavors = checked.providerKind === 'faction' ? provider.favors : null;
         const rollbackIndividual = checked.providerKind === 'individual' ? IndividualFavor.captureMutationRollback(checked.favorId) : null;
         const result = { operationId: checked.operationId, requestFingerprint: checked.requestFingerprint, outcome: oldGrant ? 'already-unlocked' : 'granted', providerKind: checked.providerKind, providerId: checked.providerId, providerName: provider.name, beneficiaryCharacterId: actor.id, beneficiaryName: actor.name || actor.id, favorId: checked.favorId, favorName: checked.prepared.definition.name, definition: clone(checked.prepared.definition), source: clone(checked.source) };
-        try {
+        const currentPlayer = Globals.currentPlayer;
+        if (Globals.contextPublicationReady && !currentPlayer) {
+            throw new Error('Favor grant context publication requires the installed canonical player.');
+        }
+        const contextChanges = Globals.contextPublicationReady && currentPlayer ? [{
+            type: 'entity', projection: 'rights', id: currentPlayer.id,
+            set: [{ path: 'entitlements', value: [] }, { path: 'providers', value: [] },
+                { path: 'repeatableFavors', value: [] }]
+        }] : [];
+        const commitGrant = () => {
+          try {
+            if (contextChanges.length) Globals.queueContextUpdate({ ...contextIdentity, changes: contextChanges });
             if (!oldGrant) {
                 if (checked.prepared.mode === 'new') {
                     if (checked.providerKind === 'faction') provider.favors = [...provider.favors, checked.prepared.definition];
@@ -149,7 +167,11 @@ class IndividualFavorGrants {
             if (context.restoreResult) restore(context.restoreResult);
             if (errors.length) throw new AggregateError([error, ...errors], `Favor grant failed and rollback was incomplete: ${error.message}`, { cause: error });
             throw error;
-        }
+          }
+        };
+        return contextChanges.length
+            ? Globals.withStagedContextUpdates({ ...contextIdentity, changes: contextChanges }, commitGrant)
+            : commitGrant();
     }
     static serialize() { return { version: 1, receipts: [...this.#receipts.values()].map(clone), reservations: Identity.snapshot() }; }
     static validateState(state) {

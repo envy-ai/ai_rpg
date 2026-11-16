@@ -145,6 +145,39 @@ function clonePlain(value) {
 
 class Tracker {
   static #instances = new Map();
+  static #contextRevisions = new Map();
+  static #pendingContextNotifications = new Map();
+
+  static #retryContextNotification(id) {
+    const pending = Tracker.#pendingContextNotifications.get(id);
+    if (!pending) return;
+    try {
+      Globals.queueContextUpdate(pending.input);
+      Globals.releaseContextBeforeChange(pending.capture);
+      Tracker.#pendingContextNotifications.delete(id);
+    } catch (cause) {
+      const error = new Error(`Tracker ${id} committed, but its context notification failed: ${cause.message}`, { cause });
+      error.committedOperationId = pending.input.operationId;
+      throw error;
+    }
+  }
+
+  static #commitContextChange(id, changes, mutator) {
+    Tracker.#retryContextNotification(id);
+    const revision = (Tracker.#contextRevisions.get(id) || 0) + 1;
+    const input = changes.length && Globals.contextPublicationReady ? {
+      runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: `tracker:${id}`, operationVersion: String(revision), changes
+    } : null;
+    const capture = input && Globals.captureContextBeforeChange(input);
+    try { mutator(); }
+    catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+    Tracker.#contextRevisions.set(id, revision);
+    if (input) {
+      Tracker.#pendingContextNotifications.set(id, { input, capture });
+      Tracker.#retryContextNotification(id);
+    }
+  }
 
   constructor(options = {}) {
     if (!options || typeof options !== 'object' || Array.isArray(options)) {
@@ -194,6 +227,7 @@ class Tracker {
 
     IdGenerator.register('tracker', id);
     Tracker.#instances.set(this.id, this);
+    if (!Tracker.#contextRevisions.has(id)) Tracker.#contextRevisions.set(id, 0);
   }
 
   static get validTypes() {
@@ -218,6 +252,8 @@ class Tracker {
 
   static clear() {
     Tracker.#instances.clear();
+    Tracker.#contextRevisions.clear();
+    Tracker.#pendingContextNotifications.clear();
   }
 
   static getAll() {
@@ -279,31 +315,31 @@ class Tracker {
   static removeById(id) {
     const tracker = Tracker.getById(id);
     if (!tracker) {
+      Tracker.#retryContextNotification(normalizeText(id));
       return null;
     }
-    Tracker.#instances.delete(tracker.id);
+    Tracker.#commitContextChange(tracker.id,
+      [{ type: 'remove', projection: 'tracker', id: tracker.id }],
+      () => Tracker.#instances.delete(tracker.id));
     return tracker;
   }
 
   updateValue(value, { worldMinute, countdownUntilWorldMinute, note } = {}) {
-    this.value = normalizeValueForType(value, this.type);
-    this.lastUpdatedWorldMinute = normalizeWorldMinute(worldMinute, 'lastUpdatedWorldMinute');
-    if (this.type === 'countdown') {
-      if (countdownUntilWorldMinute !== undefined && countdownUntilWorldMinute !== null) {
-        this.countdownUntilWorldMinute = normalizeOptionalWorldMinute(
-          countdownUntilWorldMinute,
-          'countdownUntilWorldMinute'
-        );
-      } else {
-        this.countdownUntilWorldMinute = resolveCountdownUntilWorldMinute(this.value, {
-          currentWorldMinute: this.lastUpdatedWorldMinute
-        });
-      }
-    }
-    if (note !== undefined) {
-      this.note = normalizeNote(note);
-    }
-    this.updatedAt = new Date().toISOString();
+    const nextValue = normalizeValueForType(value, this.type);
+    const nextMinute = normalizeWorldMinute(worldMinute, 'lastUpdatedWorldMinute');
+    const nextCountdown = this.type !== 'countdown' ? this.countdownUntilWorldMinute
+      : countdownUntilWorldMinute !== undefined && countdownUntilWorldMinute !== null
+        ? normalizeOptionalWorldMinute(countdownUntilWorldMinute, 'countdownUntilWorldMinute')
+        : resolveCountdownUntilWorldMinute(nextValue, { currentWorldMinute: nextMinute });
+    const nextNote = note === undefined ? this.note : normalizeNote(note);
+    Tracker.#commitContextChange(this.id, [{ type: 'entity', projection: 'tracker', id: this.id,
+      set: [{ path: 'value', value: nextValue }, { path: 'note', value: nextNote }] }], () => {
+      this.value = nextValue;
+      this.lastUpdatedWorldMinute = nextMinute;
+      this.countdownUntilWorldMinute = nextCountdown;
+      this.note = nextNote;
+      this.updatedAt = new Date().toISOString();
+    });
     return this;
   }
 
@@ -329,30 +365,28 @@ class Tracker {
       throw new Error('Tracker requires a non-empty description.');
     }
 
-    this.name = normalizedName;
-    this.type = normalizedType;
-    this.value = normalizedValue;
-    this.hiddenFromPlayer = hiddenFromPlayer === true;
-    this.lastUpdatedWorldMinute = normalizeWorldMinute(
-      lastUpdatedWorldMinute,
-      'lastUpdatedWorldMinute'
-    );
-    this.description = normalizedDescription;
-    this.note = normalizeNote(note);
-    this.countdownUntilWorldMinute = null;
-    if (normalizedType === 'countdown') {
-      if (countdownUntilWorldMinute !== undefined && countdownUntilWorldMinute !== null) {
-        this.countdownUntilWorldMinute = normalizeOptionalWorldMinute(
-          countdownUntilWorldMinute,
-          'countdownUntilWorldMinute'
-        );
-      } else {
-        this.countdownUntilWorldMinute = resolveCountdownUntilWorldMinute(normalizedValue, {
-          currentWorldMinute: this.lastUpdatedWorldMinute
-        });
-      }
-    }
-    this.updatedAt = new Date().toISOString();
+    const nextMinute = normalizeWorldMinute(lastUpdatedWorldMinute, 'lastUpdatedWorldMinute');
+    const nextNote = normalizeNote(note);
+    const nextCountdown = normalizedType !== 'countdown' ? null
+      : countdownUntilWorldMinute !== undefined && countdownUntilWorldMinute !== null
+        ? normalizeOptionalWorldMinute(countdownUntilWorldMinute, 'countdownUntilWorldMinute')
+        : resolveCountdownUntilWorldMinute(normalizedValue, { currentWorldMinute: nextMinute });
+    Tracker.#commitContextChange(this.id, [{ type: 'entity', projection: 'tracker', id: this.id,
+      set: [
+        { path: 'name', value: normalizedName }, { path: 'type', value: normalizedType },
+        { path: 'value', value: normalizedValue }, { path: 'hidden', value: hiddenFromPlayer === true },
+        { path: 'guidance', value: normalizedDescription }, { path: 'note', value: nextNote }
+      ] }], () => {
+      this.name = normalizedName;
+      this.type = normalizedType;
+      this.value = normalizedValue;
+      this.hiddenFromPlayer = hiddenFromPlayer === true;
+      this.lastUpdatedWorldMinute = nextMinute;
+      this.description = normalizedDescription;
+      this.note = nextNote;
+      this.countdownUntilWorldMinute = nextCountdown;
+      this.updatedAt = new Date().toISOString();
+    });
     return this;
   }
 

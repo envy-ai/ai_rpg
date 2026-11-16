@@ -50,6 +50,7 @@ test('createThing tool forwards core and structured item fields into the thing g
     let completionCalls = 0;
 
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             completionCalls += 1;
@@ -175,6 +176,7 @@ test('createThing validates and forwards pinned technique grants to item generat
     let capturedSeed = null;
     let completionCalls = 0;
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             completionCalls += 1;
@@ -255,6 +257,7 @@ test('createThing tool forwards and preserves registered Thing fields', async ()
     let completionCalls = 0;
 
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             completionCalls += 1;
@@ -356,6 +359,7 @@ test('createThing tool queues requested names for named thing seeds', async () =
     let completionCalls = 0;
 
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             completionCalls += 1;
@@ -462,6 +466,7 @@ test('createThing reuses a committed result when the same tool-call id is replay
     ];
     let generationCalls = 0;
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             const response = responses.shift();
@@ -537,6 +542,7 @@ test('createThing treats different tool-call ids as distinct mutations even with
     ];
     let generationCalls = 0;
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             const response = responses.shift();
@@ -591,6 +597,7 @@ test('tool-loop failure reports mutations that committed before the outer prompt
     const region = { id: 'region-1', name: 'Manor' };
     let completionCalls = 0;
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             completionCalls += 1;

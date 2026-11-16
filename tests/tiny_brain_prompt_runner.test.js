@@ -707,9 +707,10 @@ test('regular player-action TinyBrain exposes only its current callable lookup s
     const expectedNames = [
         'moreInfo', 'getHistory', 'getFullScene', 'listMysteryBoxes', 'findMysteryBoxes',
         'getMysteryBox', 'listMysteryThreads', 'getMysteryThread', 'listLocationEntities',
-        'getTravelTime', 'locateNpcs', 'locateThings'
+        'getTravelTime', 'locateNpcs', 'locateThings', 'getCharacterOwnership',
+        'listOwnershipCandidates', 'listIndividualFavorProviders'
     ];
-    assert.equal(lookupNames.size, 12);
+    assert.equal(lookupNames.size, expectedNames.length);
     assert.ok(apiSource.includes('enabledChatTools.filter(toolDefinition => TINY_BRAIN_LOOKUP_TOOL_NAMES.has('));
     assert.ok(apiSource.includes('toolDefinitions: promptChatTools'));
     assert.ok(apiSource.includes("if (promptType === 'creative-mode-action')"));

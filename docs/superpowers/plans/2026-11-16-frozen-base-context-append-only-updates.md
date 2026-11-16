@@ -1,6 +1,12 @@
 # Frozen turn base context and append-only context updates
 
-Date: 2026-11-16. Status: implementation plan; no runtime feature implemented by this document.
+Date: 2026-11-16. Status: implementation in progress; checkpoint committed at the user's request, pending complete integration and acceptance verification.
+
+### Implementation checkpoint
+
+The working implementation includes the transient owner, native projection/materialization, generation-readiness coordination, staged native notifications and protected Strata cache excursions. The consolidated focused checkpoint suite passed 120/120 tests under the required 16 GB/no-swap systemd limit; changed JavaScript syntax checks and `git diff --check` passed. This run also caught and corrected a nested lifecycle ownership deadlock and a stale history-test binding. The full test suite and the complete per-domain acceptance audit have not run for this checkpoint. No game/model restart, save loading or live cache benchmark was performed.
+
+Known unfinished work includes native mutation paths not yet hooked, full parent-generation/holder lifecycle verification, main-quest prominence changes, independent history edits/deletions, and fresh standalone rendering integration checks. Deferred user-history publication still needs ordering/error-path corrections: an unrelated entry can release input early, and a failed input notification can prevent recording the already-committed reply notification. Staged item-family migration can update then delete a source before notification projection, leaving an earlier notification unable to resolve that item. Recent ability and Events roster rollback hooks have syntax checks but still require focused integration fixtures. This checkpoint is not a completion or activation approval; the acceptance contract below remains authoritative.
 
 ## Scope and precedence
 

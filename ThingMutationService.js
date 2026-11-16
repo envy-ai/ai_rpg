@@ -9,6 +9,34 @@ const cloneJsonish = (value) => {
 };
 
 class ThingMutationService {
+    static #contextRevisions = new WeakMap();
+    static #pendingContextNotifications = new WeakMap();
+    static #itemChangePaths = Object.freeze([
+        ['name', 'text'], ['shortDescription', 'text'], ['description', 'text'],
+        ['quantity', 'number'], ['holderId', 'text'], ['rarity', 'text'],
+        ['level', 'number'], ['value', 'number'], ['weight', 'number'],
+        ['equippedSlot', 'text'], ['isScenery', 'boolean'], ['isVehicle', 'boolean'],
+        ['isContainer', 'boolean'], ['requiresCheckToOpen', 'boolean'],
+        ['hiddenFromPlayer', 'boolean'], ['discoveryDifficulty', 'text'],
+        ['containerContents', 'list'], ['statusEffects', 'list'],
+        ['properties', 'text'], ['charge', 'object'], ['ammoType', 'text'],
+        ['installedModuleIds', 'list']
+    ]);
+
+    static #retryContextNotification(thing) {
+        const pending = this.#pendingContextNotifications.get(thing);
+        if (!pending) return null;
+        try {
+            Globals.queueContextUpdate(pending.input);
+            Globals.releaseContextBeforeChange(pending.capture);
+            this.#pendingContextNotifications.delete(thing);
+        } catch (cause) {
+            const error = new Error(`Thing mutation ${pending.input.operationId} committed, but its context notification failed: ${cause.message}`, { cause });
+            error.committedOperationId = pending.input.operationId;
+            throw error;
+        }
+        return pending;
+    }
     constructor({
         ThingClass = null,
         getModExtensionRegistry = null,
@@ -153,7 +181,7 @@ class ThingMutationService {
         return candidate;
     }
 
-    commitCreate(prepared, { runtimeRegistry = null } = {}) {
+    commitCreate(prepared, { runtimeRegistry = null, registerContext = true } = {}) {
         const candidate = prepared?.candidate;
         this.validateCandidate(candidate, { operation: 'create-commit' });
         const data = cloneJsonish(candidate.toJSON());
@@ -163,6 +191,14 @@ class ThingMutationService {
         const thing = this.Thing.fromJSON(data, { register: true });
         if (runtimeRegistry instanceof Map) {
             runtimeRegistry.set(thing.id, thing);
+        }
+        if (registerContext && typeof Globals.registerContextGeneratedEntity === 'function') {
+            try { Globals.registerContextGeneratedEntity('thing', thing); }
+            catch (error) {
+                if (runtimeRegistry instanceof Map) runtimeRegistry.delete(thing.id);
+                thing.delete({ remember: false });
+                throw error;
+            }
         }
         return {
             thing,
@@ -190,12 +226,22 @@ class ThingMutationService {
         });
 
         const committed = [];
+        const registered = [];
         try {
             for (const prepared of preparedEntries) {
-                committed.push(this.commitCreate(prepared, { runtimeRegistry }));
+                committed.push(this.commitCreate(prepared, { runtimeRegistry, registerContext: false }));
+            }
+            if (typeof Globals.registerContextGeneratedEntity === 'function') {
+                for (const entry of committed) {
+                    Globals.registerContextGeneratedEntity('thing', entry.thing);
+                    registered.push(entry.thing.id);
+                }
             }
             return committed;
         } catch (error) {
+            if (typeof Globals.discardContextGeneratedEntity === 'function') {
+                for (const id of registered) Globals.discardContextGeneratedEntity('thing', id);
+            }
             for (const entry of committed.reverse()) {
                 if (runtimeRegistry instanceof Map && entry.thing?.id) {
                     runtimeRegistry.delete(entry.thing.id);
@@ -210,6 +256,8 @@ class ThingMutationService {
 
     commitUpdate(existingThing, prepared, { operation = 'update' } = {}) {
         this.#requireLiveThing(existingThing, operation);
+        const retried = ThingMutationService.#retryContextNotification(existingThing);
+        if (retried?.prepared === prepared && retried.operation === operation) return retried.result;
         if (!prepared || !(prepared.candidate instanceof this.Thing)) {
             throw new TypeError(`Thing ${operation} commit requires a prepared candidate.`);
         }
@@ -232,19 +280,44 @@ class ThingMutationService {
                 }
             }
         }
-        existingThing.replaceStateFrom(prepared.candidate, { preserveCreatedAt: true });
-        if (familyId && anchor) ItemCatalogue.publishValueAnchor(familyId, existingThing.rarity, anchor);
-        const after = cloneJsonish(existingThing.toJSON());
-        return {
+        const candidateChangedFields = this.#changedFields(before, prepared.candidate.toJSON());
+        const revision = (ThingMutationService.#contextRevisions.get(existingThing) || 0) + 1;
+        const contextInput = candidateChangedFields.length && Globals.contextPublicationReady ? {
+            runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+            operationId: `thing_mutation:${existingThing.id}`, operationVersion: String(revision),
+            changes: [{ type: 'entity', projection: 'item', id: existingThing.id,
+                set: ThingMutationService.#itemChangePaths.map(([path, type]) => ({ path,
+                    value: type === 'number' ? 0 : type === 'boolean' ? false : type === 'list' ? []
+                        : type === 'object' ? {} : 'changed' })) }]
+        } : null;
+        const capture = contextInput && Globals.captureContextBeforeChange(contextInput);
+        let after;
+        try {
+            existingThing.replaceStateFrom(prepared.candidate, { preserveCreatedAt: true });
+            if (familyId && anchor) ItemCatalogue.publishValueAnchor(familyId, existingThing.rarity, anchor);
+            after = cloneJsonish(existingThing.toJSON());
+        } catch (error) {
+            Globals.releaseContextBeforeChange(capture);
+            throw error;
+        }
+        const changedFields = this.#changedFields(before, after);
+        if (changedFields.length) ThingMutationService.#contextRevisions.set(existingThing, revision);
+        const result = {
             thing: existingThing,
             receipt: this.#receipt({
                 operation,
                 thing: existingThing,
                 before,
                 after,
-                changedFields: this.#changedFields(before, after)
+                changedFields
             })
         };
+        if (contextInput && changedFields.length) {
+            ThingMutationService.#pendingContextNotifications.set(existingThing, { input: contextInput, capture,
+                prepared, operation, result });
+            ThingMutationService.#retryContextNotification(existingThing);
+        } else Globals.releaseContextBeforeChange(capture);
+        return result;
     }
 
     commitReplacement(existingThing, prepared) {

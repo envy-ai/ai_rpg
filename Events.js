@@ -15,6 +15,7 @@ const {
 const { snapshot: snapshotItemForSummary, compose: composeItemSummary } = require("./public/js/item-summary-presentation.js");
 const { assertThingVisibleToPlayerForInteraction, revealHiddenExit } = require("./HiddenDiscovery.js");
 const Globals = require("./Globals.js");
+const IdGenerator = require('./IdGenerator.js');
 const Player = require("./Player.js");
 const { isActorDispositionHostile } = require("./DispositionHostility.js");
 const Quest = require("./Quest.js");
@@ -6155,7 +6156,7 @@ class Events {
             const questWasComplete = quest.completed;
             if (!objectiveWasCompleted) {
                 Globals.sealQuestOfferDecisions?.({ questId: quest.id });
-                objective.completed = true;
+                quest.completeObjective(zeroBasedIndex);
             }
             const questIsComplete = quest.completed;
             const questJustCompleted = !questWasComplete && questIsComplete;
@@ -13833,7 +13834,7 @@ class Events {
                             }
                         }
 
-                        existingQuest.objectives = [];
+                        const nextObjectives = [];
                         const seenKeys = new Set();
 
                         const addObjective = (
@@ -13841,14 +13842,7 @@ class Events {
                             optional = false,
                             completed = false,
                         ) => {
-                            existingQuest.addObjective(description, optional);
-                            if (completed) {
-                                const lastObjective =
-                                    existingQuest.objectives[existingQuest.objectives.length - 1];
-                                if (lastObjective) {
-                                    lastObjective.completed = true;
-                                }
-                            }
+                            nextObjectives.push({ description, optional, completed });
                         };
 
                         for (const objective of objectiveDescriptions) {
@@ -13885,6 +13879,7 @@ class Events {
                             addObjective(state.description, state.optional, true);
                             seenKeys.add(key);
                         }
+                        existingQuest.replaceObjectives(nextObjectives);
 
                         if (!Array.isArray(context.updatedQuests)) {
                             context.updatedQuests = [];
@@ -16498,16 +16493,18 @@ class Events {
                     if (action === "arrived" || isFirstAppearance) {
                         const targetLocation = context.location || null;
                         if (targetLocation) {
+                            const previousLocationId = typeof npc.currentLocation === 'string' ? npc.currentLocation : null;
+                            const previousHidden = npc.hiddenFromPlayer;
+                            let placementToken = null;
+                            let restoreOriginRoster = null;
+                            let restoreTargetRoster = null;
                             try {
-                                const currentLocationId =
-                                    typeof npc.currentLocation === "string"
-                                        ? npc.currentLocation
-                                        : null;
+                                const currentLocationId = previousLocationId;
+                                let currentLocation = null;
                                 if (
                                     currentLocationId &&
                                     currentLocationId !== targetLocation.id
                                 ) {
-                                    let currentLocation = null;
                                     try {
                                         currentLocation = Location.get(currentLocationId);
                                     } catch (_) {
@@ -16517,6 +16514,16 @@ class Events {
                                         currentLocation =
                                             gameLocations.get(currentLocationId) || null;
                                     }
+                                }
+                                placementToken = Player.captureNpcPlacementBefore(npc, {
+                                    operationId: IdGenerator.nextSequential('npc_arrival'), operationVersion: '1'
+                                });
+                                restoreOriginRoster = currentLocation?.captureNpcIdsRollback?.() || null;
+                                restoreTargetRoster = targetLocation.captureNpcIdsRollback?.() || null;
+                                if (Globals.contextPublicationReady && !restoreTargetRoster) {
+                                    throw new Error('NPC arrival requires the native destination roster rollback boundary.');
+                                }
+                                if (currentLocation && currentLocationId !== targetLocation.id) {
                                     if (
                                         currentLocation &&
                                         typeof currentLocation.removeNpcId === "function"
@@ -16545,7 +16552,21 @@ class Events {
                                     npc.hiddenFromPlayer = entry.hideFromPlayer;
                                     context.locationRefreshRequested = true;
                                 }
+                                Player.notifyNpcPlacementCommitted(placementToken);
                             } catch (error) {
+                                if (placementToken?.accepted) throw error;
+                                const rollbackErrors = [];
+                                for (const restore of [restoreOriginRoster, restoreTargetRoster]) {
+                                    if (restore) try { restore(); } catch (cause) { rollbackErrors.push(cause); }
+                                }
+                                if (npc.currentLocation !== previousLocationId) try { npc.setLocation(previousLocationId); }
+                                catch (cause) { rollbackErrors.push(cause); }
+                                if (npc.hiddenFromPlayer !== previousHidden) try { npc.hiddenFromPlayer = previousHidden; }
+                                catch (cause) { rollbackErrors.push(cause); }
+                                try { Player.abortNpcPlacementCapture(placementToken); }
+                                catch (cause) { rollbackErrors.push(cause); }
+                                if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors],
+                                    `NPC arrival placement failed and rollback was incomplete for ${finalizedName}.`, { cause: error });
                                 console.warn(
                                     `Failed to place arriving NPC "${finalizedName}" in current location:`,
                                     error.message,
@@ -16630,6 +16651,11 @@ class Events {
                             continue;
                         }
 
+                        let placementToken = null;
+                        let restoreOriginRoster = null;
+                        let restoreTargetRoster = null;
+                        let previousLocationId = undefined;
+                        let previousHidden = null;
                         try {
                             if (
                                 isPartyMemberAlreadyWithPlayerAtDestination(
@@ -16642,7 +16668,17 @@ class Events {
                             }
 
                             removeDepartingPartyMember(npc);
+                            previousLocationId = typeof npc.currentLocation === 'string' ? npc.currentLocation : null;
+                            previousHidden = npc.hiddenFromPlayer;
                             const originLocation = npc.location || context.location || null;
+                            placementToken = Player.captureNpcPlacementBefore(npc, {
+                                operationId: IdGenerator.nextSequential('npc_departure'), operationVersion: '1'
+                            });
+                            restoreOriginRoster = originLocation?.captureNpcIdsRollback?.() || null;
+                            restoreTargetRoster = targetLocation.captureNpcIdsRollback?.() || null;
+                            if (Globals.contextPublicationReady && !restoreTargetRoster) {
+                                throw new Error('NPC departure requires the native destination roster rollback boundary.');
+                            }
                             if (
                                 originLocation &&
                                 typeof originLocation.removeNpcId === "function"
@@ -16662,10 +16698,7 @@ class Events {
                                     `  NPC ${finalizedName} moved to ${targetLocation.name || destinationLocationName}`,
                                 );
                             } else {
-                                console.warn(
-                                    `NPC ${finalizedName} cannot move: missing setLocation method.`,
-                                );
-                                continue;
+                                throw new Error(`NPC ${finalizedName} cannot move: missing setLocation method.`);
                             }
                             if (
                                 targetLocation &&
@@ -16677,7 +16710,22 @@ class Events {
                                 npc.hiddenFromPlayer = true;
                             }
                             this.departedCharacters.add(finalizedName);
+                            Player.notifyNpcPlacementCommitted(placementToken);
                         } catch (error) {
+                            if (placementToken?.accepted) throw error;
+                            const rollbackErrors = [];
+                            for (const restore of [restoreOriginRoster, restoreTargetRoster]) {
+                                if (restore) try { restore(); } catch (cause) { rollbackErrors.push(cause); }
+                            }
+                            if (previousLocationId !== undefined && npc.currentLocation !== previousLocationId) {
+                                try { npc.setLocation(previousLocationId); } catch (cause) { rollbackErrors.push(cause); }
+                            }
+                            if (previousHidden !== null && npc.hiddenFromPlayer !== previousHidden) {
+                                try { npc.hiddenFromPlayer = previousHidden; } catch (cause) { rollbackErrors.push(cause); }
+                            }
+                            try { Player.abortNpcPlacementCapture(placementToken); } catch (cause) { rollbackErrors.push(cause); }
+                            if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors],
+                                `NPC departure placement failed and rollback was incomplete for ${finalizedName}.`, { cause: error });
                             console.warn(
                                 `Failed to move NPC ${finalizedName} to destination '${targetLocation?.name || destinationLocationName}':`,
                                 error.message,
@@ -18543,16 +18591,27 @@ class Events {
             npc.setAbilities(parsedCharacter.abilities);
         }
         };
-        try {
-            npc.withHealthRatioPreserved(updateOwnedStatuses);
-        } catch (error) {
-            const failures = [];
-            for (const restore of [() => npc.setAbilities(previousAbilities), () => npc.setStatusEffects(previousIntrinsicEffects), () => npc.setHealth(previousStatusHealth)]) {
-                try { restore(); } catch (cause) { failures.push(cause); }
+        const notifyStatuses = Globals.contextPublicationReady && Player.getById(npc.id) === npc;
+        const statusIdentity = notifyStatuses ? { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+            operationId: IdGenerator.nextSequential('npc_status_alteration'), operationVersion: '1' } : null;
+        const statusChanges = notifyStatuses ? [{ type: 'entity', projection: 'actor', id: npc.id,
+            set: [{ path: 'abilities', value: [] }, { path: 'statusEffects', value: [] },
+                { path: 'techniques', value: [] }, { path: 'needs', value: [] }] }] : [];
+        const commitStatuses = () => {
+            try {
+                if (notifyStatuses) Globals.queueContextUpdate({ ...statusIdentity, changes: statusChanges });
+                npc.withHealthRatioPreserved(updateOwnedStatuses);
+            } catch (error) {
+                const failures = [];
+                for (const restore of [() => npc.setAbilities(previousAbilities), () => npc.setStatusEffects(previousIntrinsicEffects), () => npc.setHealth(previousStatusHealth)]) {
+                    try { restore(); } catch (cause) { failures.push(cause); }
+                }
+                if (failures.length) throw new AggregateError([error, ...failures], `Character status alteration failed and rollback was incomplete: ${error.message}`, { cause: error });
+                throw error;
             }
-            if (failures.length) throw new AggregateError([error, ...failures], `Character status alteration failed and rollback was incomplete: ${error.message}`, { cause: error });
-            throw error;
-        }
+        };
+        if (notifyStatuses) Globals.withStagedContextUpdates({ ...statusIdentity, changes: statusChanges }, commitStatuses);
+        else commitStatuses();
 
         const desiredInventory = Array.isArray(parsedCharacter.inventory)
             ? parsedCharacter.inventory

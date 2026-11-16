@@ -1,8 +1,49 @@
 const IdGenerator = require('./IdGenerator.js');
 const FavorIdentityRegistry = require('./FavorIdentityRegistry.js');
 const { normalizeFavorList, cloneFavor } = require('./FactionFavor.js');
+const Globals = require('./Globals.js');
 
 class Faction {
+  #contextMutationVersion = 0;
+  #pendingContextNotification = null;
+
+  #retryContextNotification() {
+    const pending = this.#pendingContextNotification;
+    if (!pending) return;
+    try {
+      Globals.queueContextUpdate(pending.input);
+      Globals.releaseContextBeforeChange(pending.capture);
+      this.#pendingContextNotification = null;
+    } catch (cause) {
+      const error = new Error(`Faction ${this.#id} committed, but its context notification failed: ${cause.message}`, { cause });
+      error.committedOperationId = pending.input.operationId;
+      throw error;
+    }
+  }
+
+  #commitContextPaths(paths, mutator, { rights = false } = {}) {
+    this.#retryContextNotification();
+    if (!Globals.contextPublicationReady) return mutator();
+    if (typeof Globals.isContextEntityInstalled !== 'function') {
+      throw new Error('Canonical faction installation check is unavailable.');
+    }
+    if (!Globals.isContextEntityInstalled('faction', this.#id, this)) return mutator();
+    const version = this.#contextMutationVersion + 1;
+    if (rights && !Globals.currentPlayer?.id) return mutator();
+    const input = { runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
+      operationId: `faction:${this.#id}`, operationVersion: String(version),
+      changes: [{ type: 'entity', projection: rights ? 'rights' : 'faction',
+        id: rights ? Globals.currentPlayer.id : this.#id,
+        set: paths.map(path => ({ path, value: ['tags', 'goals', 'repeatableFavors'].includes(path) ? [] : 'changed' })) }] };
+    const capture = Globals.captureContextBeforeChange(input);
+    let result;
+    try { result = mutator(); }
+    catch (error) { Globals.releaseContextBeforeChange(capture); throw error; }
+    this.#contextMutationVersion = version;
+    this.#pendingContextNotification = { input, capture };
+    this.#retryContextNotification();
+    return result;
+  }
   #id;
   #name;
   #tags;
@@ -276,30 +317,44 @@ class Faction {
     if (Faction.#isReservedName(trimmed)) {
       throw new Error('Faction name "None" is reserved. Choose another name.');
     }
-    Faction.#indexByName.delete(this.#name.toLowerCase());
-    this.#name = trimmed;
-    Faction.#indexByName.set(this.#name.toLowerCase(), this);
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitContextPaths(['name'], () => {
+      Faction.#indexByName.delete(this.#name.toLowerCase());
+      this.#name = trimmed;
+      Faction.#indexByName.set(this.#name.toLowerCase(), this);
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   set tags(value) {
-    this.#tags = Faction.#normalizeStringList(value);
-    this.#lastUpdated = new Date().toISOString();
+    const normalized = Faction.#normalizeStringList(value);
+    this.#commitContextPaths(['tags'], () => {
+      this.#tags = normalized;
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   set goals(value) {
-    this.#goals = Faction.#normalizeStringList(value);
-    this.#lastUpdated = new Date().toISOString();
+    const normalized = Faction.#normalizeStringList(value);
+    this.#commitContextPaths(['goals'], () => {
+      this.#goals = normalized;
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   set description(value) {
-    this.#description = Faction.#normalizeOptionalText(value, 'Faction description');
-    this.#lastUpdated = new Date().toISOString();
+    const normalized = Faction.#normalizeOptionalText(value, 'Faction description');
+    this.#commitContextPaths(['description'], () => {
+      this.#description = normalized;
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   set shortDescription(value) {
-    this.#shortDescription = Faction.#normalizeOptionalText(value, 'Faction short description');
-    this.#lastUpdated = new Date().toISOString();
+    const normalized = Faction.#normalizeOptionalText(value, 'Faction short description');
+    this.#commitContextPaths(['shortDescription'], () => {
+      this.#shortDescription = normalized;
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   set violenceLevel(value) {
@@ -309,15 +364,20 @@ class Faction {
 
   set homeRegionName(value) {
     if (value === null || value === undefined) {
-      this.#homeRegionName = null;
-      this.#lastUpdated = new Date().toISOString();
+      this.#commitContextPaths(['homeRegionName'], () => {
+        this.#homeRegionName = null;
+        this.#lastUpdated = new Date().toISOString();
+      });
       return;
     }
     if (typeof value !== 'string' || !value.trim()) {
       throw new Error('Faction homeRegionName must be a non-empty string or null.');
     }
-    this.#homeRegionName = value.trim();
-    this.#lastUpdated = new Date().toISOString();
+    const normalized = value.trim();
+    this.#commitContextPaths(['homeRegionName'], () => {
+      this.#homeRegionName = normalized;
+      this.#lastUpdated = new Date().toISOString();
+    });
   }
 
   set relations(value) {
@@ -334,8 +394,10 @@ class Faction {
     const tiers = Faction.#normalizeReputationTiers(value);
     // Revalidate existing favors so a tier edit cannot orphan a favor's minThreshold.
     normalizeFavorList(this.#favors, { tiers, factionName: this.#name, register: false });
-    this.#reputationTiers = tiers;
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitContextPaths(['repeatableFavors'], () => {
+      this.#reputationTiers = tiers;
+      this.#lastUpdated = new Date().toISOString();
+    }, { rights: true });
   }
 
   #reconcileRemovedFavorAccess(nextFavors) {
@@ -350,21 +412,25 @@ class Faction {
       tiers: this.#reputationTiers,
       factionName: this.#name
     });
-    FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
-    this.#reconcileRemovedFavorAccess(favors);
-    this.#favors = favors;
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitContextPaths(['repeatableFavors'], () => {
+      FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
+      this.#reconcileRemovedFavorAccess(favors);
+      this.#favors = favors;
+      this.#lastUpdated = new Date().toISOString();
+    }, { rights: true });
   }
 
   /** Replaces tiers and favors together so each set is validated against the other. */
   setReputationTiersAndFavors(tiersValue, favorsValue) {
     const tiers = Faction.#normalizeReputationTiers(tiersValue);
     const favors = normalizeFavorList(favorsValue, { tiers, factionName: this.#name });
-    FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
-    this.#reputationTiers = tiers;
-    this.#reconcileRemovedFavorAccess(favors);
-    this.#favors = favors;
-    this.#lastUpdated = new Date().toISOString();
+    this.#commitContextPaths(['repeatableFavors'], () => {
+      FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
+      this.#reputationTiers = tiers;
+      this.#reconcileRemovedFavorAccess(favors);
+      this.#favors = favors;
+      this.#lastUpdated = new Date().toISOString();
+    }, { rights: true });
   }
 
   getFavor(favorId) {
@@ -392,11 +458,13 @@ class Faction {
       delete next[index].cooldownMinutes;
     }
     const favors = normalizeFavorList(next, { tiers: this.#reputationTiers, factionName: this.#name });
-    FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
-    this.#reconcileRemovedFavorAccess(favors);
-    this.#favors = favors;
-    this.#lastUpdated = new Date().toISOString();
-    return cloneFavor(this.#favors[index]);
+    return this.#commitContextPaths(['repeatableFavors'], () => {
+      FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
+      this.#reconcileRemovedFavorAccess(favors);
+      this.#favors = favors;
+      this.#lastUpdated = new Date().toISOString();
+      return cloneFavor(this.#favors[index]);
+    }, { rights: true });
   }
 
   removeFavor(favorId) {
@@ -404,11 +472,13 @@ class Faction {
     if (index < 0) {
       return false;
     }
-    this.#favors.splice(index, 1);
-    FavorIdentityRegistry.retire(favorId);
-    for (const actor of require('./Player.js').getAll()) { actor.removeFactionFavorGrant(favorId); actor.removeFavorUsage(favorId); }
-    this.#lastUpdated = new Date().toISOString();
-    return true;
+    return this.#commitContextPaths(['repeatableFavors'], () => {
+      this.#favors.splice(index, 1);
+      FavorIdentityRegistry.retire(favorId);
+      for (const actor of require('./Player.js').getAll()) { actor.removeFactionFavorGrant(favorId); actor.removeFavorUsage(favorId); }
+      this.#lastUpdated = new Date().toISOString();
+      return true;
+    }, { rights: true });
   }
 
   set imageId(value) {

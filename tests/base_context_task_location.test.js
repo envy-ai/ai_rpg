@@ -82,3 +82,40 @@ test('changed target scene remains authoritative even if its ID matches the shar
     assert.match(task(text), /<taskLocation>[\s\S]*Updated target details/);
     assert.doesNotMatch(task(text), /<currentRegion>/);
 });
+
+test('frozen native scene and compact inventory survive a different task location', () => {
+    const env = createPromptEnv();
+    const harbor = region('Harbor');
+    const docks = location('loc_docks', 'Docks');
+    const shared = { regionContext: harbor, currentLocation: docks, npcs: [], itemsInScene: [] };
+    const context = buildBaseRenderContext({ promptUsesCaching: true, currentPlayerInventory: [{
+        name: 'Brass Compass', rarity: 'Common', level: 1, value: 3,
+        shortDescription: 'Points north.', description: 'Points north.', statusEffects: []
+    }], overrides: { sharedLocationScope: shared, currentRegion: harbor, currentLocation: docks, npcs: [], itemsInScene: [] } });
+    const native = env.render('base-context.xml.njk', context);
+    const system = native.match(/<systemPrompt><!\[CDATA\[([\s\S]*?)]]><\/systemPrompt>/)[1];
+    const generation = native.match(/<generationPrompt><!\[CDATA\[([\s\S]*?)]]><\/generationPrompt>/)[1];
+    const marker = '[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]';
+    const prefix = generation.slice(0, generation.indexOf(marker));
+    const journal = '<contextUpdate>\n<event>Lantern lit.</event>\n</contextUpdate>\n';
+    const rendered = env.render('base-context.xml.njk', { ...context,
+        currentRegion: region('Retro Ward'), currentLocation: location('loc_museum', 'Pixel Museum'), taskLocationOverrideActive: true,
+        frozenBaseContext: { systemPrompt: system, generationPrefix: `${prefix}${journal}${marker}` }
+    });
+    const sharedOutput = gameState(rendered);
+    assert.match(sharedOutput, /<name>Docks<\/name>/);
+    assert.match(sharedOutput, /Brass Compass: quantity 1; Common level 1 \(3 gold\) - Points north\./);
+    assert.doesNotMatch(sharedOutput, /Pixel Museum/);
+    assert.equal((rendered.match(/<contextUpdate>/g) || []).length, 1);
+    assert.match(task(rendered), /<taskLocation>[\s\S]*<name>Pixel Museum<\/name>[\s\S]*<\/taskLocation>/);
+});
+
+test('frozen default refresh does not repeat the changed player scene as a task override', () => {
+    const docks = location('loc_docks', 'Docks');
+    const shared = { regionContext: region('Harbor'), currentLocation: docks, npcs: [], itemsInScene: [] };
+    const output = render({ sharedLocationScope: shared, currentRegion: region('Harbor'),
+        currentLocation: { ...docks, description: 'Updated scene.' }, npcs: [], itemsInScene: [],
+        taskLocationOverrideActive: false,
+        frozenBaseContext: { systemPrompt: 'Frozen system.', generationPrefix: 'Frozen shared.\n<contextUpdate>\n</contextUpdate>\n[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]' } });
+    assert.doesNotMatch(task(output), /<taskLocation>/);
+});

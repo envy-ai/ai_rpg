@@ -638,7 +638,8 @@ test('the API route audit wrapper captures request id and start/end locations ar
         currentPlayer: player,
         gameLocations: locations,
         chatHistory: [],
-        EventReprocessor: { runTurn: (_options, callback) => callback() }
+        EventReprocessor: { runTurn: (_options, callback) => callback() },
+        withRewardGameplayOperation: handler => handler
     };
     try {
         vm.runInNewContext(`${apiSource.slice(helperStart, helperEnd)}\nglobalThis.withTurnPromptAudit = withTurnPromptAudit;`, context);
@@ -704,6 +705,7 @@ test('a swallowed supplemental-story parser failure is retained by its audited b
         recordTurnContextError: error => contextErrors.push(error),
         config: { ai: {} },
         LLMClient: {
+            withProtectedStrataWorkflow: callback => callback(),
             async chatCompletion(options = {}) {
                 const response = 'PRIVATE_SUPPLEMENTAL_RESPONSE_BODY';
                 if (options.responseValidator) {

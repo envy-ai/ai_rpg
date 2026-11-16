@@ -19,6 +19,7 @@ function makeBaseRuntime(overrides = {}) {
     };
     let completionCalls = 0;
     const LLMClient = overrides.LLMClient || {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             completionCalls += 1;
@@ -359,6 +360,7 @@ test('alterLocation retains its prompt reservation while its nested prompt work 
         }
     };
     const LLMClient = {
+        withProtectedStrataWorkflow: callback => callback(),
         ...require('./helpers/llmClientRuntimeFixture.js'),
         async chatCompletion(options) {
             completionCalls += 1;

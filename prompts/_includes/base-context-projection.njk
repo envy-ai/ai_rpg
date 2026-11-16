@@ -1,0 +1,24 @@
+{# Native scoped slices reuse the exact ordinary-base macros. The caller selects
+   one already mapped target; this template never builds a world context. #}
+{% set ignorePromptLevelOmissions = config and config.prompt_uses_caching == true %}
+{% set effectiveOmitInventoryItems = omitInventoryItems and not ignorePromptLevelOmissions %}
+{% set effectiveOmitAbilities = omitAbilities and not ignorePromptLevelOmissions %}
+{% set effectiveSuppressQuestList = suppressQuestList and not ignorePromptLevelOmissions %}
+{% set saveFileVersion = Globals.saveFileSaveVersion %}
+{% if Globals.saveGameSaveVersion is defined %}{% set saveFileVersion = Globals.saveGameSaveVersion %}{% endif %}
+{% set useShortDescriptions = saveFileVersion >= 1 %}
+{% if targetKind == 'location' %}{% set partyMemberIds = targetPartyMemberIds %}{% endif %}
+{% from "_includes/base-context-macros.njk" import renderNpc, renderPartyMember, renderPlayer, renderLocationScope, renderQuest, renderFaction, renderMysteryThread, renderTracker, renderWorldTime, renderWeather, itemQuantityField, itemValueSummary, renderLegacyPlayerItem, renderLegacyLocationItem with context %}
+{% if targetKind == 'local-actor' %}{{ renderNpc(target) }}
+{% elif targetKind == 'party-actor' %}{{ renderPartyMember(target) }}
+{% elif targetKind == 'player' %}{{ renderPlayer(target) }}
+{% elif targetKind == 'location' %}{{ renderLocationScope(none, target, targetNpcs, targetItemsInScene, false, false) }}
+{% elif targetKind == 'region' %}{{ renderLocationScope(target, none, [], [], false, true) }}
+{% elif targetKind == 'item' %}<itemProjection>{% if canonicalItemFamiliesV3 %}{% set itemContextItems = [target] %}{% include "_includes/item-context-v3.njk" %}{% elif useShortDescriptions %}{{ target.name }}: {{ itemQuantityField(target) }}{{ target.rarity | default('common', true) }} level {{ target.level | default(1, true) }} {{ itemValueSummary(target) }} - {{ target.shortDescription | default(target.description, true) }}{% elif targetHolderKind == 'location' %}{{ renderLegacyLocationItem(target) }}{% else %}{{ renderLegacyPlayerItem(target) }}{% endif %}</itemProjection>
+{% elif targetKind == 'quest' %}{{ renderQuest(target) }}
+{% elif targetKind == 'faction' %}{{ renderFaction(target) }}
+{% elif targetKind == 'mystery' %}{{ renderMysteryThread(target) }}
+{% elif targetKind == 'tracker' %}<trackerProjection>{{ renderTracker(target) }}</trackerProjection>
+{% elif targetKind == 'rights' %}<rightsProjection>{% set rewardOwnershipContext = target %}{% set factionFavors = target.factionFavors %}{% include "_includes/character-property-favors-v2.njk" %}{% include "_includes/faction-favors-rewards-v2.njk" %}</rightsProjection>
+{% elif targetKind == 'world' %}<worldProjection>{{ renderWorldTime(target) }}{{ renderWeather(target) }}</worldProjection>
+{% endif %}

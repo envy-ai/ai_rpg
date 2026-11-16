@@ -13856,11 +13856,13 @@ const createChatToolRuntime = ({
         });
     };
 
-    const runChatCompletionWithToolLoop = async (options) => PromptFailureReporter.run({
-        metadataLabel: options?.metadataLabel || 'chat',
-        kind: 'tool_loop',
-        signal: options?.requestOptions?.signal
-    }, () => runChatCompletionWithToolLoopInternal(options));
+    const runChatCompletionWithToolLoop = async (options) => LLMClient.withProtectedStrataWorkflow(() => (
+        PromptFailureReporter.run({
+            metadataLabel: options?.metadataLabel || 'chat',
+            kind: 'tool_loop',
+            signal: options?.requestOptions?.signal
+        }, () => runChatCompletionWithToolLoopInternal(options))
+    ));
 
     return {
         CHAT_TOOL_DEFINITIONS,
