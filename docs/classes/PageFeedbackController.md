@@ -9,6 +9,7 @@ in this controller. `dialog()` still returns the native element, allowing caller
 to use its ordinary close event and `close()` method.
 
 - `showError(Error|string, {returnFocus}?)` displays a persistent native modal dialog with original message/stack, scrollable escaped text, keyboard/Escape dismissal and focus restoration. Pass the invoking control when asynchronous work disables it and moves browser focus before the error arrives.
+  When a browser stack omits the message (as Firefox stacks can), the message is prepended to its original frames. Stacks already containing the message stay unchanged.
   An error carrying a safe `promptFailure` envelope instead opens the shared modeless failure window, deduplicated against realtime delivery by its UUID. Other errors retain the native modal.
   Focus returns to the invoking element, or its same-ID replacement when the page rerenders that control while the modal is open.
 - `dialog(title, text, {returnFocus, content}?)` retains the escaped preformatted text behavior by default. Optional `content` must be a DOM Node (never an HTML string); this variant composes the shared `.modal__dialog`, header/body/footer and button classes with the existing native focus/Escape/close lifecycle. Build caller content with safe DOM methods such as `textContent`. The formula-variable table exercises this variant above an unsaved technique editor; dismissing it leaves the editor open and restores its invoking control.

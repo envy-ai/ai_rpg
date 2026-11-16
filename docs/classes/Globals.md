@@ -1,5 +1,7 @@
 # Globals
 
+Reward integration installs canonical `characterOwnershipService` and `questLargeItemRewardService` references, with [service ownership](CharacterOwnershipService.md) and [delivery](QuestLargeItemRewardService.md) state remaining in their native entities/quests. Trusted `getRewardGameplayContext` and `assertRewardGameplayCurrent` hooks expose the server-owned admitted lease, never a client-supplied authorization. `assertNoPendingLargeItemDelivery` is a read-only guard; `reconcileLargeItemDeliveryChat` is invoked only under admitted mutation ownership. See [RewardGameplayRuntime](RewardGameplayRuntime.md) for lifecycle and save boundaries.
+
 ## Arrival visit snapshots and hidden discovery
 
 `recordPlayerArrivalVisitState(...)` captures destination visit state before movement. Automatic Thing/exit checks use `getPlayerArrivalWasVisitedBeforeMove(...)`, not post-move `Location.visited`, and therefore do not reroll on revisits.

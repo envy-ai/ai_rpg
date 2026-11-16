@@ -1,12 +1,17 @@
 'use strict';
 
 const MainQuest = require('./MainQuest.js');
+const QuestRewardStateGuard = require('./QuestRewardStateGuard.js');
+const { BEATS: HERO_JOURNEY_BEATS } = require('./MainQuestHeroJourney.js');
 
 const MODES = Object.freeze(['new', 'sequel', 'auto']);
 const PROMINENCE_THRESHOLDS = Object.freeze({ normal: 6, high: 15 });
 const MAX_GOAL_LENGTH = 500;
 
 const text = value => (typeof value === 'string' ? value.trim() : '');
+
+const generationStageCount = (stageCount, followHeroJourney = false) =>
+    followHeroJourney ? HERO_JOURNEY_BEATS.length : stageCount;
 
 // ---------------------------------------------------------------------------
 // Config
@@ -151,7 +156,7 @@ function parseStageDetailNode(node, label) {
 // Prompt parsers
 // ---------------------------------------------------------------------------
 
-function parseGenerateResponse(raw, { stageCount, mode, resolvers, pressureEnabled }) {
+function parseGenerateResponse(raw, { stageCount, followHeroJourney = false, mode, resolvers, pressureEnabled }) {
     const root = parseRoot(raw, 'mainQuest');
     let chosenMode = childText(root, 'modeChosen').toLowerCase();
     if (mode === 'auto') {
@@ -164,8 +169,9 @@ function parseGenerateResponse(raw, { stageCount, mode, resolvers, pressureEnabl
     const stagesNode = child(root, 'stages');
     if (!stagesNode) throw new Error('<mainQuest> needs <stages>.');
     const stages = parseStageOutlines(stagesNode, 'Stage');
-    if (stages.length !== stageCount) {
-        throw new Error(`<stages> must contain exactly ${stageCount} <stage> entries; got ${stages.length}.`);
+    const requiredStageCount = generationStageCount(stageCount, followHeroJourney);
+    if (stages.length !== requiredStageCount) {
+        throw new Error(`<stages> must contain exactly ${requiredStageCount} <stage> entries${followHeroJourney ? ', one for each Hero’s Journey beat in order' : ''}; got ${stages.length}. Supply the missing stages or remove extras in the numbered order.`);
     }
     const endingsNode = child(root, 'endings');
     const endings = endingsNode ? parseEndings(endingsNode) : [];
@@ -276,7 +282,7 @@ function parseCheckResponse(raw, { mainQuest, resolvers, pressureEnabled }) {
         const stagesNode = child(replanNode, 'stages');
         const stages = stagesNode ? parseStageOutlines(stagesNode, 'Replanned stage') : null;
         if (stages && stages.length !== remainingAfterChange) {
-            throw new Error(`<replan><stages> must contain exactly ${remainingAfterChange} stages (the stages after the current one); got ${stages.length}.`);
+            throw new Error(`<replan><stages> must contain exactly ${remainingAfterChange} stages (the stages after the current one${mainQuest.followHeroJourney ? ', one for each remaining Hero’s Journey beat in order' : ''}); got ${stages.length}. Supply the missing future stages or remove extras without changing past or current stages.`);
         }
         const endingsNode = child(replanNode, 'endings');
         const endings = endingsNode ? parseEndings(endingsNode) : null;
@@ -369,7 +375,7 @@ function parseTinyBrainSection(raw, sectionName, ctx) {
     const wrap = tag => `<${tag}>${innerXml(root)}</${tag}>`;
     switch (sectionName) {
         case 'concept': {
-            parseGenerateResponse(`<mainQuest>${innerXml(root)}${placeholderPlan(ctx.stageCount)}${PLACEHOLDER_CLOSURE}</mainQuest>`, ctx);
+            parseGenerateResponse(`<mainQuest>${innerXml(root)}${placeholderPlan(generationStageCount(ctx.stageCount, ctx.followHeroJourney))}${PLACEHOLDER_CLOSURE}</mainQuest>`, ctx);
             return { xml: innerXml(root) };
         }
         case 'plan': {
@@ -377,7 +383,7 @@ function parseTinyBrainSection(raw, sectionName, ctx) {
             return { xml: innerXml(root) };
         }
         case 'closure': {
-            parseGenerateResponse(`<mainQuest>${placeholderConcept(ctx.mode)}${placeholderPlan(ctx.stageCount)}${innerXml(root)}</mainQuest>`, ctx);
+            parseGenerateResponse(`<mainQuest>${placeholderConcept(ctx.mode)}${placeholderPlan(generationStageCount(ctx.stageCount, ctx.followHeroJourney))}${innerXml(root)}</mainQuest>`, ctx);
             return { xml: innerXml(root) };
         }
         case 'progress': {
@@ -476,11 +482,13 @@ function buildFullPromptView(mainQuest, { getQuestById = () => null } = {}) {
     return {
         ...mainQuest.toJSON(),
         stageCount: mainQuest.stages.length,
+        heroJourneyBeats: mainQuest.followHeroJourney ? HERO_JOURNEY_BEATS : [],
         stages: mainQuest.stages.map((stage, index) => {
             const quest = stage.questId ? getQuestById(stage.questId) : null;
             return {
                 ...stage,
                 number: index + 1,
+                heroJourneyBeat: mainQuest.followHeroJourney ? HERO_JOURNEY_BEATS[index] : null,
                 isCurrent: index === mainQuest.currentStageIndex,
                 questName: quest?.name || null,
                 questCompleted: quest ? Boolean(quest.completed) : null
@@ -512,14 +520,17 @@ function applyPlotAnalysisPin(state, mainQuest) {
 function normalizeStartRequest(raw = {}) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Start request must be an object with optional goal and mode.');
     for (const key of Object.keys(raw)) {
-        if (!['goal', 'mode'].includes(key)) throw new Error(`Start request has unknown field "${key}". Valid fields: goal, mode.`);
+        if (!['goal', 'mode', 'followHeroJourney'].includes(key)) throw new Error(`Start request has unknown field "${key}". Valid fields: goal, mode, followHeroJourney.`);
     }
     if (raw.goal !== undefined && raw.goal !== null && typeof raw.goal !== 'string') throw new Error('goal must be a string when provided.');
     const goal = text(raw.goal);
     if (goal.length > MAX_GOAL_LENGTH) throw new Error(`goal must be ${MAX_GOAL_LENGTH} characters or fewer.`);
     const mode = raw.mode === undefined || raw.mode === null || raw.mode === '' ? null : text(raw.mode);
     if (mode !== null && !MODES.includes(mode)) throw new Error(`mode must be one of: ${MODES.join(', ')}.`);
-    return { goal, mode };
+    if (raw.followHeroJourney !== undefined && typeof raw.followHeroJourney !== 'boolean') {
+        throw new Error('followHeroJourney must be true or false when provided.');
+    }
+    return { goal, mode, followHeroJourney: raw.followHeroJourney === true };
 }
 
 // ---------------------------------------------------------------------------
@@ -529,6 +540,7 @@ function normalizeStartRequest(raw = {}) {
 /**
  * Lifecycle orchestration. Every dependency is injected so tests can drive it
  * without a server:
+ *  assertCurrent() validates the caller's admitted gameplay operation,
  *  getConfig(), getPlayer(), getWorldMinute(), getWorldTime(),
  *  runPrompt({ promptType, label, variables, parse }) -> parsed result,
  *  resolvers: { findNpcByName, findFactionByName },
@@ -542,9 +554,16 @@ function normalizeStartRequest(raw = {}) {
  * are saved with the game's next ordinary save or autosave.
  */
 function createMainQuestRuntime(deps) {
+    if (typeof deps?.assertCurrent !== 'function') {
+        throw new TypeError('Main quest runtime requires assertCurrent().');
+    }
     let chain = Promise.resolve();
     const exclusive = (operation) => {
-        const run = chain.then(operation, operation);
+        const perform = () => {
+            deps.assertCurrent();
+            return operation();
+        };
+        const run = chain.then(perform, perform);
         chain = run.catch(() => {});
         return run;
     };
@@ -557,6 +576,7 @@ function createMainQuestRuntime(deps) {
     };
 
     async function applyPressure(mainQuest, pressure) {
+        deps.assertCurrent();
         if (!pressure) return;
         if (pressure.playerFacingText) mainQuest.pressure.playerFacingText = pressure.playerFacingText;
         if (!pressure.deadline || !settings().pressureClockEnabled) {
@@ -575,6 +595,7 @@ function createMainQuestRuntime(deps) {
             location: pressure.deadline.location,
             in: pressure.deadline.in
         });
+        deps.assertCurrent();
         const scheduledEvent = deps.ScheduledEvent.getById(scheduled.id);
         if (scheduledEvent) scheduledEvent.sourceMainQuestId = mainQuest.id;
         mainQuest.pressure.scheduledEventIds = [...mainQuest.pressure.scheduledEventIds, scheduled.id];
@@ -602,6 +623,7 @@ function createMainQuestRuntime(deps) {
     }
 
     function stopPressure(mainQuest) {
+        deps.assertCurrent();
         const worldMinute = deps.getWorldMinute();
         const worldTime = deps.getWorldTime();
         for (const eventId of mainQuest.pressure.scheduledEventIds) {
@@ -618,8 +640,28 @@ function createMainQuestRuntime(deps) {
         mainQuest.touch();
     }
 
+    function requireReplaceableStageQuest(mainQuest) {
+        const stage = mainQuest.currentStage;
+        if (!stage || !['pending', 'active'].includes(stage.status)) {
+            throw new Error('mainQuest.currentStage.status must be pending or active to generate its quest; completed/skipped stages cannot be regenerated. Use action=check to evaluate current progress.');
+        }
+        if (!stage.questId) return null;
+        const quest = deps.getQuestById(stage.questId);
+        if (!quest || quest.questLineId !== mainQuest.id || quest.stageId !== stage.id) {
+            throw new Error(`mainQuest.stages.${stage.id}.questId (${stage.questId}) does not resolve to its linked stage quest; repair the saved linkage before regenerating this stage.`);
+        }
+        if (quest.completed || quest.rewardClaimed || quest.rewardNotesPresented
+            || quest.appliedRewardBenefitIds?.length || Object.keys(quest.rewardBenefitResults || {}).length
+            || Object.keys(quest.largeItemDeliveries || {}).length
+            || (quest.rewardBenefits || []).some(benefit => QuestRewardStateGuard.committed(quest, benefit, { player: requirePlayer() }))) {
+            throw new Error(`mainQuest.stages.${stage.id}.questId (${quest.id}) is completed or has committed rewards/deliveries and cannot be replaced; resolve pending rewards or deliveries through their normal controls, then use action=check to advance the main quest. Only an unfinished quest without reward receipts can be regenerated.`);
+        }
+        return quest;
+    }
+
     /** previousStage: { title, outcome, questCompleted } when advancing from an earlier stage, else null. */
     async function startStage(mainQuest, { previousStage = null } = {}) {
+        deps.assertCurrent();
         const stage = mainQuest.currentStage;
         const next = mainQuest.nextStage;
         const result = await deps.runPrompt({
@@ -639,11 +681,14 @@ function createMainQuestRuntime(deps) {
                 pressureEnabled: settings().pressureClockEnabled
             })
         });
+        deps.assertCurrent();
         mainQuest.setStageDetail(stage.id, result.current);
         if (next && result.next) mainQuest.setStageDetail(next.id, result.next);
         for (const binding of result.bindings) mainQuest.bindRole(binding.key, binding.boundTo, `Bound when stage ${mainQuest.currentStageIndex + 1} began.`);
         await applyPressure(mainQuest, result.pressure);
+        deps.assertCurrent();
         const quest = await deps.createStageQuest({ mainQuest, stage, summary: result.quest.summary, giver: result.quest.giver });
+        deps.assertCurrent();
         if (!quest?.id) throw new Error(`Stage ${mainQuest.currentStageIndex + 1} quest was not created.`);
         stage.questId = quest.id;
         stage.status = 'active';
@@ -653,8 +698,44 @@ function createMainQuestRuntime(deps) {
         return quest;
     }
 
+    async function generateCurrentStageQuest() {
+        return exclusive(async () => {
+            if (!settings().enabled) throw new Error('The main quest is disabled (main_quest.enabled is false).');
+            requirePlayer();
+            const mainQuest = MainQuest.getActive();
+            if (!mainQuest) throw new Error('There is no active main quest; use action=start before generating a stage.');
+            const stage = mainQuest.currentStage;
+            const existingQuest = requireReplaceableStageQuest(mainQuest);
+            const summary = text(stage.detail?.objective);
+            if (!summary) {
+                throw new Error(`mainQuest.stages.${stage.id}.detail.objective is required to generate its quest; restore the existing detailed stage definition first. This command does not generate or change the stage skeleton.`);
+            }
+            // Regenerate only the ordinary tracking quest from the already saved
+            // objective. Native base context supplies the established storyline.
+            const quest = await deps.createStageQuest({ mainQuest, stage, summary, giver: existingQuest?.giverName || '' });
+            if (!quest?.id) throw new Error(`Stage ${mainQuest.currentStageIndex + 1} quest was not created.`);
+            try {
+                deps.assertCurrent();
+                stage.questId = quest.id;
+                stage.status = 'active';
+                mainQuest.touch();
+                if (existingQuest && deps.removePlayerQuest(existingQuest.id) !== true) {
+                    throw new Error(`The previous stage quest ${existingQuest.id} could not be removed from the player; inspect the old and replacement quest ownership before continuing.`);
+                }
+                deps.emitUpdate('stage-quest-generated');
+                return { mainQuest, stage, quest };
+            } catch (error) {
+                const linked = stage.questId === quest.id;
+                const failure = new Error(`Main quest stage-quest generation created quest ${quest.id} for ${mainQuest.id}/${stage.id}, but a later step failed: ${error.message} ${linked ? 'The replacement quest is linked.' : 'Stage linkage did not complete.'} Inspect /mainquest action=status and the quest list before explicitly regenerating again.`, { cause: error });
+                failure.code = error.code || 'MAIN_QUEST_STAGE_PARTIALLY_COMMITTED';
+                failure.stageGeneration = { mainQuestId: mainQuest.id, stageId: stage.id, questId: quest.id, linked };
+                throw failure;
+            }
+        });
+    }
+
     async function start(request = {}) {
-        const { goal, mode: requestedMode } = normalizeStartRequest(request);
+        const { goal, mode: requestedMode, followHeroJourney } = normalizeStartRequest(request);
         return exclusive(async () => {
             const config = settings();
             if (!config.enabled) throw new Error('The main quest is disabled (main_quest.enabled is false).');
@@ -667,6 +748,7 @@ function createMainQuestRuntime(deps) {
             const requested = requestedMode || 'new';
             if (requested === 'sequel' && !previous) throw new Error('A sequel needs an earlier main quest; there is none in this save.');
             const mode = requested === 'auto' && !previous ? 'new' : requested;
+            const stageCount = generationStageCount(config.stageCount, followHeroJourney);
 
             const generated = await deps.runPrompt({
                 promptType: 'main-quest-generate',
@@ -675,18 +757,22 @@ function createMainQuestRuntime(deps) {
                     mainQuestGeneration: {
                         playerGoal: goal,
                         mode,
-                        stageCount: config.stageCount,
+                        stageCount,
+                        followHeroJourney,
+                        heroJourneyBeats: followHeroJourney ? HERO_JOURNEY_BEATS : [],
                         pressureEnabled: config.pressureClockEnabled,
                         previous: mode === 'new' ? null : (previous ? buildFullPromptView(previous, deps) : null)
                     }
                 },
                 parse: raw => parseGenerateResponse(raw, {
-                    stageCount: config.stageCount,
+                    stageCount,
+                    followHeroJourney,
                     mode,
                     resolvers: deps.resolvers,
                     pressureEnabled: config.pressureClockEnabled
                 })
             });
+            deps.assertCurrent();
             if (MainQuest.getActive()) throw new Error('Another main quest became active while this one was generated; nothing was changed.');
             const mainQuest = new MainQuest({
                 title: generated.title,
@@ -696,6 +782,7 @@ function createMainQuestRuntime(deps) {
                 antagonist: generated.antagonist,
                 roles: generated.roles,
                 stages: generated.stages,
+                followHeroJourney,
                 endings: generated.endings,
                 mode: generated.mode,
                 previousMainQuestId: generated.mode === 'sequel' ? previous?.id || null : null
@@ -704,12 +791,18 @@ function createMainQuestRuntime(deps) {
                 await applyPressure(mainQuest, generated.pressure);
                 await startStage(mainQuest);
             } catch (error) {
-                stopPressure(mainQuest);
-                mainQuest.status = 'abandoned';
-                mainQuest.completedAt = new Date().toISOString();
-                MainQuest.removeById(mainQuest.id);
+                try {
+                    stopPressure(mainQuest);
+                    mainQuest.status = 'abandoned';
+                    mainQuest.completedAt = new Date().toISOString();
+                    MainQuest.removeById(mainQuest.id);
+                } catch (cleanupError) {
+                    throw new AggregateError([error, cleanupError],
+                        'Main quest start failed and its cleanup could not complete.', { cause: error });
+                }
                 throw error;
             }
+            deps.assertCurrent();
             MainQuest.setOffer({ state: 'started' });
             deps.emitUpdate('started');
             return mainQuest;
@@ -717,6 +810,7 @@ function createMainQuestRuntime(deps) {
     }
 
     async function finish(mainQuest, ending) {
+        deps.assertCurrent();
         mainQuest.status = 'completed';
         mainQuest.reachedEnding = ending;
         mainQuest.completedAt = new Date().toISOString();
@@ -727,7 +821,9 @@ function createMainQuestRuntime(deps) {
             variables: { mainQuestFull: buildFullPromptView(mainQuest, deps) },
             parse: parseWrapupResponse
         });
+        deps.assertCurrent();
         await deps.storeWrapUp({ mainQuest, prose: wrapUp.prose });
+        deps.assertCurrent();
         MainQuest.setOffer({ state: 'pending', followUpOf: mainQuest.id });
     }
 
@@ -749,6 +845,7 @@ function createMainQuestRuntime(deps) {
                 },
                 parse: raw => parseCheckResponse(raw, { mainQuest, resolvers: deps.resolvers, pressureEnabled: config.pressureClockEnabled })
             });
+            deps.assertCurrent();
             if (MainQuest.getActive() !== mainQuest) return null;
 
             if (result.newLockedFacts.length) mainQuest.addLockedFacts(result.newLockedFacts);
@@ -756,6 +853,7 @@ function createMainQuestRuntime(deps) {
             if (result.replan?.stages) mainQuest.replanFutureStages(result.replan.stages);
             if (result.replan?.endings) mainQuest.replaceEndings(result.replan.endings);
             await applyPressure(mainQuest, result.pressure);
+            deps.assertCurrent();
 
             let previousStage = null;
             if (result.progress !== 'none') {
@@ -780,6 +878,7 @@ function createMainQuestRuntime(deps) {
                 }
                 await finish(mainQuest, result.ending);
             }
+            deps.assertCurrent();
             mainQuest.touch();
             deps.emitUpdate(result.progress === 'none' ? 'checked' : result.progress);
             return result;
@@ -824,6 +923,7 @@ function createMainQuestRuntime(deps) {
      * check runs at the end of the turn; several signals in one turn merge.
      */
     function noteProgressSignal({ kind, evidence }) {
+        deps.assertCurrent();
         const mainQuest = MainQuest.getActive();
         if (!settings().enabled || !mainQuest) return false;
         const evidenceList = pendingSignal?.mainQuestId === mainQuest.id ? pendingSignal.evidence : [];
@@ -842,6 +942,7 @@ function createMainQuestRuntime(deps) {
      * triggers the rest.
      */
     function noteCompletedTurn() {
+        deps.assertCurrent();
         const config = settings();
         const mainQuest = MainQuest.getActive();
         const signal = pendingSignal?.mainQuestId === mainQuest?.id ? pendingSignal : null;
@@ -855,11 +956,12 @@ function createMainQuestRuntime(deps) {
         return mainQuest.turnsSinceProgress % config.fullCheckInterval === 0 ? { reason: 'interval', signal: null } : null;
     }
 
-    return { start, runCheck, abandon, declineOffer, noteCompletedTurn, noteProgressSignal, applyPressure, stopPressure };
+    return { start, runCheck, generateCurrentStageQuest, abandon, declineOffer, noteCompletedTurn, noteProgressSignal, applyPressure, stopPressure };
 }
 
 module.exports = {
     MODES,
+    HERO_JOURNEY_BEATS,
     PROMINENCE_THRESHOLDS,
     resolveConfig,
     parseGenerateResponse,

@@ -26,7 +26,7 @@ function getPlayerTechniqueAuthoringContext(actors, { sharedTechniqueContext = n
         actors: actors.map(actor => compactTechniqueActorFacts({ id: actor.id, name: actor.name, class: actor.class, race: actor.race, description: actor.description, health: actor.health, maxHealth: actor.maxHealth, isDead: actor.isDead, isDisabled: actor.isDisabled, abilities: actor.getAbilities(), needBars: actor.getNeedBars({ scope: 'active' }) }, { includeFormulaFacts: false })),
         ...(missingActors.length || sharedTechniqueContext === null ? { techniqueContext } : {}),
         catalog: { disciplines: buildTechniqueCatalogueOutlineGroups({
-            definitions: TechniqueService.getDefinitions().filter(definition => !definition.provenance?.private && accessible.has(definition.disciplineId)),
+            definitions: TechniqueService.getDefinitions().filter(definition => !definition.provenance?.private && definition.disciplineIds.some(id => accessible.has(id))),
             disciplines: TechniqueService.getDisciplines().filter(discipline => accessible.has(discipline.id))
         }).filter(group => group.techniques.length) }
     };

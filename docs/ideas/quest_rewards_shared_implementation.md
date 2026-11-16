@@ -1,26 +1,20 @@
 # Quest rewards: shared implementation companion
 
-This document copies the material relevant to the five implementation plans from [Non-Material Quest Rewards Plan](quest_nonmaterial_rewards_plan.md). Use this companion for their shared implementation prerequisites and confirmed cross-feature contracts; each linked plan remains authoritative for its domain-specific behavior. All proposed work remains unimplemented.
+This document copies the material relevant to the five implementation plans from [Non-Material Quest Rewards Plan](quest_nonmaterial_rewards_plan.md). Use this companion for their shared implementation prerequisites and confirmed cross-feature contracts; each linked plan remains authoritative for its domain-specific behavior. Current delivery and verification are tracked in the [implementation progress ledger](quest_rewards_implementation_progress.md); the contracts below remain acceptance criteria.
 
 The extraction includes existing reward infrastructure, the complete shared implementation contracts, repeatable services/favors, location/region property, narrative notes, completion behavior and applicable verification. Broader access, title, world-change and other future asset proposals remain in the source document.
 
 ## Implementation Status
 
-The shared typed registry, persisted quest fields, narrative notes, per-benefit application ids, completion summaries, confirmation/editor/list UI, generic field mutation, and explicit pending-reward retry flow are implemented. Registered mechanics are `party-member` and the deliberately narrow `knowledge/route` subtype. The other proposed types and broader knowledge subtypes remain intentionally disabled and fail validation until their authoritative service, access, knowledge, ownership, title, or world-change systems and registered definitions exist.
+The current worktree registers `party-member`, exact `knowledge/route`, `technique-learn`, `technique-upgrade`, `faction-favor`, `individual-favor` and location/region `property` benefits. Physical scenery uses separate `rewardLargeItems` and durable `largeItemDeliveries`. Implementation and verification are complete for these five plans; native integration evidence and test boundaries are recorded in the [progress ledger](quest_rewards_implementation_progress.md) and [acceptance record](quest_rewards_implementation_verification.md).
 
-The [technique rewards and upgrades implementation plan](quest_technique_rewards_implementation_plan.md) describes the proposed integration with the existing authoritative technique-learning and personal-improvement services, including automatic discipline access. That integration is planned, not implemented.
+The [technique plan](quest_technique_rewards_implementation_plan.md) covers trusted learning/upgrades with automatic explicit discipline access; the [faction-favor plan](quest_faction_favor_rewards_implementation_plan.md) grants repeatable access without another reputation tier. The [individual-favor plan](individual_favors_implementation_plan.md) supplies repeatable character services from quests/events. The [ownership plan](character_location_region_ownership_implementation_plan.md) provides checked direct player/NPC ownership and property rewards. The [large-item plan](quest_large_item_rewards_implementation_plan.md) provides detached scenery with mandatory delivery or confirmed decline.
 
-The [quest faction-favor rewards implementation plan](quest_faction_favor_rewards_implementation_plan.md) covers additional repeatable favors integrated into the existing faction-favor system, unlocked for the rewarded player without a reputation-tier requirement. That integration is also planned, not implemented.
-
-The [individual favors implementation plan](individual_favors_implementation_plan.md) covers repeatable services provided by individual characters, granted through quests or events and integrated with the existing favor system. It remains planned.
-
-The [character location and region ownership implementation plan](character_location_region_ownership_implementation_plan.md) covers player/NPC ownership, acquisition and transfer events, and location/region property rewards. This ownership system and its quest integration remain planned.
-
-The companion [large-item quest reward plan](quest_large_item_rewards_implementation_plan.md) covers physical scenery rewards such as crafting benches, processors, harvest points and containers, with a mandatory delivery-location or confirmed-decline decision. It is a separate physical reward path, not a grant of location/region ownership, and remains planned.
+Generic `service`/`favor`, `access`, broader knowledge subtypes, `title` and `world-change` remain future proposals. Unsupported types still reject rather than presenting an unenforced mechanical promise; narrative-only promises use `rewardNotes`.
 
 ## Shared implementation contracts
 
-Status: proposed prerequisites shared by the five implementation plans linked above; none of the contracts in this section are implemented by this document. Implement these focused boundaries first, then domain adapters, then quest/event/API/UI integration. Do not let parallel feature slices introduce competing locks, ID policies or result maps.
+Status: shared requirements for the five implementation plans linked above; current code and verification are recorded in the [progress ledger](quest_rewards_implementation_progress.md). Implement these focused boundaries first, then domain adapters, then quest/event/API/UI integration. Do not let parallel feature slices introduce competing locks, ID policies or result maps.
 
 ### Gameplay, rewards and runtime exclusion
 

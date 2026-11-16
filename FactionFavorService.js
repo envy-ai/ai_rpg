@@ -76,13 +76,13 @@ function hasFactionPresence({ faction, player, location, deps }) {
 
 function getFavorStatus({ player, faction, favor, location, worldMinute, deps }) {
     const { standing, tier } = resolveTier(faction, player);
-    if (!tier || tier.threshold < favor.minThreshold) {
-        return {
-            status: STATUS.LOCKED,
-            standing,
-            reason: `Requires ${tierLabelFor(faction, favor.minThreshold)} standing with ${faction.name}.`
-        };
-    }
+    const availability = favor.availability || { kind: 'reputation', minThreshold: favor.minThreshold };
+    const grant = typeof player?.getFactionFavorGrant === 'function' ? player.getFactionFavorGrant(favor.id) : null;
+    const granted = grant?.factionId === faction.id;
+    const reputationAccess = availability.kind === 'reputation' && tier && tier.threshold >= availability.minThreshold;
+    const accessSource = granted ? 'quest-grant' : (reputationAccess ? 'reputation' : null);
+    const requirementText = availability.kind === 'quest-grant' ? (granted ? 'Quest access' : 'Requires quest reward') : `Requires ${tierLabelFor(faction, availability.minThreshold)} standing with ${faction.name}.`;
+    if (!granted && !reputationAccess) return { status: STATUS.LOCKED, standing, accessSource, requirementText, reason: requirementText };
     const usage = typeof player?.getFavorUsage === 'function' ? player.getFavorUsage(favor.id) : null;
     if (usage) {
         const readyAtWorldMinute = usage.lastUsedWorldMinute + favor.cooldownMinutes;
@@ -90,7 +90,7 @@ function getFavorStatus({ player, faction, favor, location, worldMinute, deps })
             const readyInMinutes = readyAtWorldMinute - worldMinute;
             return {
                 status: STATUS.COOLDOWN,
-                standing,
+                standing, accessSource, requirementText,
                 readyAtWorldMinute,
                 readyInMinutes,
                 readyIn: formatDuration(readyInMinutes),
@@ -101,11 +101,11 @@ function getFavorStatus({ player, faction, favor, location, worldMinute, deps })
     if (favor.presence === 'faction-presence' && !hasFactionPresence({ faction, player, location, deps })) {
         return {
             status: STATUS.NEEDS_PRESENCE,
-            standing,
+            standing, accessSource, requirementText,
             reason: `${favor.name} needs ${faction.name}'s presence: a location or region they control, or one of their members nearby.`
         };
     }
-    return { status: STATUS.AVAILABLE, standing, reason: null };
+    return { status: STATUS.AVAILABLE, standing, accessSource, requirementText, reason: null };
 }
 
 /** Favors with status for every faction, ordered by faction name then threshold. */
@@ -114,19 +114,21 @@ function listPlayerFavors({ player, factions, location, worldMinute, deps, inclu
     const sortedFactions = Array.from(factions || []).filter(Boolean)
         .sort((left, right) => left.name.localeCompare(right.name));
     for (const faction of sortedFactions) {
-        const favors = faction.favors.slice().sort((left, right) => left.minThreshold - right.minThreshold
+        const favors = faction.favors.slice().sort((left, right) => (left.availability?.kind === 'quest-grant' ? 1 : 0) - (right.availability?.kind === 'quest-grant' ? 1 : 0)
+            || (left.availability?.minThreshold || 0) - (right.availability?.minThreshold || 0)
             || left.name.localeCompare(right.name));
         for (const favor of favors) {
             const status = getFavorStatus({ player, faction, favor, location, worldMinute, deps });
             if (!includeLocked && status.status === STATUS.LOCKED) continue;
             rows.push({
+                providerKind: 'faction', providerId: faction.id,
                 faction: {
                     id: faction.id,
                     name: faction.name,
                     imageId: faction.imageId || null
                 },
                 favor,
-                tierLabel: tierLabelFor(faction, favor.minThreshold),
+                tierLabel: favor.availability?.kind === 'quest-grant' ? null : tierLabelFor(faction, favor.availability?.minThreshold ?? favor.minThreshold),
                 cooldown: formatDuration(favor.cooldownMinutes),
                 ...status
             });
@@ -165,34 +167,7 @@ function listFastTravelTargets({ faction, player, deps }) {
 }
 
 function normalizeActivationRequest(raw) {
-    if (raw === undefined || raw === null) return null;
-    if (typeof raw !== 'object' || Array.isArray(raw)) {
-        throw new Error('favorActivation must be an object with favorId and optional target or fastTravelLocationId.');
-    }
-    for (const key of Object.keys(raw)) {
-        if (!['favorId', 'target', 'fastTravelLocationId'].includes(key)) {
-            throw new Error(`favorActivation has unknown field "${key}". Valid fields: favorId, target, fastTravelLocationId.`);
-        }
-    }
-    if (typeof raw.favorId !== 'string' || !raw.favorId.trim()) {
-        throw new Error('favorActivation.favorId must be a non-empty favor id.');
-    }
-    if (raw.target !== undefined && raw.target !== null && typeof raw.target !== 'string') {
-        throw new Error('favorActivation.target must be a string when provided.');
-    }
-    const target = typeof raw.target === 'string' ? raw.target.trim() : '';
-    if (target.length > MAX_TARGET_LENGTH) {
-        throw new Error(`favorActivation.target must be ${MAX_TARGET_LENGTH} characters or fewer.`);
-    }
-    if (raw.fastTravelLocationId !== undefined && raw.fastTravelLocationId !== null
-        && (typeof raw.fastTravelLocationId !== 'string' || !raw.fastTravelLocationId.trim())) {
-        throw new Error('favorActivation.fastTravelLocationId must be a non-empty location id when provided.');
-    }
-    return {
-        favorId: raw.favorId.trim(),
-        target,
-        fastTravelLocationId: typeof raw.fastTravelLocationId === 'string' ? raw.fastTravelLocationId.trim() : null
-    };
+    return require('./FavorService.js').normalizeActivationRequest(raw);
 }
 
 function buildActionText({ faction, favor, target }) {
@@ -228,101 +203,8 @@ function computeRivalPenalties({ faction, player, location, deps, basePenalty })
  * fails. The cooldown is recorded only after the effect and rival penalties
  * succeed, so a failure there leaves the favor usable.
  */
-async function activate({ request, player, location, worldMinute, config, deps, beforeApply = null }) {
-    const settings = resolveConfig(config);
-    if (!settings.enabled) {
-        throw new Error('Faction favors are disabled (faction_favors.enabled is false).');
-    }
-    if (!player) {
-        throw new Error('A current player is required to call in a favor.');
-    }
-    const findFavor = typeof deps?.findFavor === 'function' ? deps.findFavor : null;
-    const found = findFavor ? findFavor(request.favorId) : null;
-    if (!found) {
-        throw new Error(`Favor "${request.favorId}" does not exist.`);
-    }
-    const { faction, favor } = found;
-    const status = getFavorStatus({ player, faction, favor, location, worldMinute, deps });
-    if (status.status !== STATUS.AVAILABLE) {
-        const error = new Error(status.reason || `${favor.name} is not available.`);
-        error.code = 'FAVOR_UNAVAILABLE';
-        error.favorStatus = status.status;
-        throw error;
-    }
-    if (favor.requiresTarget && !request.target) {
-        throw new Error(`${favor.name} needs a target: ${favor.targetPrompt}`);
-    }
-
-    const effectContext = {
-        player,
-        faction,
-        favor,
-        location,
-        target: request.target,
-        deps,
-        fastTravelLocationId: request.fastTravelLocationId,
-        listFastTravelTargets: () => listFastTravelTargets({ faction, player, deps })
-    };
-    const handler = favor.effect ? FactionFavorEffectRegistry.get(favor.effect.type) : null;
-    const plan = handler ? handler.prepare(favor.effect, effectContext) : null;
-    if (beforeApply !== null) {
-        if (typeof beforeApply !== 'function') throw new Error('Faction favor beforeApply must be a function when provided.');
-        beforeApply();
-    }
-    let effectResult = null;
-    if (handler) {
-        try {
-            effectResult = await handler.apply(favor.effect, plan, effectContext);
-        } catch (error) {
-            const wrapped = new Error(`Applying ${favor.name} (${favor.effect.type}) failed: ${error.message}. The favor was not used and its cooldown did not start.`, { cause: error });
-            wrapped.favorStage = 'apply';
-            throw wrapped;
-        }
-    }
-
-    const rivalPenalties = computeRivalPenalties({
-        faction, player, location, deps, basePenalty: settings.rivalWitnessPenalty
-    });
-    for (const penalty of rivalPenalties) {
-        player.setFactionStanding(penalty.factionId, getPlayerStanding(player, penalty.factionId) + penalty.amount);
-    }
-
-    player.recordFavorUse(favor.id, worldMinute);
-
-    const grantGuard = effectResult?.grantGuard
-        ? { favorId: favor.id, favorName: favor.name, factionName: faction.name, ...effectResult.grantGuard }
-        : null;
-    const actionText = buildActionText({ faction, favor, target: request.target });
-    const fastTravel = favor.effect?.type === 'fast-travel' ? effectResult.details : null;
-
-    return {
-        faction,
-        favor,
-        target: request.target,
-        actionText,
-        effectResult,
-        rivalPenalties,
-        grantGuard,
-        fastTravel,
-        promptContext: {
-            factionName: faction.name,
-            favorName: favor.name,
-            description: favor.description,
-            target: request.target || '',
-            effectSummary: effectResult?.summary || '',
-            rivalPenaltySummary: rivalPenalties.map(entry =>
-                `${entry.factionName} (${entry.relation}) saw this; standing with them ${entry.amount}.`).join(' ')
-        },
-        metadata: {
-            favorId: favor.id,
-            factionId: faction.id,
-            favorName: favor.name,
-            factionName: faction.name,
-            effectType: favor.effect?.type || null,
-            effectSummary: effectResult?.summary || null,
-            rivalPenalties
-        }
-    };
+async function activate(options) {
+    return require('./FavorService.js').activate(options);
 }
 
 module.exports = {

@@ -249,17 +249,20 @@ function legacyFamilyFixture({ customFlag = false, conflictingLevel = false } = 
         cleanup() { Thing.unregisterRuntimeRegistry(things); Thing.clear(); ItemCatalogue.clear(); } };
 }
 
-test('native migration accepts equivalent legacy family scaffolding and preserves existing family bytes', () => {
+test('native migration accepts equivalent legacy family scaffolding and adds its observed anchor', () => {
+    const Globals = require('../Globals.js');
+    const oldConfig = Globals.config;
+    Globals.config = { formulas: { items: { value: 'base_price * (5 + level) / (5 + base_level)' } } };
     const f = legacyFamilyFixture(); const familyBefore = structuredClone(f.family), original = f.all.map(thing => thing.toJSON());
     try {
         const receipt = commitReviewedItemFamilyMigration(f.options);
-        assert.deepEqual(ItemCatalogue.getFamilyById(f.family.id), familyBefore);
+        assert.deepEqual(ItemCatalogue.getFamilyById(f.family.id), { ...familyBefore, valueAnchors: { [rarity]: { basePrice: 150, baseLevel: 2 } } });
         assert.equal(f.keeper.name, 'Circuit Board');
         assert.equal(f.keeper.metadata.itemFamilyId, f.family.id);
         assert.equal(f.keeper.isSalvageable, true);
         assert.ok(receipt.originalThingIds.includes(f.keeper.id));
         assert.equal(original[0].flags.includes('salvageable'), true);
-    } finally { f.cleanup(); }
+    } finally { f.cleanup(); Globals.config = oldConfig; }
 });
 
 for (const variant of ['different-level-stats', 'custom-flag']) test(`native migration rejects genuinely different ${variant} without touching source or family`, () => {

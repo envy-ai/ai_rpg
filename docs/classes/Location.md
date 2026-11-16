@@ -146,3 +146,9 @@ Location status lists do not gain an ongoing need-rate ticker. Populated
 and supported-owner guidance; blank optional leaves count as omission, while
 explicit zero remains populated. Existing fixed-only legacy normalization is
 unchanged. `needBarMaximums` capacity modifiers remain valid.
+
+## Direct character ownership
+
+`characterOwnership` is a copy-returning persisted state record, independent of `controllingFactionId` and the containing region. `ownerCharacterId` is a read projection. Construction strictly validates/reserves historical identities through `CharacterOwnershipState`; legacy omission is unowned revision zero. Existing stub promotion retains this field. Runtime changes use [CharacterOwnershipService](CharacterOwnershipService.md), including checked commit/restore hooks and complete replay receipts. Location summaries/details serialize the ownership record; no setter permits ordinary raw ownership editing.
+
+Public serializers can call `getDetails({includeOwnershipHistory:false})` and `getCharacterOwnershipSummary()` to avoid copying historical receipts. [CharacterOwnershipPresentation](CharacterOwnershipPresentation.md) resolves safe live/deceased/archived display facts. Default getDetails/toJSON retain the complete private save record.

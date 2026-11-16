@@ -1,3 +1,4 @@
+const CharacterOwnershipState = require('./CharacterOwnershipState.js');
 const Utils = require('./Utils.js');
 const StatusEffect = require('./StatusEffect.js');
 const IdGenerator = require('./IdGenerator.js');
@@ -29,6 +30,7 @@ class Region {
   #relativeLevel;
   #numImportantNPCs;
   #controllingFactionId;
+  #characterOwnership;
   #dangerModifier;
   #vehicleInfo;
   #weather;
@@ -53,7 +55,7 @@ class Region {
     this.#lastUpdated = lastUpdated;
   }
 
-  constructor({ name, description, shortDescription = null, locations = [], locationIds = [], entranceLocationId = null, parentRegionId = null, id = null, statusEffects = [], averageLevel = null, lastVisitedTime = null, randomEvents = [], characterConcepts = [], enemyConcepts = [], secrets = [], numImportantNPCs = null, controllingFactionId = null, dangerModifier = 0, vehicleInfo = null, weather = null, weatherState = null } = {}) {
+  constructor({ name, description, shortDescription = null, locations = [], locationIds = [], entranceLocationId = null, parentRegionId = null, id = null, statusEffects = [], averageLevel = null, lastVisitedTime = null, randomEvents = [], characterConcepts = [], enemyConcepts = [], secrets = [], numImportantNPCs = null, controllingFactionId = null, characterOwnership = undefined, dangerModifier = 0, vehicleInfo = null, weather = null, weatherState = null } = {}) {
     if (!name || typeof name !== 'string') {
       throw new Error('Region name is required and must be a string');
     }
@@ -70,6 +72,7 @@ class Region {
       throw new Error('Region controllingFactionId must be a string or null');
     }
 
+    this.#characterOwnership = CharacterOwnershipState.reserve(characterOwnership);
     this.#id = id || Region.#generateId(name);
     IdGenerator.register('region', this.#id);
     this.#name = name.trim();
@@ -515,6 +518,7 @@ class Region {
       entranceLocationId: data.entranceLocationId || null,
       parentRegionId: data.parentRegionId || null,
       controllingFactionId: data.controllingFactionId || null,
+      characterOwnership: data.characterOwnership,
       dangerModifier: data.dangerModifier ?? 0,
       vehicleInfo: data.vehicleInfo ?? null,
       statusEffects: Array.isArray(data.statusEffects) ? data.statusEffects : [],
@@ -1224,6 +1228,19 @@ class Region {
     this.#lastUpdated = new Date().toISOString();
   }
 
+  get characterOwnership() { return CharacterOwnershipState.clone(this.#characterOwnership); }
+  getCharacterOwnershipSummary() {
+    return { ownerCharacterId: this.#characterOwnership.ownerCharacterId,
+      ownerIdentity: CharacterOwnershipState.clone(this.#characterOwnership.ownerIdentity),
+      revision: this.#characterOwnership.revision };
+  }
+  get ownerCharacterId() { return this.#characterOwnership.ownerCharacterId; }
+  _commitCharacterOwnership(next, expectedRevision) {
+    if (this.#characterOwnership.revision !== expectedRevision) throw new Error('characterOwnership.revision changed; refresh the property before retrying.');
+    this.#characterOwnership = CharacterOwnershipState.normalize(next);
+  }
+  _restoreCharacterOwnership(previous) { this.#characterOwnership = CharacterOwnershipState.normalize(previous); }
+
   get controllingFactionId() {
     return this.#controllingFactionId;
   }
@@ -1384,7 +1401,7 @@ class Region {
     return this.removeLocationId(locationId);
   }
 
-  toJSON() {
+  toJSON({ includeOwnershipHistory = true } = {}) {
     return {
       id: this.#id,
       name: this.#name,
@@ -1395,6 +1412,7 @@ class Region {
       entranceLocationId: this.#entranceLocationId,
       parentRegionId: this.#parentRegionId,
       controllingFactionId: this.#controllingFactionId,
+      characterOwnership: includeOwnershipHistory ? this.characterOwnership : this.getCharacterOwnershipSummary(),
       dangerModifier: this.#dangerModifier,
       isVehicle: this.isVehicle,
       vehicleInfo: this.vehicleInfo,

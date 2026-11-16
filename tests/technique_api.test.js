@@ -124,7 +124,7 @@ test('technique HTTP routes expose authoritative catalog, preview without mutati
     }));
 });
 
-test('discipline creation assigns Unicode names, reuses equivalent titles, and suffixes collisions', async () => {
+test('discipline creation assigns Unicode names, reuses equivalent titles, and rejects occupied identities', async () => {
     IdGenerator.reset();
     try {
         await withTechniqueWorld(async world => withApi(world, async request => {
@@ -151,8 +151,8 @@ test('discipline creation assigns Unicode names, reuses equivalent titles, and s
 
             TechniqueService.addDiscipline({ id: 'discipline_reserved_style', name: 'Other Style', description: 'An existing unrelated record.' });
             const collision = await create('Reserved Style');
-            assert.equal(collision.status, 200);
-            assert.equal(collision.body.discipline.id, 'discipline_reserved_style_2');
+            assert.equal(collision.status, 400);
+            assert.match(collision.body.error, /belongs to|conflicting identities/);
         }));
     } finally { IdGenerator.reset(); }
 });
@@ -181,7 +181,7 @@ test('discipline resolution preserves legacy IDs and rules, rejects ambiguous le
             assert.throws(() => TechniqueService.resolveDiscipline({ name: 'Old Practice', description: 'Proposal.' }, { disciplines: ambiguous }), /matches multiple existing discipline IDs.*discipline_legacy_a.*discipline_legacy_b/);
 
             TechniqueService.addDiscipline({ id: 'discipline_fire_ball', name: 'Unrelated Renamed Practice', description: 'Occupies a title-derived ID.' });
-            assert.equal(TechniqueService.resolveDiscipline({ name: 'Fire ball', description: 'A new field.' }).id, 'discipline_fire_ball_2');
+            assert.throws(() => TechniqueService.resolveDiscipline({ name: 'Fire ball', description: 'A new field.' }), /belongs to|conflicting identities/);
             assert.equal(TechniqueService.getDisciplines().length, 3, 'rejected resolutions do not merge or overwrite catalogue entries');
             assert.equal(player.techniques.length, 0);
         });

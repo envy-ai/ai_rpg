@@ -31,7 +31,7 @@ for (const caching of [false, true]) test(`item family prompt uses the shared ba
         parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'generation' }),
         runPromptWithParseRetries: async () => ({ value: null }),
         resolveConfiguredPromptMaxAttempts: () => 1, LLMClient: { resolveEffectiveAiConfiguration: () => ({ aiConfig: {} }) },
-        config: {}, Array, Object, String
+        sharedItemReuseService: {}, config: {}, Array, Object, String
     };
     vm.createContext(context);
     vm.runInContext(`${source.slice(start, end)}\nthis.author = authorStandardItemFamily;`, context);
@@ -74,7 +74,7 @@ test('item family renders absent optional context and numeric owner levels witho
         parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'generation' }),
         runPromptWithParseRetries: async () => ({ value: null }),
         resolveConfiguredPromptMaxAttempts: () => 1,
-        LLMClient: { resolveEffectiveAiConfiguration: () => ({ aiConfig: {} }) }, config: {}, Array, Object, String
+        LLMClient: { resolveEffectiveAiConfiguration: () => ({ aiConfig: {} }) }, sharedItemReuseService: {}, config: {}, Array, Object, String
     };
     vm.createContext(sandbox);
     vm.runInContext(`${source.slice(start, end)}\nthis.author = authorStandardItemFamily;`, sandbox);
@@ -84,6 +84,10 @@ test('item family renders absent optional context and numeric owner levels witho
         additionalLore: null, itemContext: null, abilityContext: null
     } };
     await sandbox.author(request);
+    assert.doesNotMatch(rendered[0], /valueAtAbsoluteLevel/);
+    await sandbox.author({ ...request, absoluteLevel: 5 });
+    assert.match(rendered.at(-1), /<valueAtAbsoluteLevel>5<\/valueAtAbsoluteLevel>/);
+    assert.match(rendered.at(-1), /do not repeat that known level/i);
     assert.match(rendered[0], /<name>Plaza<\/name>/);
     const familyBlock = rendered[0].match(/<itemFamilyContext>[\s\S]*<\/itemFamilyContext>/)[0];
     for (const tag of ['additionalLore', 'itemContext', 'abilityContext']) assert.doesNotMatch(familyBlock, new RegExp(`<${tag}>`));

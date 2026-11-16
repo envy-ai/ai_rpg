@@ -239,7 +239,7 @@ test('technique prompt corrects malformed discovery fields, then commits a quali
                 assert.equal(invocation.name, 'useTechnique');
                 assert.equal(invocation.metadata.techniqueReceipt.committed, true);
                 candidate.id = invocation.metadata.techniqueReceipt.techniqueId;
-                assert.match(candidate.id, /^technique_restore_self(?:_\d+)?$/);
+                assert.match(candidate.id, /^technique_[1-9]\d*$/);
                 assert.deepEqual(invocation.metadata.techniqueReceipt.techniqueChanges.map(change => change.kind), ['learned']);
                 assert.equal(player.techniques[0].techniqueId, candidate.id);
                 assert.equal(player.health, Math.min(player.maxHealth, startingHealth + 24));
@@ -338,7 +338,7 @@ test('correcting malformed novel technique mechanics keeps the reserved techniqu
                 assert.equal(completions.length, 2);
                 assert.equal(logs.length, 2);
                 const reservedTechniqueId = result.metadata.techniqueReceipt.request.techniqueId;
-                assert.equal(reservedTechniqueId, 'technique_field_mend');
+                assert.match(reservedTechniqueId, /^technique_[1-9]\d*$/);
                 assert.equal(TechniqueService.getDefinition(reservedTechniqueId).disciplineId, 'discipline_field_medicine');
             }
         });
@@ -374,7 +374,7 @@ test('a malformed new discipline cannot be abandoned as none before correcting t
                 assert.match(validation, /no alphanumeric characters/i);
                 assert.match(validation, /cannot be converted into prose-only mechanics/i);
                 const reservedTechniqueId = result.metadata.techniqueReceipt.techniqueId;
-                assert.equal(reservedTechniqueId, 'technique_field_guard');
+                assert.match(reservedTechniqueId, /^technique_[1-9]\d*$/);
                 assert.equal(TechniqueService.getDefinition(reservedTechniqueId).disciplineId, 'discipline_field_warding');
             }
         });
@@ -662,7 +662,7 @@ test('standard first-use prompt accepts semantic damage as nested XML', async ()
                 assert.equal(completions.length, 1);
                 assert.equal(result.metadata.techniqueReceipt.committed, true);
                 candidate.id = result.metadata.techniqueReceipt.techniqueId;
-                assert.match(candidate.id, /^technique_arcane_strike(?:_\d+)?$/);
+                assert.match(candidate.id, /^technique_[1-9]\d*$/);
                 assert.equal(TechniqueService.getDefinition(candidate.id).revisions[0].balance.recipeId, 'standard-damage');
                 assert.equal(TechniqueService.getDefinition(candidate.id).revisions[0].effects[0].kind, 'damage');
             }

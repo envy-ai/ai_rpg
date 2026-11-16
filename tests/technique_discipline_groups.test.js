@@ -39,7 +39,7 @@ test('discipline groups resolve their parent before children and return canonica
         const known = addDefinition('technique-group-known', mechanics({ effects: [{ id: 'guard', kind: 'buff', status: { name: 'Guard', description: 'A ward.', duration: 2, attributes: [{ attribute: 'Strength', modifier: 1 }] } }] }), { disciplineId: 'discipline-integration' });
         const existing = parseGroup(`<discipline><disciplineId>${known.disciplineId}</disciplineId><techniques><technique><techniqueId>${known.id}</techniqueId></technique></techniques></discipline>`);
         assert.equal(existing.disciplineId, known.disciplineId);
-        assert.deepEqual(existing.techniques, [{ techniqueId: known.id }]);
+        assert.deepEqual(existing.techniques, [{ techniqueId: known.id, disciplineId: known.disciplineId }]);
 
         const novel = parseGroup('<discipline><name>Field Medicine</name><description>Practical treatment and restoration.</description><accessRequirements/><publicAccess>false</publicAccess><techniques><technique><candidate><name>Field Mend</name><description>Restore a practiced ally.</description><semanticKey>field-mend</semanticKey><revisions><revision><target><kind>self</kind></target><check><kind>automatic</kind></check></revision></revisions></candidate></technique></techniques></discipline>');
         assert.equal(novel.disciplineId, 'discipline_field_medicine');
@@ -50,7 +50,7 @@ test('discipline groups resolve their parent before children and return canonica
     });
 });
 
-test('discipline groups reject invalid parent branches, unknown references, and children belonging to another discipline', async () => {
+test('discipline groups reject invalid branches and allow references from another discipline', async () => {
     await withTechniqueWorld(async () => {
         const known = addDefinition('technique-group-known', mechanics({ effects: [{ id: 'guard', kind: 'buff', status: { name: 'Guard', description: 'A ward.', duration: 2, attributes: [{ attribute: 'Strength', modifier: 1 }] } }] }), { disciplineId: 'discipline-integration' });
         assert.throws(() => parseGroup('<discipline><disciplineId>missing-discipline</disciplineId><techniques><technique><candidate/></technique></techniques></discipline>'), /Unknown discipline missing-discipline.*Available discipline IDs/s);
@@ -58,7 +58,8 @@ test('discipline groups reject invalid parent branches, unknown references, and 
         assert.throws(() => parseGroup('<discipline><name>New Practice</name><description>A practice.</description><accessRequirements/><techniques><technique><techniqueId>unknown-technique</techniqueId></technique></techniques></discipline>'), /unknown technique unknown-technique.*Available technique IDs/s);
         TechniqueService.addDiscipline({ id: 'discipline-other', name: 'Other Practice', description: 'A distinct practice.', accessRequirements: [], publicAccess: true });
         const other = addDefinition('technique-group-other', mechanics({ effects: [{ id: 'guard', kind: 'buff', status: { name: 'Guard', description: 'A ward.', duration: 2, attributes: [{ attribute: 'Strength', modifier: 1 }] } }] }), { disciplineId: 'discipline-other' });
-        assert.throws(() => parseGroup(`<discipline><disciplineId>${known.disciplineId}</disciplineId><techniques><technique><techniqueId>${other.id}</techniqueId></technique></techniques></discipline>`), /belongs to discipline discipline-other, not discipline-integration/);
+        const crossDiscipline = parseGroup(`<discipline><disciplineId>${known.disciplineId}</disciplineId><techniques><technique><techniqueId>${other.id}</techniqueId></technique></techniques></discipline>`);
+        assert.deepEqual(crossDiscipline.techniques, [{ techniqueId: other.id, disciplineId: known.disciplineId }]);
         assert.throws(() => parseGroup('<discipline><name>New Practice</name><description>A practice.</description><techniques><technique><techniqueId>x</techniqueId><candidate/></technique></techniques></discipline>'), /exactly one techniqueId or candidate/);
     });
 });
@@ -138,6 +139,27 @@ test('group optional leaves preserve zero, false, and formula values while empty
         assert.equal(Object.hasOwn(parsed.techniques[0].candidate.revisions[0].target, 'allowDead'), false);
         assert.deepEqual(parsed.techniques[0].candidate.revisions[0].effects[0].status.attributes[0].modifier, { formula: 'max(1, level)' });
         assert.equal(TechniqueService.getDisciplines().some(discipline => discipline.id === parsed.disciplineId), false, 'parsing a new group does not commit its parent');
+    });
+});
+
+test('existing technique grouped event replays the same association after parent rename', async () => {
+    await withTechniqueWorld(async ({ player }) => {
+        const known = addDefinition('technique-event-shared', mechanics({ effects: [{ id: 'guard', kind: 'buff', status: { name: 'Guard', description: 'A ward.', duration: 2, attributes: [{ attribute: 'Strength', modifier: 1 }] } }] }));
+        const xml = eventXml({ kind: 'learn', actorId: player.id, provenance: { kind: 'discovery', reason: 'Learned by observation.' }, discipline: { name: 'Stonecraft', description: 'A stone practice.', accessRequirements: [], publicAccess: true, techniques: [{ techniqueId: known.id }] } });
+        const parse = () => TechniqueEvents.parseChangeXml(Utils.parseXmlDocumentStrict(xml, 'text/xml').documentElement);
+        const first = parse();
+        const receipt = TechniqueEvents.applyChange(first, {});
+        const disciplineId = first.disciplineId || first.candidateDiscipline.id;
+        const expected = TechniqueService.getDisciplineEditContext(player);
+        const canonical = expected.disciplines.find(value => value.id === disciplineId);
+        TechniqueService.editDisciplines({ actor: player, edits: [{ id: disciplineId, name: 'Stone Warding', description: canonical.description }], accessIds: expected.disciplineAccess.map(value => value.disciplineId), expected });
+        const count = TechniqueService.getDisciplines().length;
+        const replay = TechniqueEvents.applyChange(parse(), {});
+        assert.equal(replay.operationId, receipt.operationId);
+        assert.equal(TechniqueService.getDisciplines().length, count);
+        assert.equal(player.techniques.filter(value => value.techniqueId === known.id).length, 1);
+        assert.equal(player.disciplineAccess.filter(value => value.disciplineId === disciplineId).length, 1);
+        assert.equal(TechniqueService.getDefinition(known.id).disciplineIds.filter(id => id === disciplineId).length, 1);
     });
 });
 

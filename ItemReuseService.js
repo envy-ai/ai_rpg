@@ -60,7 +60,7 @@ class ItemReuseService {
         return found.key;
     }
 
-    validateFamily(value, requestedName, { existingFamily = null, requestedRarity = null, renamedDesign = false } = {}) {
+    validateFamily(value, requestedName, { existingFamily = null, requestedRarity = null, renamedDesign = false, absoluteLevel = null } = {}) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('itemFamily requires a complete portable-item family; author the design rather than returning a nonstandard classification.');
         if (Object.hasOwn(value, 'reusable')) throw new Error('itemFamily.reusable is no longer an authored field; remove it and return the complete canonical family.');
         if (value.name !== undefined && key(value.name) !== key(requestedName)) throw new Error(`itemFamily.name must be "${requestedName}" when echoed; omit the known name or preserve it exactly.`);
@@ -110,6 +110,9 @@ class ItemReuseService {
                 else if ((typeof item[field] !== 'number' && typeof item[field] !== 'string') || !Number.isFinite(Number(item[field]))) {
                     throw new Error(`itemFamily.variants[${index}].${field} must be a finite number or omitted.`);
                 } else item[field] = Number(item[field]);
+                if (field === 'value' && item[field] !== undefined && (item[field] < 0 || item[field] > Number.MAX_SAFE_INTEGER)) {
+                    throw new Error(`itemFamily.variants[${index}].value must be a non-negative per-unit price within the safe currency range; provide the price at the supplied absolute item level.`);
+                }
             }
             if (item.statusEffects !== undefined && (!Array.isArray(item.statusEffects) || item.statusEffects.some(effect => !effect || effect.duration !== -1))) {
                 throw new Error(`itemFamily.variants[${index}].statusEffects must contain only permanent intrinsic effects (duration -1); omit temporary item buffs.`);
@@ -140,12 +143,21 @@ class ItemReuseService {
             throw new Error('itemFamily.variants repeats a rarity; return every unknown rarity exactly once.');
         }
         const allVariants = existingFamily ? [...existingFamily.variants, ...variants] : variants;
+        const valueAnchors = clone(existingFamily?.valueAnchors || {});
+        if (absoluteLevel !== null) {
+            if (!Number.isSafeInteger(absoluteLevel) || absoluteLevel < 1) throw new Error('item.absoluteLevel must be a positive frozen safe integer before family value authoring.');
+            for (const variant of variants) {
+                const anchor = require('./ItemValueService.js').observedAnchor({ level: absoluteLevel, metadata: { value: variant.value } });
+                if (anchor) valueAnchors[variant.rarity] = anchor;
+            }
+        }
         return { ...(existingFamily ? { id: existingFamily.id,
                 expectedFingerprint: existingFamily.expectedFingerprint
                     || this.catalogue.familyFingerprint(existingFamily),
                 imageByRarity: clone(existingFamily.imageByRarity || {}) } : {}),
             name: requestedName.trim(), minimumRarity, maximumRarity, rarities,
-            variants: rarities.map(rarity => allVariants.find(item => item.rarity === rarity)) };
+            variants: rarities.map(rarity => allVariants.find(item => item.rarity === rarity)),
+            ...(Object.keys(valueAnchors).length ? { valueAnchors } : {}) };
     }
 
     createSession() {
@@ -175,6 +187,9 @@ class ItemReuseService {
                 const name = typeof request.name === 'string' ? request.name.trim() : '';
                 if (!name || request.itemOrScenery === 'scenery' || request.seed?.itemOrScenery === 'scenery') return null;
                 const seed = request.seed || {};
+                const absoluteLevel = request.absoluteLevel ?? request.level ?? null;
+                if (absoluteLevel !== null && (!Number.isSafeInteger(absoluteLevel) || absoluteLevel < 1)) throw new Error('item.absoluteLevel must be a positive frozen safe integer before family resolution.');
+                request = { ...request, ...(absoluteLevel !== null ? { absoluteLevel } : {}) };
                 if (request.withNestedPrompt != null && typeof request.withNestedPrompt !== 'function') {
                     throw new TypeError('Item reuse withNestedPrompt must be a callback runner.');
                 }
@@ -198,13 +213,13 @@ class ItemReuseService {
                         'notes', 'containerContents', 'containedThingIds', 'installedModuleIds', 'moduleInstalledOnItemId'
                     ].includes(field)));
                     const sourceFamily = family?.id ? service.catalogue.getFamilyById(family.id) : null;
-                    const authorKey = `${epoch}:${key(name)}:${targetRarity || ''}:${sourceFamily?.id || ''}:${sourceFamily ? service.catalogue.familyFingerprint(sourceFamily) : ''}:${JSON.stringify(ordered(canonicalSeed))}`;
+                    const authorKey = `${epoch}:${key(name)}:${targetRarity || ''}:${absoluteLevel}:${sourceFamily?.id || ''}:${sourceFamily ? service.catalogue.familyFingerprint(sourceFamily) : ''}:${JSON.stringify(ordered(canonicalSeed))}`;
                     const awaitAuthoring = () => {
                         if (!service.inflight.has(authorKey)) {
                             const pending = Promise.resolve().then(() => service.authorFamily({ ...request, name, seed: canonicalSeed,
                                 existingFamily: family || null, requestedRarity: targetRarity || null }))
                                 .then(value => service.validateFamily(value, name, { existingFamily: family || null,
-                                    requestedRarity: targetRarity || null, renamedDesign: Boolean(request.renamedDesign) }));
+                                    requestedRarity: targetRarity || null, renamedDesign: Boolean(request.renamedDesign), absoluteLevel }));
                             service.inflight.set(authorKey, pending);
                             pending.catch(() => { if (service.inflight.get(authorKey) === pending) service.inflight.delete(authorKey); });
                         }
@@ -228,12 +243,22 @@ class ItemReuseService {
                 }
                 const variant = family.variants.find(item => item.rarity === rarity);
                 if (!variant) throw new Error(`Item family "${name}" lacks its saved ${rarity} variant; repair the catalogue before generating copies.`);
+                if (!family.valueAnchors?.[rarity] && absoluteLevel !== null) {
+                    const anchor = require('./ItemValueService.js').observedAnchor({ level: absoluteLevel, metadata: { value: variant.value } });
+                    if (anchor) {
+                        family = { ...family, ...(family.id ? { expectedFingerprint: family.expectedFingerprint || service.catalogue.familyFingerprint(family) } : {}),
+                            valueAnchors: { ...(family.valueAnchors || {}), [rarity]: anchor } };
+                        staged.set(key(name), family);
+                    }
+                }
                 const ignored = new Set(['name', 'rarity', 'count', 'relativeLevel', 'level', 'hiddenFromPlayer', 'discoveryDifficulty', 'itemOrScenery', 'thingType', 'reason',
                     'notes', 'containerContents', 'containedThingIds', 'installedModuleIds', 'moduleInstalledOnItemId']);
                 for (const [field, value] of Object.entries(seed)) {
                     if (ignored.has(field) || !supplied(value)) continue;
                     if (['value', 'weight'].includes(field) && Number.isFinite(Number(value)) && Number.isFinite(Number(variant[field]))) {
-                        if (Number(value) !== Number(variant[field])) throw new Error(`item.${field} conflicts with canonical family "${family.name}" ${rarity}; change the constraint or choose a distinct new item name.`);
+                        const expected = field === 'value' && family.valueAnchors?.[rarity] && absoluteLevel !== null
+                            ? require('./utils/item-value-formula.js').evaluateItemValue({ ...family.valueAnchors[rarity], level: absoluteLevel }) : Number(variant[field]);
+                        if (Number(value) !== expected) throw new Error(`item.${field} conflicts with canonical family "${family.name}" ${rarity}; change the constraint or choose a distinct new item name.`);
                     } else if (!same(value, variant[field])) throw new Error(`item.${field} conflicts with canonical family "${family.name}" ${rarity}; change the constraint or choose a distinct new item name.`);
                 }
                 const item = clone(variant);
@@ -247,11 +272,18 @@ class ItemReuseService {
                         throw new Error('item.absoluteLevel must be a positive frozen integer; resolve the owner/location level before family materialization.');
                     }
                     item.absoluteLevel = request.absoluteLevel;
+                    item.level = request.absoluteLevel;
                 }
                 item.hiddenFromPlayer = seed.hiddenFromPlayer ?? false;
                 item.discoveryDifficulty = seed.discoveryDifficulty ?? null;
                 if (seed.containerContents !== undefined) item.containerContents = clone(seed.containerContents);
                 item.attributeBonuses = clone(variant.unscaledAttributeBonuses);
+                if (family.valueAnchors?.[rarity] && absoluteLevel !== null) {
+                    item.itemValueAnchor = clone(family.valueAnchors[rarity]);
+                    require('./ItemValueService.js').applyAnchor(item, item.itemValueAnchor);
+                    // The parser-facing item record carries its final per-unit value.
+                    item.value = item.metadata.value;
+                }
                 return ItemReuseService.materializeBindings(item);
             },
             commit() {

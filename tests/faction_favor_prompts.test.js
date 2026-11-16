@@ -40,7 +40,7 @@ test('invalid generated favors produce correction feedback', () => {
         /Valid thresholds: 20, 60/);
     assert.throws(() => parseFavorsFromFactionNode(factionNode(`<favors><favor><name>X</name><shortDescription>s</shortDescription>
         <description>d</description><minThreshold>20</minThreshold><cooldown>1 day</cooldown><effect><type>teleport</type></effect></favor></favors>`), { factionName: 'Ashen Guild', tiers: TIERS }),
-        /"teleport" is not a known effect/);
+        /effect\.type teleport is unsupported/);
     assert.deepEqual(parseFavorsFromFactionNode(factionNode(''), { factionName: 'Ashen Guild', tiers: TIERS }), []);
 });
 
@@ -81,7 +81,7 @@ test('favor generation is a base-context prompt that lists factions needing favo
     assert.match(rendered, /story so far/);
     assert.match(rendered, /<tier><threshold>20<\/threshold><label>Friend<\/label>/);
     assert.doesNotMatch(rendered, /<threshold>-20<\/threshold>/);
-    assert.match(rendered, /<type>none\|reveal-route\|grant-item\|grant-currency\|fast-travel\|restore-needs<\/type>/);
+    assert.match(rendered, /<type>none\|heal\|refill-item\|reveal-route\|grant-item\|grant-currency\|fast-travel\|restore-needs<\/type>/);
     for (const template of ['faction-reputation-generator.xml.njk', 'fill-faction-form.xml.njk']) {
         assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'prompts', template), 'utf8'), /favor/i,
             `${template} no longer generates favors`);
@@ -122,7 +122,7 @@ test('favor XML parses target-sourced contents and treats empty contentsSource a
 test('contentsSource XML optional scalar validates syntax and effect branch', () => {
     const entry = (type, source) => `<favors><favor><name>Gift</name><shortDescription>Gift.</shortDescription><description>A gift.</description>
         <minThreshold>20</minThreshold><cooldown>1 day</cooldown><requiresTarget>true</requiresTarget><targetPrompt>Which item?</targetPrompt>
-        <effect><type>${type}</type><itemName>Parcel</itemName><itemDescription>A parcel.</itemDescription><amount>10</amount>${source}</effect></favor></favors>`;
+        <effect><type>${type}</type><itemName>Parcel</itemName><itemDescription>A parcel.</itemDescription>${source}</effect></favor></favors>`;
     const parse = (type, source) => parseFavorsFromFactionNode(factionNode(entry(type, source)), { factionName: 'Ashen Guild', tiers: TIERS })[0];
     const omitted = parse('grant-item', '').effect;
     for (const value of ['<contentsSource/>', '<contentsSource></contentsSource>', '<contentsSource>  </contentsSource>']) {
@@ -132,5 +132,5 @@ test('contentsSource XML optional scalar validates syntax and effect branch', ()
         assert.throws(() => parse('grant-item', `<contentsSource>${value}</contentsSource>`), /contentsSource/);
     }
     assert.throws(() => parse('grant-item', '<contentsSource><nested>target</nested></contentsSource>'), /contentsSource/);
-    assert.throws(() => parse('grant-currency', '<contentsSource>target</contentsSource>'), /contentsSource/);
+    assert.throws(() => parse('grant-currency', '<contentsSource>target</contentsSource>'), /itemName|contentsSource/);
 });

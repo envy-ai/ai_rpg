@@ -18,6 +18,12 @@ rare x2, quantity two returns common x1 and rare x1; quantity four throws with
 all records unchanged. Unknown rarities, invalid counts and stale selected IDs
 produce errors containing the rejecting `field`, explanation and corrective `fix`.
 
+The same source is available to the family quantity picker through the explicit
+read-only `/js/item-selection-service.js` asset route as
+`window.ItemSelectionService`; CommonJS exports are unchanged. The browser caller
+projects crafting's omitted/zero native count to one before allocation without
+changing the service's domain count rules. See [FamilyQuantityPicker](FamilyQuantityPicker.md).
+
 An exact single selected Thing ID with no tier or level constraint remains
 usable when an unmigrated saved item lacks rank data; the explicit ID resolves
 the ambiguity without inventing rarity or level. Name-only selections still

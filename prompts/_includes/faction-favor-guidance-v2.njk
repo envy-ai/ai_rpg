@@ -1,0 +1,16 @@
+Faction favors:
+- Favors are services a faction performs on request for a player with the stated reputation tier or explicit permanent quest-granted access. The player activates them at will; each has a cooldown.
+- During ordinary generation, use the faction's actual positive reputation tiers shown in the request; create useful favors for those tiers. During regeneration preserve the original availability kind/threshold exactly. A quest-grant favor requires earned access and has no standing threshold.
+- Fit each favor to the faction's identity, goals, and assets (a thieves' guild fences goods or finds people; a temple heals; a merchant house lends coin).
+- name: a short title, unique within the faction. shortDescription: one sentence. description: two or three sentences describing what the faction does.
+- cooldown: an in-game duration in hours or days, such as "12 hours", "3 days", or "7 days". Minor favors should take days to recharge.
+- requiresTarget: true when the player must say what or whom the favor is about (for example, who to find); then targetPrompt is a short hint such as "Who should they find?". Otherwise false and targetPrompt empty.
+- presence: "anywhere" for favors done by messenger or contacts (information, introductions); "faction-presence" for favors that need the faction physically at hand (shelter, transport, supplies, muscle).
+- effect: use a typed effect when the favor's result is concrete; otherwise "none" and the story decides the outcome. Effect types:
+{% for effect in favorEffectTypes %}  - {{ effect.type }}: {{ effect.description }}
+{% endfor %}  - none: no guaranteed mechanical effect.
+- Request XML for every structured effect field; never embed JSON. Only fill the effect fields that the chosen type uses: itemName and itemDescription for grant-item, amount for grant-currency, needBars for restore-needs. For a grant-item favor that delivers whatever item the player requests, make the granted item a container, set contentsSource to target, requiresTarget to true, and targetPrompt to a request hint. Leave contentsSource empty for a fixed item. The container contents are generated before the favor completes.
+
+- heal: include only <magnitude>small|medium|large|all</magnitude>. The engine heals the living beneficiary once through native health recovery; it never resurrects or removes statuses.
+- refill-item: include <mode>full</mode> without amount, or <mode>amount</mode> with positive <amount>. Set requiresTarget true and targetPrompt to an owned charged-item selection hint. The activation selects an exact item ID or linked installed module. Amount adds units; the engine rejects fractional discrete refills and over-capacity requests. It never increases capacity or consumes player ammo/provider currency/inventory implicitly.
+- Supplies, currency, needs, healing and refill are engine guarantees. Other service outcomes resolve through normal permitted validated events/tools where mechanics exist. Do not embed arbitrary tool calls, infer provider payments or claim unsupported native state changes.

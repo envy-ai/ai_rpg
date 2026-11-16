@@ -4,7 +4,7 @@
 
 World APIs are `reset()`, `hydrate(state)`, `toJSON()`, `validateState(state, { actors, things })`, and `validateReferences({ actors, things })`. State is `{ version: 1, disciplines: [], definitions: [], receipts: [] }`. Missing legacy state means empty; present malformed state, dangling active references, duplicate IDs, invalid formulas, and malformed nested receipts throw. Hydration registers compact technique/discipline IDs. `Utils.serializeGameState`, disk `techniques.json` writing/reading, and `hydrateGameState` include this state. Incoming owner/item/status references are validated before clearing live registries, definitions install before actor hydration, and references are checked again afterward. Historical receipt actors and targets may legitimately have been removed after corpse cleanup; active learned/item/status references remain strict. Receipts are retained without pruning.
 
-Catalogue APIs are `resolveDiscipline`, `addDiscipline`, `getDisciplines`, `addDefinition`, `getDefinition`, `getDefinitions`, `reviseDefinition(id, mechanics)`, and `findMatches(intent, { actor? })`. New definitions reuse an existing discipline/semantic-key identity instead of creating a duplicate. Legacy saved definitions with distinct IDs but the same semantic identity remain loadable; candidate-based matching against an ambiguous identity fails with the exact saved IDs and requests an explicit `techniqueId`. Catalogue edits append numbered base revisions; they never modify learned personal mechanics or existing equipment grants. Matching uses saved identities, names, and aliases; semantic intent classification belongs to the structured prompt boundary.
+Catalogue APIs are `resolveDiscipline`, `addDiscipline`, `getDisciplines`, `addDefinition`, `getDefinition`, `getDefinitions`, `reviseDefinition(id, mechanics)`, and `findMatches(intent, { actor? })`. Definitions retain their legacy home `disciplineId` and persist all associations in `disciplineIds`. Exact-ID references under a valid selected parent stage a missing association, including in starting batches, narrative learning, first use, ability attachments and quest learning; existing associations are no-ops. The mechanics and actor learned/personal state remain keyed by one technique ID. New definitions reuse an existing associated discipline/semantic-key identity instead of creating a duplicate. Legacy saved definitions with distinct IDs but the same semantic identity remain loadable; candidate-based matching against an ambiguous identity fails with the exact saved IDs and requests an explicit `techniqueId`. Catalogue edits append numbered base revisions; they never modify learned personal mechanics or existing equipment grants. Matching uses saved identities, names, and aliases; semantic intent classification belongs to the structured prompt boundary.
 
 `setDefinitionShortDescription(id, text)` updates only the canonical definition's
 validated presentation metadata; returned catalogue/availability DTOs and normal
@@ -14,6 +14,16 @@ overwrite comparisons use the presentation-free projection, so concise-summary
 updates do not invalidate mechanical preparation or rewrite immutable revisions/receipts.
 The existing canonical object remains in prepared learning maps, preserving its
 new summary if that preparation later commits.
+
+`getAvailable` returns one row per known technique ID with both legacy
+`disciplineId` and all `disciplineIds`; consumers may display the same shared
+technique under each membership. Ordinary acquisition checks any associated
+discipline that grants access while retaining the revision's own acquisition
+requirements. Explicitly selected grouped references grant only their selected
+discipline on learning. Ability attachment status grants can pin an optional
+`disciplineId` for source-bound access under the selected parent; legacy grants
+without it use the home discipline. Quest learning promises pin one selected
+parent and install membership with the successful reward transaction.
 
 `getDisciplineEditContext(actor)` returns `{worldId,disciplines,disciplineAccess}`
 for the combined editor. `worldId` is a process-unique runtime identity renewed on
@@ -45,9 +55,12 @@ not add IDs. Ambiguous rows render `* Name [technique_id] - summary`; all other 
 retain their existing format. IDs and saved definitions are unchanged, and full
 mechanics remain excluded.
 
-`getCompactPromptContext(actors)` applies the prompt-only
+`getCompactPromptContext(actors, options?)` applies the prompt-only
 [TechniquePromptContext](TechniquePromptContext.md) projection to complete actor
-records for targeted standalone consumers. Main actions and event authoring use
+records for targeted standalone consumers. Starting-technique generation passes
+`{startingTechniqueSources:true}` to render known techniques as source-aware
+Markdown lines while retaining the actor's formula/resource context. The default
+projection still includes detailed selected source facts. Main actions and event authoring use
 [TechniqueSelectionContext](TechniqueSelectionContext.md) to filter selected
 techniques and share schemas once across selected actors. Full managed snapshots,
 UI fields and repeated formula metadata are omitted. Original service/client DTOs
@@ -88,6 +101,7 @@ Every operation uses a stable server-owned `operationId`; replay returns its sto
 focused initial-character authoring boundary described in
 [StartingTechniques](StartingTechniques.md). Preparation stages every candidate,
 prerequisite, formula and resource identity before any actor/catalogue mutation.
+`getPreparedLearningCatalogue(prepared)` accepts only an authentic prepared batch and returns copied canonical `disciplines`/`definitions`. Sequential per-character starting conversations use these detached identities for cross-character reuse, then commit all pending actors once; neither previewing identities nor a later rejected actor installs partial state.
 Starting acquisition bypasses the discipline's access gate and each revision's
 acquisition requirements for its own initial techniques. Ordinary learning and
 use-time requirements retain their gates; mechanics/reference
@@ -170,6 +184,8 @@ New automatic healing and selected standard damage candidates are compiled throu
 
 Prepared initial batches capture the effective authoring policy digest in addition to catalogue/world/actor signatures. Actor signatures include active need values/applicability/capacity, gear/status, attributes and skills. A changed policy invalidates a novel prepared candidate/batch, while saved learned/equipped revisions continue to use their own snapshots. Receipt replay occurs before current policy or actor revalidation.
 
+`getPromptContext(actors, {includeSummonActors=true})` retains native utility selector facts by default. `getCompactPromptContext(actors, {startingTechniqueSources:true})` skips and omits only the existing-summon NPC list for initial repertoire authoring; full runtime/other authoring projections retain it.
+
 `getPromptContext` includes `balanceAuthoring` options; selected numeric previews use the existing server preview API. Learned groups expose `balanceImprovements: { policyDigest, steps, appliedImprovementIds }` from the owner's saved snapshot, separately from current new-authoring options.
 
 `rebalance({ operationId, actor, techniqueId, expectedDefinitionRevision, expectedPersonalRevision, expectedPolicyDigest, recipe, provenance })` is the narrow reviewed repair boundary. It requires editor provenance, an exact latest catalogue/personal revision and `TechniqueBalancePolicy.digest(resolvePolicy())`. It atomically appends a compiled catalogue revision and one owner personal revision, preserving prior history and pinning that owner to the new base. Other owners/equipment pins retain their saved revisions. A normal immutable improvement receipt records the reviewed request, and an identical operation replay returns it before current checks. This method does not itself authorize or perform live-save changes or server restarts.
@@ -213,7 +229,7 @@ explicit access in its successful learning transaction as described above.
 Granted uses retain revision `useRequirements`, costs, actor and source checks.
 
 `getAbilityAttachmentExpected(actor, abilityIds)` returns a stale-review snapshot with the game epoch, actor ID, and requested ability records, excluding ability artwork. Ordinary resource, equipment, character-stat, and unrelated catalogue changes do not invalidate it; preview/apply still validate the attachments against current mechanics and references. `previewAbilityAttachmentBatch({ actor, entries, expected?, origin?, pendingAbility? })` validates without actor/catalogue mutation and returns canonical draft `entries`, `resolvedEntries`, new discipline/definition previews, and `expected`. The server-trusted `pendingAbility` allows one distinct unowned option to be validated prospectively while preserving the registered actor's actual abilities and catalogue. It is unavailable to `applyAbilityAttachmentBatch`. Each entry is `{ abilityId, statusEffects }`; a status may contain `techniqueEntries: [{ id?, techniqueId?, definitionRevision?, candidate?, candidateDiscipline?, provenance? }]`. Preview assigns missing draft IDs/provenance and resolves entries to pinned `techniqueGrants`; callers apply those returned draft entries to preserve IDs. `applyAbilityAttachmentBatch` revalidates and atomically installs the new catalogue records and owned ability statuses, rolling back catalogue, abilities and health on failure. Pending/declined offers do not install definitions. Explicit `statusEffects: []` removes attachments.
-Missing preview IDs use the shared first-three-word name allocator for statuses, techniques and disciplines, with `_2`, `_3`, and later suffixes for collisions. Statuses use their name or, when unnamed, description. Supplied draft IDs are reserved first and preserved across later preview/apply, including catalogue renames. Preview still leaves actor and catalogue state untouched; discarded previews retain their name reservations. Saving and reloading pending drafts retains exact IDs through player draft registration and high-water reservations through `metadata.idNameCounters`; legacy numeric reservations remain in `metadata.idCounters`.
+Missing preview status IDs use the shared first-three-word name allocator, with `_2`, `_3`, and later suffixes for collisions; statuses use their name or, when unnamed, description. Technique IDs use the sequential `technique_N` allocator. Discipline IDs use their complete normalized title and reject an occupied ID owned by a different title. Supplied draft IDs are reserved first and preserved across later preview/apply, including catalogue renames. Preview still leaves actor and catalogue state untouched; discarded previews retain their name reservations. Saving and reloading pending drafts retains exact IDs through player draft registration and high-water reservations through `metadata.idNameCounters`; legacy numeric reservations remain in `metadata.idCounters`.
 
 Semantic recipe authoring resolves eligible singleton selectors at actor-aware preparation. Attachment preview writes those resolved selections into returned canonical draft entries, so later actor/resource changes cannot reinterpret an omitted choice. Pending drafts still recompile/revalidate under current policy on application; no preview-policy snapshot or freshness gate is added. Installed managed revisions retain immutable saved coefficient snapshots. Deliberate custom damage remains supported independently of standard recipe availability.
 
@@ -221,9 +237,9 @@ Detached attachment validation retains status/technique-entry paths and original
 
 ## Discipline identities
 
-`resolveDiscipline(raw, {disciplines?})` resolves against the live catalogue or the supplied detached map/array before definition compilation and common semantic matching. New IDs are `discipline_` plus the shared normalized first three source words, with `_2`, `_3`, and later collision suffixes. Canonical matching still uses the complete `IdGenerator.normalizeName(name)`: NFC lowercase, Unicode letters/numbers retained, runs of other characters compressed to `_`, and edge underscores removed. Distinct full titles sharing the same first three words receive distinct suffixed IDs. `Martial Arts`, `Martial--Arts` and `MARTIAL_ARTS` share one canonical discipline; `Fireball` and `Fire ball` remain distinct. Matching existing/staged records retain their original ID, name, description, access rules and provenance even when a proposal differs. Canonical reuse applies to editor creation, starting repertoires, ability attachments, learning and first-use discovery.
+`resolveDiscipline(raw, {disciplines?})` resolves against the live catalogue or the supplied detached map/array before definition compilation and common semantic matching. New IDs are `discipline_` plus the complete normalized title. Canonical matching uses `IdGenerator.normalizeName(name)`: NFC lowercase, Unicode letters/numbers retained, runs of other characters compressed to `_`, and edge underscores removed. `Martial Arts`, `Martial--Arts` and `MARTIAL_ARTS` share one canonical discipline; `Fireball` and `Fire ball` remain distinct. Matching existing/staged records retain their original ID, name, description, access rules and provenance even when a proposal differs. Canonical reuse applies to editor creation, starting repertoires, ability attachments, learning and first-use discovery.
 
-Existing IDs survive loading and renaming. An ID-bearing draft that still names an existing record resolves that canonical record, including after a rename. An unknown supplied draft ID conflicting with another canonical title rejects rather than rewriting the saved draft. New title ambiguity across multiple old IDs lists those conflicts and requires catalogue repair; an unrelated record occupying the derived stem receives a distinct suffix without overwrite. Unrelated punctuation-only legacy names remain loadable and do not match new proposals; a new punctuation-only title rejects clearly.
+Existing IDs survive loading and renaming. An ID-bearing draft that still names an existing record resolves that canonical record, including after a rename. An unknown supplied draft ID conflicting with another canonical title rejects rather than rewriting the saved draft. New title ambiguity across multiple old IDs lists those conflicts and requires catalogue repair; an unrelated record occupying the derived ID rejects explicitly without overwrite. Unrelated punctuation-only legacy names remain loadable and do not match new proposals; a new punctuation-only title rejects clearly.
 
 `availableDisciplineIds(disciplines?)` formats actual IDs, or explicit `none` for an empty catalogue. Missing-discipline validation uses the relevant live, loaded or staged catalogue, retaining original field/error context and correction guidance.
 
@@ -262,3 +278,13 @@ order. Only after all debit receipts are captured does the native boundary
 reconcile capacity and rescale remaining fill percentages. The resulting ratio
 adjustment is separate from spending and does not rewrite old or new cost
 receipts. Later technique effects use their ordinary mutation boundaries.
+
+## Quest-owned learning and upgrades
+
+`prepareQuestLearning({actor, techniqueId?, definitionRevision?, candidate?, candidateDiscipline?, disciplines?, definitions?})` materializes and validates detached candidates using native authoring policy. It reserves exact IDs but installs no catalogue record, explicit access or learned state. New candidate techniques use `IdGenerator.nextSequential('technique')`; new disciplines use their entire normalized title through `RewardIdAllocator`, preserving existing saved IDs and semantic catalogue identities.
+
+`validateQuestReward({actor,entry})` verifies a prepared promise against current definitions, resources/formulas and requirements' references. It bypasses acquisition-only requirements, retaining use requirements without executing them. Managed upgrades pin policy digest, schema, recipe selections and component identity, while permitting compatible intervening improvements. Reset/rebalance receipts after preparation reject an old upgrade promise. Custom upgrades require the exact base fingerprint and support only increasing an existing fixed damage/healing amount or decreasing an existing fixed normal cost.
+
+`applyQuestReward({actor,quest,entry})` requires the canonical current player, that player's exact completed quest, and its persisted benefit fingerprint. Receipt lookup precedes fresh eligibility. The transaction prepares and validates the native `learn`/`improve` receipt, writes explicit discipline access plus learned/personal state, and installs detached catalogue records and the receipt only after actor writes succeed. Failed actor writes restore learned state and access; rollback failure raises an aggregate error forbidding blind retries. Already learned mechanics/history/evidence remain intact while missing explicit discipline access is added. Upgrade history appends exactly one full previous revision and consumes no fabricated evidence.
+
+Native receipts store immutable `request.questReward` authorization (including the original prepared promise) separately from actual execution mechanics, plus a `questRewardResult` projection. Hydration validates tuple operation identity, policy/component/custom constraints and before/after mechanics. Legacy receipts without quest metadata remain supported. Quest transactions do not call the independent learning observer; quest completion owns their announcements. Ordinary learning keeps its observer behavior and now also establishes requested explicit access for an already-known technique atomically. Improvement receipt selectors support `effectId` in addition to `stepId` and `reason`.

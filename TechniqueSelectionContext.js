@@ -49,7 +49,7 @@ function resolveTechniqueSelection(selection, { actors } = {}) {
     const known = new Set(available.map(technique => technique.techniqueId));
     const disciplines = new Set(TechniqueService.getEffectiveDisciplineAccess(actor).map(value => value.id));
     const catalogue = TechniqueService.getDefinitions().filter(definition => known.has(definition.id)
-        || (kind === 'discover' && definition.provenance?.private !== true && disciplines.has(definition.disciplineId)));
+        || (kind === 'discover' && definition.provenance?.private !== true && (definition.disciplineIds ?? [definition.disciplineId]).some(id => disciplines.has(id))));
     const exact = catalogue.filter(definition => definition.id === techniqueText);
     const techniques = exact.length ? exact : catalogue.filter(definition => [definition.name, ...definition.aliases].some(name => normalized(name) === normalized(techniqueText)));
     if (techniques.length > 1) throw new Error(`technique selection.technique "${techniqueText}" is ambiguous for ${actor.name}. Select one canonical ID: ${techniques.map(value => `${value.name} (${value.id}, ${TechniqueService.getDiscipline(value.disciplineId).name})`).join(', ')}.`);
@@ -94,11 +94,16 @@ function xmlValue(name, value) {
 function buildTechniqueCatalogueOutlineGroups({ definitions = TechniqueService.getDefinitions(), disciplines = TechniqueService.getDisciplines() } = {}) {
     const byDiscipline = new Map(disciplines.map(discipline => [discipline.id, []]));
     for (const definition of definitions) {
-        const group = byDiscipline.get(definition.disciplineId);
-        if (!group) throw new Error(`Technique catalogue ${definition.id} references missing discipline ${definition.disciplineId}. Repair the catalogue before authoring techniques.`);
-        const shortDescription = definition.shortDescription?.trim();
-        group.push({ id: definition.id, name: String(definition.name).replace(/\s+/g, ' ').trim(),
-            ...(shortDescription ? { shortDescription: shortDescription.replace(/\s+/g, ' ') } : {}) });
+        for (const disciplineId of definition.disciplineIds ?? [definition.disciplineId]) {
+            const group = byDiscipline.get(disciplineId);
+            if (!group) {
+                if (!TechniqueService.getDiscipline(disciplineId)) throw new Error(`Technique catalogue ${definition.id} references missing discipline ${disciplineId}. Repair the catalogue before authoring techniques.`);
+                continue;
+            }
+            const shortDescription = definition.shortDescription?.trim();
+            group.push({ id: definition.id, name: String(definition.name).replace(/\s+/g, ' ').trim(),
+                ...(shortDescription ? { shortDescription: shortDescription.replace(/\s+/g, ' ') } : {}) });
+        }
     }
     const line = value => String(value).replace(/\s+/g, ' ').trim();
     return disciplines.map(discipline => ({ id: discipline.id, name: line(discipline.name),
@@ -172,7 +177,7 @@ function renderSelectedTechniqueDetails(selections, { actors, purpose = 'use' } 
         const facts = compact.actors.find(value => value.actorId === actor.id);
         const accessible = new Set(full.disciplineAccess.map(value => value.id));
         const catalogue = authoring ? { disciplines: buildTechniqueCatalogueOutlineGroups({
-            definitions: TechniqueService.getDefinitions().filter(value => value.provenance?.private !== true && accessible.has(value.disciplineId)),
+            definitions: TechniqueService.getDefinitions().filter(value => value.provenance?.private !== true && value.disciplineIds.some(id => accessible.has(id))),
             disciplines: TechniqueService.getDisciplines().filter(value => accessible.has(value.id))
         }).filter(group => group.techniques.length) } : null;
         const acquisitionIds = selected.filter(value => value.techniqueId && !full.techniques.some(technique => technique.techniqueId === value.techniqueId)).map(value => value.techniqueId);

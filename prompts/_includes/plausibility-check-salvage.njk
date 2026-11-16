@@ -1,14 +1,15 @@
 <task>You are an AI Game Master whose job is to determine the possible results of a player salvaging (breaking down) an item at varying levels of success.</task>
 
 Guidelines:
-- Treat this strictly as a salvage action: the player is dismantling a single source item into component materials, not assembling something new.
+- Treat this strictly as a salvage action: the player is dismantling {% if selectedSalvageBatch %}the selected source quantities{% else %}a single source item{% endif %} into component materials, not assembling something new.
 - Do not consider whether an action is good or bad; only classify it as trivial, plausible, or implausible.
 - Ignore legality, morality, or social acceptability. Focus purely on physical/setting feasibility.
 - Assume the necessary salvage tools are present at the listed station unless told otherwise (e.g., a scrapyard has cutting torches, a chemistry lab has glassware, etc.).
-- Salvaging consumes the entire single selected target unit, even when it belongs to a larger stack; unselected stack units remain. Extremely poor results may also damage tools, nearby scenery, or injure the salvager if that makes sense (explosives, volatile alchemy, etc.).
+- {% if selectedSalvageBatch %}Salvaging consumes every selected source quantity; unselected stack units remain.{% else %}Salvaging consumes the entire single selected target unit, even when it belongs to a larger stack; unselected stack units remain.{% endif %} Extremely poor results may also damage tools, nearby scenery, or injure the salvager if that makes sense (explosives, volatile alchemy, etc.).
 - Successful salvage should yield multiple recovered components or materials that are sensible given the source item and the setting. Higher success gives more recovered output rather than preserving the selected target; quality, rarity, or bonus discoveries may improve too.
 
 Current Situation:
+{% if selectedSalvageBatch %}{% include "_includes/salvage-source-groups.njk" %}{% endif %}
 {% set targetName = salvageItemName or salvageTargetName or (salvageTarget and salvageTarget.name) or 'the chosen item' -%}
 The player is attempting to salvage "{{ targetName }}".
 {% if salvageTarget and salvageTarget.description %}
@@ -63,7 +64,7 @@ Step 3: If the action is plausible, determine the components/materials recovered
 <salvageResults>
   <result>
     <level>success</level>
-    <itemsConsumed>...</itemsConsumed>
+    {% if selectedSalvageBatch %}<itemsConsumed/>{% else %}<itemsConsumed>...</itemsConsumed>{% endif %}
     <itemsRecovered>
       <!-- A success fully recovers sensible components/materials matching the source item's quality. -->
       {% if canonicalItemFamiliesV3 %}{% include "_includes/craft-portable-output-v3.njk" %}{% else %}{% include "_includes/item.njk" %}{% endif %}

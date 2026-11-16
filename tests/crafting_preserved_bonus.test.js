@@ -107,6 +107,7 @@ function makeSummaryRecorder() {
     const context = {
         chatHistory: history, console, Date, Map, Set, SanitizedStringSet: require('../SanitizedStringSet.js'),
         ItemSummaryPresentation: require('../public/js/item-summary-presentation.js'),
+        RewardEventPresentation: require('../RewardEventPresentation.js'),
         Globals: { currentPlayer: null, region: null }, normalizeNewExitSummaryText: value => String(value || '').trim(),
         requireLocationId: id => id,
         pushChatEntry: (entry, _collector, locationId) => {

@@ -22,7 +22,7 @@ with its representative image chosen by highest configured rarity. Parent image
 and native single-item controls are inert; group actions use the complete exact
 member snapshot. Each represented rarity receives one equal-height border band,
 independent of its quantity. Its count is the member sum. A parent level badge
-appears only when all members share a level. All ordinary/child item icons have
+shows `L.<level>` for one level or `L.<minimum>-<maximum>` for mixed absolute levels. All ordinary/child item icons have
 black, white-outlined `L.<level>` badges immediately left of their counts.
 Image refreshes retain the group count and level choice.
 
@@ -46,13 +46,24 @@ before expansion closes. Last-open popup Escape priority closes that menu first.
 Child click/lightbox actions run before close. Drag cancellation/failure retains
 the expansion; native successful transfer acknowledgment closes it.
 
-Parent drag captures only visible eligible members and begins a read-only
-`POST /api/things/bulk-transfer/preview` for a server-issued game epoch and
-freshness token. Drop awaits that preview and submits one atomic
+Parent drag captures only visible members. At an ordinary transfer destination,
+it begins a read-only `POST /api/things/bulk-transfer/preview` for a server-issued
+game epoch and freshness token. Crafting destinations dispatch through the
+quantity-selection bridge before any transfer preview. Drop awaits that preview and submits one atomic
 `POST /api/things/bulk-transfer` carrying source/destination holder and exact
-`{thingId,count}` members. There is no per-child HTTP mutation loop. Equipment,
-module/reload and crafting-slot targets reject with an instruction to expand.
+`{thingId,count}` members. There is no per-child HTTP mutation loop. Equipment and
+module/reload targets reject with an instruction to expand. With the separate
+server-rendered `familyQuantitySelectionEnabled` capability, crafting slots accept
+one exact same-holder family through the native quantity table. Expansion also
+offers **Add family** in the crafting picker and **Salvage family** for salvageable
+families. Their actions close the expansion before opening the quantity dialog.
+See [FamilyQuantityPicker](FamilyQuantityPicker.md).
 Container, location and actor destinations retain their real holder identity.
+Holder projection recognizes native `metadata.locationId` before collection/source
+display context, so raw location cache records and crafting clones agree after
+refreshes. Explicit holder and container IDs retain precedence; native transfers
+clear the previous holder's metadata, and quantity selection still checks actual
+holder-ledger membership.
 Barter groups preflight their complete snapshot against current native offer
 and cart eligibility before updating the native cart; its price/commit owner
 is unchanged. Coarse-input drag composes `wireTouchDragGestureCard`, preserving

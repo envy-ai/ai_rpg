@@ -5,6 +5,7 @@
 </itemFamilyDefinitions>
 {% include "_includes/item-family-context.njk" %}
 <requestedFamily>
+  {% if itemValueScaling and itemFamilyRequest.absoluteLevel %}<valueAtAbsoluteLevel>{{ itemFamilyRequest.absoluteLevel | xmlText }}</valueAtAbsoluteLevel>{% endif %}
   <name>{{ itemFamilyRequest.name | xmlText }}</name>
   {% if itemFamilyRequest.description %}<descriptionHint>{{ itemFamilyRequest.description | xmlText }}</descriptionHint>{% endif %}
   {% if itemFamilyRequest.requestedRarity %}<requestedRarity>{{ itemFamilyRequest.requestedRarity | xmlText }}</requestedRarity>{% endif %}
@@ -21,6 +22,7 @@
 {% endif %}
 
 Every returned variant must have a nonblank description and all mechanically applicable native item fields, including complete nested target/equipper effects, valid permanent intrinsic statuses and raw unscaled attribute bonuses. Do not include instance charge amount as the family default: charged designs declare explicit initialAmount, while the engine initializes the fresh copy. Omit current holder, temporary status, hidden discovery, contained items, installed module links, source IDs and image IDs. A container may describe its empty container structure; its actual contents remain per-instance. No model output may classify whether a family is reusable.
+{% if itemValueScaling and itemFamilyRequest.absoluteLevel %}For every newly authored rarity variant, supply its ordinary per-unit monetary value at the supplied valueAtAbsoluteLevel. Preserve rarity-dependent valuation. Do not reduce it to level 1, solve a baseline, or apply a configured price formula: the server records this observed price with the already-known absolute level and derives future levels. Do not repeat that known level in your response.{% endif %}
 {% include "_includes/generation-prompt-instructions.njk" %}
 Return exactly one XML root:
 <itemFamily>

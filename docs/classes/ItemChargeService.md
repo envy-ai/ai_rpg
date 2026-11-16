@@ -17,3 +17,5 @@ Acceptance gates: reject negative/nonfinite/fractional discrete/over-capacity va
 - `toJSON()`/`serialize()`, `hydrate()`/`restore()`, `validateState()`, `snapshot()`/`restoreSnapshot()` manage the version-1 ledger. `clear()` invalidates prepared plans by advancing `epoch`. Receipt references may name intentionally destroyed historical items/actors, but their schema and exact payment identity remain validated.
 
 The ledger is saved as `itemCharges.json`; legacy absence means empty state while malformed existing data rejects. No polling, delayed replenishment, detachable magazines, crafting recipes or automatic transfers are implemented.
+
+`captureOperationRollback(operationId)` captures only the selected ledger record for a surrounding native domain transaction. Favor refill uses it with the exact existing pool snapshot so cooldown/activation-receipt failure restores the mutation without scanning or replacing unrelated charge history.

@@ -353,3 +353,9 @@ older-history block or replace player mechanics with a small identity stub.
 The target character, previous/new levels, progression budgets, available
 mechanics and existing actor summaries remain in the existing level-up task.
 No reference material is added to ordinary base prompts.
+
+## Favor entitlements
+
+`factionFavorGrants` and `individualFavorGrants` are cloned maps keyed by globally unique favor ID, saved independently of quests. Missing legacy maps normalize empty; malformed populated entries reject. Matching repeated grants preserve first-source facts. Native get/grant/remove methods use `FactionFavor`/`IndividualFavor` names (`getFactionFavorGrant`, `grantFactionFavor`, `removeFactionFavorGrant`, and individual equivalents). Grants persist explicit provider IDs plus optional quest/benefit/operation/source metadata. `favorUsage` remains the shared per-actor cooldown map for both kinds. `captureFavorMutationRollback()` provides a scoped native closure restoring need/health lifecycle state, currency, standings and usage after a failed activation commit. See [FavorService](FavorService.md).
+
+`Player.validateFavorState({factionFavorGrants,individualFavorGrants,favorUsage})` exposes the same native private normalizers for detached save preflight, without constructing or registering an actor. Receipt-backed quest deserialization errors propagate instead of dropping the affected saved quest.

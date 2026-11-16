@@ -1,0 +1,21 @@
+<task>
+Replace one existing repeatable individual service with a different useful service that this exact character can provide, consistent with the story and established commitments. Preserve the canonical provider and favor identity server-side; output no IDs, source facts or receipts. Creation is not activation: no effect happens and nobody pays resources during this request.
+
+Provider: {{ favorProvider.name }} [{{ favorProvider.id }}]. {{ favorProvider.description }}
+Replace: {{ individualFavorToRegenerate.name }} — {{ individualFavorToRegenerate.description }}
+{% if favorRegenerationNotes %}Player guidance: {{ favorRegenerationNotes }}{% endif %}
+
+Return ordinary descriptions, a positive whole cooldownMinutes, requiresTarget and conditional targetPrompt, presence provider-presence or anywhere, and the chosen effect. Names must differ from the provider's other services:
+{% for favor in individualProviderFavors %}{% if favor.id != individualFavorToRegenerate.id %}- {{ favor.name }}: {{ favor.shortDescription }}
+{% endif %}{% endfor %}
+
+The exact living provider must remain available; anywhere waives colocation only. There are no faction/reputation/disposition requirements, territorial route/travel powers, provider inventory/fund costs, technique payments or implicit player ammunition spending. Supplies, currency, needs restoration, healing and item recharge/refill are native guarantees. Other useful services intentionally resolve through ordinary permitted validated events/tools with actual engine updates where supported. Do not embed tool calls or claim unsupported state changes.
+
+Supported effect types:
+{% for effect in favorEffectTypes %}- {{ effect.type }}: {{ effect.description }}
+{% endfor %}- none: no precommitted typed guarantee; ordinary validated narration/events may resolve the service.
+
+Use only the fields for the chosen effect. grant-item uses itemName/itemDescription and optional contentsSource target (requiring requiresTarget true and targetPrompt). grant-currency uses positive whole amount. restore-needs uses nested needBars/needBar/name/percentage (0 to 100). heal uses magnitude small|medium|large|all, beneficiary only, no resurrection/status removal. refill-item uses mode full without amount, or mode amount with positive amount, and requiresTarget true with an exact owned-item selection hint. The player later selects the exact owned charged item/module; the engine preserves its capacity/pool and rejects overfill or fractional discrete amounts. Provider-supplied refill consumes no player loose ammo.
+
+Return exactly one <favor> containing name, shortDescription, description, cooldownMinutes, requiresTarget, conditional targetPrompt, presence, and optional effect with nested type and its applicable scalar/list fields. Omit unused effect fields. Request XML for all nested structures; never embed JSON.
+</task>

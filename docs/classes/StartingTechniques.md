@@ -8,7 +8,7 @@ the initial repertoire. Ordinary characters can receive an empty repertoire.
 This helper is never a load migration, startup dummy-player initializer, or a way
 to retrofit a selected existing protagonist.
 
-One logical, logged `starting_techniques` prompt handles each supplied character batch.
+Each active character gets its own logged `starting_techniques` conversation, processed sequentially in supplied actor order. Only that character's targeted facts, source summary and formula/resource context appear after the shared base context. Proposals accumulate in a detached batch; no character or catalogue changes commit until every character succeeds.
 Server-supplied `explicitTechniques` are detached-prepared before either response
 mode calls a model. Invalid fixed IDs or other fixed-input failures stop there
 with their original cause; a model retry cannot repair server-owned inputs.
@@ -17,7 +17,7 @@ It renders the ordinary prepared shared base context (via
 `wrapTaskInBaseContext`), so it reuses the cached prefix: Strata holds one
 cache, and a separate reduced context moved its pin and evicted the main
 conversation, costing ~20 s re-reads before and after. The task after the
-base-context end marker supplies the exact location and character facts for
+base-context end marker supplies the exact location and current character facts for
 standard and TinyBrain requests. The task supplies
 character qualification and ability/status grants, equipped/inventory item
 identity, current formula variables, active resource pools, public technique
@@ -29,7 +29,14 @@ consume the background NPC memory selection used by narrative base prompts.
 Task facts are nested `<startingTechniqueContext>` XML, including real child
 elements for lists and objects. The native compact technique projection shares
 formula schema and recipe policies once while retaining each actor's values,
-resource profiles, available source mechanics and discipline access. The public
+resource profiles and discipline access. The actor `<techniques>` child contains
+a concise Markdown list of known technique names, exact IDs, stored short
+descriptions, learned versus granted status, every item/status/ability grant
+identity and current availability. A grant-only technique is marked not learned;
+missing short descriptions are omitted without substituting full descriptions.
+The list does not repeat costs, effects, revisions or full source mechanics.
+This focused projection applies to both standard and TinyBrain starting prompts
+only; other technique contexts retain their existing detail. The public
 catalogue uses the same `buildTechniqueCatalogueOutlineGroups` summary projection
 as ability attachment authoring. Its nested XML has discipline groups and every
 public technique's exact ID, name and stored short description when available.
@@ -37,23 +44,25 @@ A missing short description stays absent; full descriptions and mechanics are
 never substituted into this summary. An exact catalogue ID resolves complete
 canonical mechanics and effects during native batch preparation. Prompt guidance
 asks the model to reference that ID instead of guessing omitted mechanics. New candidates still
-need complete mechanics. Actor-owned and granted source effects remain in the
-actor context. Actor facts retain actual skills, attributes, abilities, grants, needs,
+need complete mechanics. Authoritative actor-owned and granted effects remain in
+the service; actor facts retain actual skills, attributes, abilities, grants, needs,
 inventory and gear. There is no arbitrary actor or catalogue limit, and no
 prompt truncation. The same fixed fact prefix is reused at every
 TinyBrain checkpoint; accepted checkpoint responses still follow the runner's
 normal transcript rules.
-Generation reuses normalized-title canonical disciplines (preserving their ID and access rules), then equivalent catalogue techniques by discipline and semantic key;
+Starting authoring omits the list of existing summonable NPCs and skips building it. Known destinations, dead targets and saved summon-template descriptors remain. A new creature may use the native inline typed summon template with no invented actor/template ID; it need not exist as an NPC. Existing-actor summons may select their actor at use. Runtime validation and summon-template installation remain unchanged.
+
+Generation reuses normalized-title canonical disciplines (preserving their ID and access rules), then equivalent catalogue techniques by any associated discipline and semantic key;
 quantity copies receive independent learned state while sharing catalogue
 definitions. Saved legacy `unique` metadata does not limit sharing.
 
-The strict response is `<startingTechniques>` containing exactly one `<actor>` per requested actor. Each actor has its exact `<actorId>` and an optional `<disciplines>` collection. Each `<discipline>` supplies an existing `<disciplineId>` OR new name/description/accessRequirements/publicAccess, followed by `<techniques><technique>` entries. Each child references `techniqueId` or contains a complete nested `candidate` without IDs/provenance or repeated disciplineId. New definitions contain only revision 1. The engine allocates technique IDs from each actual candidate name through the shared first-three-word allocator, adding numeric collision suffixes; saved and returned IDs remain authoritative. Empty/omitted actor disciplines are valid. Repeated parent IDs or normalized names append entries in encounter order and retain first canonical metadata. Detached parent lookup spans actors, so later blocks may reference an earlier new parent's title-derived ID.
+The strict standard response is `<startingTechniques>` containing exactly one `<actor>` for the current requested character. Each actor has its exact `<actorId>` and an optional `<disciplines>` collection. Each `<discipline>` supplies an existing `<disciplineId>` OR new name/description/accessRequirements/publicAccess, followed by `<techniques><technique>` entries. Each child references `techniqueId` or contains a complete nested `candidate` without IDs/provenance or repeated disciplineId. An exact known ID under another valid parent adds membership to the one shared definition; the engine resolves stored mechanics without asking the model to repeat or prove their theme. Repeating an existing membership is harmless. New definitions contain only revision 1. The engine allocates missing technique IDs through the shared sequential `technique` allocator, preserving supplied/server-reserved IDs; saved and returned identities remain authoritative. New disciplines use the complete normalized title through the shared full-title identity adapter, reusing existing exact canonical IDs. Empty/omitted actor disciplines are valid. Repeated parent IDs or normalized names append entries in encounter order and retain first canonical metadata. Detached parent lookup spans actors, so later blocks may reference an earlier new parent's title-derived ID.
 
 Empty optional techniqueId and parent disciplineId leaves mean omission before branch validation; references/candidates and existing/new metadata still obey their conditional requirements. Shared [TechniqueXml](TechniqueXml.md) preserves optional empty values, zero/false, strict duplicates/attributes/unknown fields, nested formulas and list semantics. Every requested final actor ID remains required; only a sole TinyBrain roster actor may omit it.
 
 Creation shares `getTechniqueCreationInstructions()` and recipe proposal parsing with first-use discovery. Ordinary healing supplies a semantic `revision.recipe` selector from the actor's bounded `balanceAuthoring` context; it does not supply numeric effects, costs, failure costs or metadata. The actor-aware learning batch compiles and validates each candidate before acquiring anything. A proposed common recipe must qualify for every intended learner; the engine does not substitute another skill or resource. Optional standard damage uses the same semantic envelope with explicit target/check choices. Deliberate custom damage retains its complete mechanics schema even when standard damage is available. The engine supplies known recipe/effect IDs, fresh revision 1 and unambiguous singleton selectors.
-Initial learning itself establishes durable explicit access to each learned
-technique's discipline, including when its existing access requirements would
+Initial learning itself establishes durable explicit access to the selected
+discipline for each learned technique, including when its existing access requirements would
 reject a rank-1 baseline skill. This exception applies only to the initial
 repertoire and also bypasses each revision's acquisition requirements (including
 ability, class, race, skill, and level gates). Ordinary later learning retains
@@ -64,6 +73,7 @@ alone still do not grant later specialist access; magic is not globally public.
 Costs, checks, effects, resource directions and canonical formula variables are
 validated before acquisition. Learning pays
 no cast costs, applies no effects, advances no time and consumes no NPC action.
+Other memberships of that shared technique do not automatically grant actor access.
 Equipment grants remain separate from learned knowledge.
 Ability-owned permanent statuses may also grant pinned techniques. Initial
 repertoire prompts see those granted sources and ability attachment summaries;
@@ -77,12 +87,12 @@ name reusable setting-grounded practices and reuse existing disciplines where
 appropriate. Copied placeholder names/descriptions fail within the existing
 parse-and-correct loop before batch learning.
 
-Standard mode uses the existing full-batch XML response. `PromptRetryPolicy`
-owns its single configured semantic/XML attempt budget. Requests disable inner
+Standard mode uses the existing XML response shape for one actor per conversation. `PromptRetryPolicy`
+owns the configured semantic/XML attempt budget separately for each actor. Requests disable inner
 XML retries and tools. Every response attempt logs its complete conversation
 and field-level correction; transport failures propagate without becoming parse retries.
 
-With effective `ai.tinybrain: true`, the `starting_techniques` family first asks for a compact `<startingTechniquePlan>` roster. Each actor contains grouped `disciplines`: an existing parent ID or new metadata once, plus child techniques containing only nonblank `name` and `description`. A single actor omits actorId because the server already knows it; batch actors use exact IDs. Empty/omitted disciplines are valid. The parser validates and resolves parent metadata once in a detached catalogue, combines repeated parents by canonical identity while preserving child encounter order, and rejects duplicate technique names within one actor/parent. It returns the existing flat actor roster with resolved parent metadata attached to each planned child.
+With effective `ai.tinybrain: true`, each character's `starting_techniques` conversation first asks for a compact `<startingTechniquePlan>` roster. Each actor contains grouped `disciplines`: an existing parent ID or new metadata once, plus child techniques containing only nonblank `name` and `description`. The actor omits actorId because the server already knows it. The parser still accepts explicitly identified multi-actor rosters for direct callers, but generation requests only one actor at a time. Empty/omitted disciplines are valid. The parser validates and resolves parent metadata once in a detached catalogue, combines repeated parents by canonical identity while preserving child encounter order, and rejects duplicate technique names within one actor/parent. It returns the existing flat actor roster with resolved parent metadata attached to each planned child.
 
 The existing TinyBrain runner then iterates the approved roster, requesting
 exactly one complete `<technique>` per checkpoint with the same child ID-or-candidate contract as standard mode. The server wraps it in the approved parent group before shared parsing; the model never repeats actor, roster or parent metadata.
@@ -91,8 +101,8 @@ must match; discipline titles compare through the shared normalized snake_case k
 concept rather than adding unrelated bonuses to bypass validation; unsupported
 passive triggers and automatic counterattacks must not be promised.
 
-Each expansion parses against detached already accepted discipline identities
-and prepares the entire cumulative actor batch before accepting that checkpoint.
+Each expansion parses against detached already accepted discipline and technique identities
+and prepares the entire cumulative actor batch before accepting that checkpoint. Later character prompts include the canonical public catalogue approved for earlier characters, allowing exact-ID reuse without installing definitions early. The shared XML reference validator accepts that detached catalogue; runtime catalogue lookups remain unchanged.
 Failed candidates cannot alter the accepted proposals or world state. Common
 semantic reuse and managed healing/damage recipes retain their
 ordinary service validation. Corrections identify the actor and technique and
@@ -100,13 +110,16 @@ retry only that entry. A local result builder checks roster completion without
 another model call; only then does the caller commit the final prepared batch.
 Empty repertoires, disabled/dead actors and explicit known techniques preserve
 their normal completion-receipt behavior. One fixed fact prefix, log, progress
-group and queue reservation cover the full staged run, with no native tools.
+group and queue reservation cover each character's staged run, with no native tools. A completed conversation releases its owned queue reservation before the next character begins, including at single-request concurrency.
 The configured effective retry budget applies separately to roster and each
-technique. `ai.tinybrain_prompts.starting_techniques: false` retains standard
-batch generation; omission enables this family under the effective master switch.
+technique. `ai.tinybrain_prompts.starting_techniques: false` selects standard
+per-character generation; omission enables this family under the effective master switch.
+
+`TechniqueService.getPreparedLearningCatalogue(prepared)` exposes copied canonical staged disciplines and definitions, including new memberships, to later character authoring without mutation.
 
 `TechniqueService.prepareLearningBatch(groups)` stages the entire response in
-local catalogue/receipt maps and prepared learned entries. No rejected candidate
+local catalogue/receipt maps and prepared learned entries, including new
+discipline memberships. No rejected candidate
 can leak from an earlier entry in the same response. `commitLearningBatch` checks
 the original effective authoring policy and world/actor state and synchronously installs the whole batch, with
 actor-write rollback on failure. It creates ordinary learning receipts and a
@@ -117,20 +130,21 @@ on retries and retain their personal upgrades. These receipts persist in the
 ordinary saved technique service state.
 
 Reviewed protagonist owners record `techniquesReady` only after successful
-initialization. Single/location/region NPC generation uses
-`initializeGeneratedNpcTechniques` after gear and quantity expansion and preserves
-the original error cause with `NPC_TECHNIQUE_INITIALIZATION_FAILED`, bypassing
-the existing NPC prose fallback catches. Hostile arrival construction remains
-synchronous: the committed spawn receives initial authoring before arrival
-narration. If that later prompt fails, the actual spawn remains and the error
-propagates; it is not silently replaced or charged an action. Retrying the exact
+initialization. Single/location/region NPC generation and hostile arrival use
+`initializeGeneratedNpcTechniquesForGameplay` after gear and quantity expansion.
+Only a reported `starting_techniques` model failure is nonfatal for these
+gameplay callers: the reporter shows the original stack, and construction and
+narration continue. The failed batch installs no partial memberships, learned
+entries, or completion receipts. Explicit cancellation, invalid fixed inputs,
+unrelated errors, direct generator calls and reviewed protagonist setup still
+throw. Hostile arrival does not charge an action for failed authoring. Retrying the exact
 same arrival initializes only committed NPCs at that destination whose saved
 hostile-arrival provenance matches and whose initialization receipt is missing.
 Other arrivals and save loads do not retrofit old NPCs or respawn this group.
 
 ## File-backed generation schemas
 
-Standard output uses `starting-techniques.schema.xml`. TinyBrain roster and per-technique requests explicitly select `starting-technique-plan.schema.xml` and `starting-technique.schema.xml`; a roster schema never leaks into expansion or local final assembly. Candidates/disciplines use the shared [TechniqueXml](TechniqueXml.md) typed codec and file refs. Escaped JSON model-output candidates are no longer accepted in this authoring path. Save/catalogue JSON remains unchanged. First-use text plans and native `disciplineXml` payloads share this nested XML codec; native tools retain outer JSON arguments.
+Standard output uses `starting-techniques.schema.xml`. TinyBrain roster and per-technique requests explicitly select `starting-technique-plan.schema.xml` and `starting-technique.schema.xml`; a roster schema never leaks into expansion or local final assembly. Candidates/disciplines use the shared [TechniqueXml](TechniqueXml.md) typed codec and file refs. Escaped JSON model-output candidates are no longer accepted in this authoring path. Save/catalogue JSON retains its native format and now persists `disciplineIds`; legacy records without it normalize to their original home discipline. First-use text plans and native `disciplineXml` payloads share this nested XML codec; native tools retain outer JSON arguments.
 
 The custom TinyBrain parsers also declare their output contracts as `startingTechniquePlan` and `technique`. The runner therefore retains the same response root through checkpoint scope and retries, including when an injected completion adapter relies on scope instead of selecting its own file schema.
 

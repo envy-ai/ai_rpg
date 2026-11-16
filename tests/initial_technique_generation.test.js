@@ -100,7 +100,7 @@ function mockLlm(responses, captured = {}, { logPath = null } = {}) {
         (captured.calls ??= []).push(options);
         const response = responses[index++];
         if (response instanceof Error) throw response;
-        return response;
+        return typeof response === 'function' ? response(options) : response;
     };
     LLMClient.logPrompt = options => {
         (captured.logs ??= []).push(options);
@@ -115,6 +115,14 @@ function mockLlm(responses, captured = {}, { logPath = null } = {}) {
 for (const tinybrain of [false, true]) test(`starting techniques follow the shared prepared base context with compact task facts, tinybrain=${tinybrain}`, async () => withWorld(async () => {
     const actor = new Player({ id: `focused-${tinybrain}`, name: 'Focused Mage', description: 'An established mage.', class: 'Mage', race: 'Elf' });
     actor.setSkillValue('Spellcasting', 3);
+    TechniqueService.addDiscipline({ id: 'source-discipline', name: 'Source Discipline', description: 'Existing source.', publicAccess: true });
+    TechniqueService.addDefinition({ id: 'source-technique', disciplineId: 'source-discipline', name: 'Source Ward',
+        description: 'LONG_MECHANICS_DESCRIPTION_SENTINEL', shortDescription: 'A brief ward.', semanticKey: 'source-ward',
+        aliases: [], provenance: { kind: 'generation', reason: 'Projection fixture.' },
+        revisions: [{ revision: 1, target: { kind: 'self' }, check: { kind: 'automatic' }, costs: [],
+            effects: [{ id: 'SOURCE_EFFECT_SENTINEL', kind: 'healing', amount: 1 }] }] }, { origin: 'editor' });
+    TechniqueService.learn({ operationId: `source-learn-${tinybrain}`, actor, techniqueId: 'source-technique',
+        establishDisciplineAccess: true, provenance: { kind: 'training', reason: 'Projection fixture.' } });
     const base = buildBaseRenderContext({ overrides: {
         gameHistory: 'SHARED_HISTORY_SENTINEL', recentGameHistory: 'SHARED_RECENT_SENTINEL',
         modSceneContext: ['MOD_WORLD_RULE_SENTINEL'],
@@ -158,6 +166,15 @@ for (const tinybrain of [false, true]) test(`starting techniques follow the shar
     }
     assert.ok(prompt.indexOf('<startingTechniqueContext>') > endMarker, 'task facts follow the shared prefix');
     assert.match(prompt, /<startingTechniqueContext>[\s\S]*<actors>[\s\S]*<name>Focused Mage<\/name>/);
+    const task = prompt.slice(prompt.indexOf('<startingTechniqueContext>'));
+    const taskXml = Utils.parseXmlDocumentStrict(task.slice(0, task.indexOf('</startingTechniqueContext>') + '</startingTechniqueContext>'.length));
+    const sourceList = taskXml.getElementsByTagName('techniqueContext')[0].getElementsByTagName('techniques')[0];
+    assert.equal(sourceList.getElementsByTagName('technique').length, 0, 'source list is Markdown rather than full source XML');
+    assert.match(sourceList.textContent, /Source Ward.*source-technique/);
+    assert.match(sourceList.textContent, /A brief ward/);
+    assert.match(sourceList.textContent, /Learned/);
+    assert.doesNotMatch(sourceList.textContent, /SOURCE_EFFECT_SENTINEL|LONG_MECHANICS_DESCRIPTION_SENTINEL/);
+
     assert.match(prompt, /<formulaVariableSchema>/);
     assert.match(prompt, /<balancePolicies>/);
     assert.match(prompt, /<resourceProfiles>/);
@@ -235,6 +252,57 @@ test('starting-technique TinyBrain routing inherits the master setting and follo
     }, 'starting_techniques'), false);
 });
 
+for (const tinybrain of [false, true]) test(`gameplay continues after a reported starting prompt failure, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+    const { initializeGeneratedNpcTechniquesForGameplay } = require('../GeneratedNpcTechniques.js');
+    const npc = new Player({ id: `failed-start-${tinybrain}`, name: 'Generated NPC', description: 'A generated character.', isNPC: true });
+    const events = [];
+    const oldHub = Globals.realtimeHub;
+    Globals.realtimeHub = { emit: (audience, type, payload) => { if (type === 'prompt_failed') events.push(payload); } };
+    const restore = mockLlm(['<invalid/>'], {}, { logPath: path.resolve(__dirname, '../tmp/starting-failure-test.log') });
+    let result;
+    try { result = await initializeGeneratedNpcTechniquesForGameplay([npc], { config: { ai: { tinybrain, retryAttempts: 0 } } }); }
+    finally { restore(); Globals.realtimeHub = oldHub; }
+    assert.equal(result.initialized, false);
+    assert.equal(result.promptFailure.metadataLabel, 'starting_techniques');
+    assert.equal(events.length, 1);
+    assert.equal(events[0].id, result.promptFailure.id);
+    assert.ok(events[0].message);
+    assert.ok(events[0].stack);
+    assert.deepEqual(npc.techniques, []);
+    assert.deepEqual(npc.disciplineAccess, []);
+    assert.equal(TechniqueService.getReceipt(operationIdFor(npc)), null);
+}));
+
+test('gameplay initialization still propagates cancellation and invalid fixed input', async () => withWorld(async () => {
+    const { initializeGeneratedNpcTechniquesForGameplay } = require('../GeneratedNpcTechniques.js');
+    const npc = new Player({ id: 'cancel-start-npc', name: 'Generated NPC', description: 'A generated character.', isNPC: true });
+    const cancelled = new Error('Cancelled by user');
+    cancelled.code = 'PROMPT_CANCELLED';
+    const restore = mockLlm([cancelled]);
+    try {
+        await assert.rejects(initializeGeneratedNpcTechniquesForGameplay([npc], { config: { ai: { retryAttempts: 0 } } }), error => error === cancelled || error.cause === cancelled);
+        await assert.rejects(initializeGeneratedNpcTechniquesForGameplay([npc], { config: { ai: { retryAttempts: 0 } }, explicitTechniques: new Map([[npc.id, ['missing-fixed-technique']]]) }), /missing-fixed-technique|unknown|not found/i);
+    } finally { restore(); }
+    assert.deepEqual(npc.techniques, []);
+    assert.equal(TechniqueService.getReceipt(operationIdFor(npc)), null);
+}));
+
+for (const tinybrain of [false, true]) test(`starting technique can reference Holo-Sorcery from Heavy Hauler, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+    const actor = new Player({ id: `hauler-${tinybrain}`, name: 'Heavy Hauler', description: 'A practiced hauler.' });
+    TechniqueService.addDiscipline({ id: 'holo-sorcery', name: 'Holo-Sorcery', description: 'Holographic magic.', publicAccess: false });
+    TechniqueService.addDiscipline({ id: 'heavy-hauler', name: 'Heavy Hauler', description: 'Heavy hauling techniques.', publicAccess: false });
+    TechniqueService.addDefinition({ id: 'holo-lift', disciplineId: 'holo-sorcery', name: 'Holographic Lift', description: 'Lift a heavy object.', semanticKey: 'holo-lift', aliases: [], provenance: { kind: 'generation', reason: 'Cross-discipline reference fixture.' }, revisions: [{ revision: 1, target: { kind: 'self' }, check: { kind: 'automatic' }, costs: [], effects: [{ id: 'heal', kind: 'healing', amount: 1 }] }] }, { origin: 'editor' });
+    const parent = '<discipline><disciplineId>heavy-hauler</disciplineId><techniques><technique><techniqueId>holo-lift</techniqueId></technique></techniques></discipline>';
+    const plan = '<startingTechniquePlan><actor><disciplines><discipline><disciplineId>heavy-hauler</disciplineId><techniques><technique><name>Holographic Lift</name><description>Lift a heavy object.</description></technique></techniques></discipline></disciplines></actor></startingTechniquePlan>';
+    const replies = tinybrain ? [plan, '<technique><techniqueId>holo-lift</techniqueId></technique>'] : [responseFor(actorNode(actor, parent))];
+    const restore = mockLlm(replies, {}, { logPath: path.resolve(__dirname, '../tmp/starting-cross-discipline.log') });
+    try { await generateStartingTechniques({ actors: [actor], config: { ai: { tinybrain, retryAttempts: 0 } } }); }
+    finally { restore(); }
+    assert.deepEqual(TechniqueService.getDefinition('holo-lift').disciplineIds, ['holo-sorcery', 'heavy-hauler']);
+    assert.deepEqual(actor.techniques.map(entry => entry.techniqueId), ['holo-lift']);
+    assert.deepEqual(actor.disciplineAccess.map(entry => entry.disciplineId), ['heavy-hauler']);
+}));
+
 for (const tinybrain of [false, true]) test(`starting technique catalogue uses the shared short outline, tinybrain=${tinybrain}`, async () => withWorld(async () => {
     const actor = new Player({ id: `outline-${tinybrain}`, name: 'Outline Mage', description: 'A practiced mage.', class: 'Mage', race: 'Elf' });
     TechniqueService.addDiscipline({ id: 'outline-discipline', name: 'Outline Discipline', description: 'A valid discipline.', publicAccess: true });
@@ -302,9 +370,9 @@ test('TinyBrain authors a roster then one technique at a time, retries only the 
             rosterTechnique('Wilderness Medicine', 'Technique shared', 'A common healing technique.'),
             rosterTechnique('Wilderness--Medicine', 'Technique second'),
             rosterTechnique('Arcane Practice', 'Known Ward')
-        ]),
-        rosterActor(second, [rosterTechnique('Wilderness Medicine', 'Technique shared', 'A common healing technique.')])
+        ])
     );
+    const secondPlan = startingTechniquePlan(rosterActor(second, [rosterTechnique('Wilderness Medicine', 'Technique shared', 'A common healing technique.')], { includeId: false }));
     const sharedHealing = candidate({
         semanticKey: 'shared-mend',
         name: 'Technique shared',
@@ -314,7 +382,7 @@ test('TinyBrain authors a roster then one technique at a time, retries only the 
     const wrongSecond = candidate({ semanticKey: 'wrong-second', name: 'Not the approved second', disciplineName: 'Wilderness Medicine' });
     const correctSecond = candidate({ semanticKey: 'second', name: 'Technique second', disciplineName: 'Wilderness Medicine' });
     const knownWard = '<technique><techniqueId>staged-known-ward</techniqueId></technique>';
-    const responses = [plan, techniqueChild(sharedHealing), techniqueChild(wrongSecond), techniqueChild(correctSecond), knownWard, techniqueChild(sharedHealing)];
+    const responses = [plan, techniqueChild(sharedHealing), techniqueChild(wrongSecond), techniqueChild(correctSecond), knownWard, secondPlan, techniqueChild(sharedHealing)];
     const captured = {};
     const restore = mockLlm(responses, captured, { logPath: path.resolve(__dirname, '../tmp/starting-techniques-tinybrain-mock.log') });
     const firstHealth = first.health;
@@ -326,8 +394,8 @@ test('TinyBrain authors a roster then one technique at a time, retries only the 
         });
     } finally { restore(); }
 
-    assert.equal(captured.calls.length, 6, 'the local result builder must not request a formatting/final response');
-    assert.deepEqual(captured.calls.map(call => call.xmlSchema), ['starting-technique-plan.schema.xml', ...Array(5).fill('starting-technique.schema.xml')]);
+    assert.equal(captured.calls.length, 7, 'each actor has a roster and the local result builder needs no final response');
+    assert.deepEqual(captured.calls.map(call => call.xmlSchema), ['starting-technique-plan.schema.xml', ...Array(4).fill('starting-technique.schema.xml'), 'starting-technique-plan.schema.xml', 'starting-technique.schema.xml']);
     assert.equal(captured.calls.every(call => call.metadataLabel === 'starting_techniques'), true);
     assert.equal(captured.calls.every(call => call.allowToolCalls === false && call.additionalPayload.tool_choice === 'none' && call.additionalPayload.tools.length === 0), true);
     const promptText = call => call.messages.map(message => `${message.role}:${message.content || ''}`).join('\n');
@@ -343,14 +411,12 @@ test('TinyBrain authors a roster then one technique at a time, retries only the 
     assert.match(promptText(captured.calls[3]), /Expand ONLY technique 2 for Mara/);
     assert.match(promptText(captured.calls[3]), /Validation feedback:[\s\S]*Use the approved name Technique second/);
     assert.match(promptText(captured.calls[4]), /Expand ONLY technique 3 for Mara/);
-    assert.match(promptText(captured.calls[5]), /Expand ONLY technique 1 for Tomas/);
+    assert.match(promptText(captured.calls[6]), /Expand ONLY technique 1 for Tomas/);
     assert.doesNotMatch(promptText(captured.calls[4]), /Not the approved second|Use the approved name Technique second/,
         'after the corrected section is accepted, later context drops the rejected response and correction');
-    assert.match(promptText(captured.calls[5]), /Technique shared/,
-        'the accepted roster and prior accepted technique remain available for the next actor');
-    assert.ok(captured.calls[5].messages.some(message => message.role === 'assistant' && String(message.content).includes('shared-mend')),
-        'the accepted candidate receipt remains in context for later common-technique reuse');
-    assert.doesNotMatch(promptText(captured.calls[5]), /Not the approved second|Use the approved name Technique second/);
+    for (const call of captured.calls.slice(5)) {
+        assert.doesNotMatch(promptText(call), /Mara|staged-technique-first|Not the approved second|Use the approved name Technique second|shared-mend/, 'the next actor starts with an isolated transcript');
+    }
 
     assert.equal(first.techniques.length, 3);
     assert.equal(second.techniques.length, 1);
@@ -431,7 +497,7 @@ test('new caster gets managed healing while an ordinary citizen may remain untra
         recipe: { recipeId: 'standard-healing', skillName: 'Spellcasting', attributeName: 'intelligence', resourceProfileId: 'mana', effectId: 'mend' }
     });
     const captured = {};
-    const restore = mockLlm([responseFor(actorNode(caster, proposal), actorNode(citizen, ''))], captured);
+    const restore = mockLlm([responseFor(actorNode(caster, proposal)), responseFor(actorNode(citizen, ''))], captured);
     try {
         await generateStartingTechniques({ actors: [caster, citizen], config: { ai: { retryAttempts: 0 }, privateApiKey: 'DO_NOT_PROMPT' }, setting: { name: 'Test World' } });
     } finally { restore(); }
@@ -447,7 +513,7 @@ test('new caster gets managed healing while an ordinary citizen may remain untra
     assert.equal(TechniqueService.getReceipt(operationIdFor(caster)).kind, 'initialization');
     assert.deepEqual(TechniqueService.getReceipt(operationIdFor(citizen)).request.techniqueIds, []);
     assert.equal(TechniqueService.getReceiptsForTurn('unused-turn').length, 0);
-    assert.equal(captured.calls.length, 1);
+    assert.equal(captured.calls.length, 2);
     assert.equal(captured.calls[0].allowToolCalls, false);
     assert.deepEqual(captured.calls[0].additionalPayload.tools, []);
     const sent = JSON.stringify(captured.calls[0].messages);
@@ -463,7 +529,7 @@ test('new caster gets managed healing while an ordinary citizen may remain untra
     assert.match(sent, /<resourceProfiles>/);
     assert.doesNotMatch(sent, /DO_NOT_PROMPT/);
     assert.doesNotMatch(sent, /PRIVATE_GRANT_SENTINEL/);
-    assert.equal(captured.logs.length, 1);
+    assert.equal(captured.logs.length, 2);
     assert.doesNotMatch(JSON.stringify(captured.logs), /DO_NOT_PROMPT/);
     const retryCapture = {};
     const retryRestore = mockLlm([new Error('Completed initialization must not call the model.')], retryCapture);
@@ -484,7 +550,7 @@ test('one common catalogue definition can be reused by two actors without sharin
         revisions: [{ revision: 1, target: { kind: 'self' }, check: { kind: 'automatic' }, costs: [], effects: [{ id: 'mend', kind: 'healing', amount: 1 }] }]
     }, { origin: 'editor' });
     const captured = {};
-    const restore = mockLlm([responseFor(actorNode(first, knownTechnique('existing-arcane-mend')), actorNode(second, knownTechnique('existing-arcane-mend')))], captured);
+    const restore = mockLlm([responseFor(actorNode(first, knownTechnique('existing-arcane-mend'))), responseFor(actorNode(second, knownTechnique('existing-arcane-mend')))], captured);
     try { await generateStartingTechniques({ actors: [first, second], config: { ai: { retryAttempts: 0 } } }); }
     finally { restore(); }
 
@@ -608,8 +674,7 @@ test('NPC batch initialization includes every generated role and lets ordinary N
     const civilian = new Player({ id: 'initial-npc-civilian', name: 'Baker', description: 'A village baker.', class: 'Commoner', isNPC: true });
     const trainer = new Player({ id: 'initial-npc-trained', name: 'Sela', description: 'A trained mage.', class: 'Mage', race: 'Elf', isNPC: true });
     const captured = {};
-    const restore = mockLlm([responseFor(
-        actorNode(civilian, ''),
+    const restore = mockLlm([responseFor(actorNode(civilian, '')), responseFor(
         actorNode(trainer, candidate({ semanticKey: 'arcane-mend', acquisitionRequirements: [{ kind: 'class', name: 'Mage' }] }))
     )], captured);
     try { await initializeGeneratedNpcTechniques([civilian, trainer], { config: { ai: { retryAttempts: 0 } }, setting: { name: 'World' } }); }
@@ -618,10 +683,9 @@ test('NPC batch initialization includes every generated role and lets ordinary N
     assert.equal(trainer.techniques.length, 1);
     assert.ok(TechniqueService.getReceipt(operationIdFor(civilian)));
     assert.ok(TechniqueService.getReceipt(operationIdFor(trainer)));
-    assert.equal(captured.calls.length, 1, 'the generated actor batch shares one authoring prompt');
-    const prompt = JSON.stringify(captured.calls[0].messages);
-    assert.match(prompt, /Baker/);
-    assert.match(prompt, /Sela/);
+    assert.equal(captured.calls.length, 2);
+    assert.match(JSON.stringify(captured.calls[0].messages), /Baker/);
+    assert.match(JSON.stringify(captured.calls[1].messages), /Sela/);
 }));
 
 for (const tinybrain of [false, true]) test(`legacy unique starting references can be shared without retry, tinybrain=${tinybrain}`, async () => withWorld(async () => {
@@ -637,12 +701,12 @@ for (const tinybrain of [false, true]) test(`legacy unique starting references c
     saved.definitions.find(item => item.id === 'initial-unique-technique').unique = true;
     TechniqueService.hydrate(saved);
     const captured = {};
-    const response = tinybrain ? startingTechniquePlan(rosterActor(first, []), rosterActor(second, [])) : responseFor(actorNode(first, ''), actorNode(second, ''));
-    const restore = mockLlm([response], captured, { logPath: path.resolve(__dirname, '../tmp/starting-legacy-share.log') });
+    const responses = tinybrain ? [startingTechniquePlan(rosterActor(first, [], { includeId: false })), startingTechniquePlan(rosterActor(second, [], { includeId: false }))] : [responseFor(actorNode(first, '')), responseFor(actorNode(second, ''))];
+    const restore = mockLlm(responses, captured, { logPath: path.resolve(__dirname, '../tmp/starting-legacy-share.log') });
     const explicitTechniques = new Map([[first.id, ['initial-unique-technique']], [second.id, ['initial-unique-technique']]]);
     try { await generateStartingTechniques({ actors: [first, second], config: { ai: { tinybrain, retryAttempts: 6 } }, explicitTechniques }); }
     finally { restore(); }
-    assert.equal(captured.calls.length, 1);
+    assert.equal(captured.calls.length, 2);
     for (const actor of [first, second]) {
         assert.equal(actor.techniques[0].techniqueId, 'initial-unique-technique');
         assert.ok(TechniqueService.getReceipt(operationIdFor(actor)));
@@ -813,3 +877,116 @@ test('standard and TinyBrain starting authoring compile semantic damage recipes'
         assert.equal(definition.revisions[0].balance.selections.resourceProfileId, 'mana');
     }, { includeMana: true });
 });
+
+for (const tinybrain of [false, true]) test(`each starting authoring task isolates actor facts and fixed references, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+    const first = new Player({ id: 'isolation-first', name: 'Mara Unique', description: 'FIRST_PRIVATE_FACT', isNPC: true });
+    const second = new Player({ id: 'isolation-second', name: 'Tomas Unique', description: 'SECOND_PRIVATE_FACT', isNPC: true });
+    for (let i = 0; i < 150; i++) new Player({ id: `registry-npc-${i}`, name: `Registry Sentinel ${i}`, description: 'Registry inhabitant.', isNPC: true });
+    TechniqueService.addDiscipline({ id: 'isolation-discipline', name: 'Shared Forms', description: 'Shared catalogue.', publicAccess: true });
+    for (const [id, name] of [['fixed-first', 'First Fixed'], ['fixed-second', 'Second Fixed']]) {
+        TechniqueService.addDefinition({ id, disciplineId: 'isolation-discipline', name, description: 'Shared technique.', shortDescription: 'Catalogue summary.',
+            semanticKey: id, aliases: [], provenance: { kind: 'generation', reason: 'Isolation fixture.' },
+            revisions: [{ revision: 1, target: { kind: 'self' }, check: { kind: 'automatic' }, costs: [], effects: [{ id: 'mend', kind: 'healing', amount: 1 }] }] }, { origin: 'editor' });
+    }
+    const replies = [first, second].map(actor => tinybrain
+        ? startingTechniquePlan(rosterActor(actor, [], { includeId: false }))
+        : responseFor(actorNode(actor, '')));
+    const captured = {}, restore = mockLlm(replies, captured, { logPath: path.resolve(__dirname, '../tmp/starting-isolation.log') });
+    try {
+        await generateStartingTechniques({ actors: [first, second], config: { ai: { tinybrain, retryAttempts: 0 } },
+            explicitTechniques: new Map([[first.id, ['fixed-first']], [second.id, ['fixed-second']]]) });
+    } finally { restore(); }
+    assert.equal(captured.calls.length, 2);
+    for (const [index, own, other, ownFixed, otherFixed] of [[0, first, second, 'fixed-first', 'fixed-second'], [1, second, first, 'fixed-second', 'fixed-first']]) {
+        const text = captured.calls[index].messages.map(message => message.content).join('\n');
+        const task = text.slice(text.indexOf('<startingTechniqueContext>'));
+        const xml = task.match(/<startingTechniqueContext>[\s\S]*?<\/startingTechniqueContext>/)?.[0];
+        assert.ok(xml);
+        const root = Utils.parseXmlDocumentStrict(xml);
+        const actors = root.getElementsByTagName('actors')[0];
+        assert.equal(actors.getElementsByTagName('actor').length, 1);
+        assert.ok(actors.textContent.includes(own.name));
+        assert.ok(!actors.textContent.includes(other.name));
+        assert.doesNotMatch(task, /Registry Sentinel|summonActors/);
+        assert.ok(!task.includes(other.description));
+        const explicit = root.getElementsByTagName('explicitTechniques')[0].textContent;
+        assert.ok(explicit.includes(ownFixed));
+        assert.ok(!explicit.includes(otherFixed));
+        assert.match(root.getElementsByTagName('catalog')[0].textContent, /First Fixed/);
+        assert.match(root.getElementsByTagName('catalog')[0].textContent, /Second Fixed/);
+    }
+}));
+
+for (const tinybrain of [false, true]) test(`later actor failure preserves atomic batch and fixed inputs preflight first, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+    const first = new Player({ id: 'atomic-first', name: 'First Atomic', description: 'First actor.' });
+    const second = new Player({ id: 'atomic-second', name: 'Second Atomic', description: 'Second actor.' });
+    const proposal = candidate({ semanticKey: 'atomic-first-proposal' });
+    const replies = tinybrain
+        ? [startingTechniquePlan(rosterActor(first, [rosterTechnique('Arcane Practice', 'Technique atomic-first-proposal')], { includeId: false })), techniqueChild(proposal), new Error('later transport failure')]
+        : [responseFor(actorNode(first, proposal)), new Error('later transport failure')];
+    const captured = {}, restore = mockLlm(replies, captured, { logPath: path.resolve(__dirname, '../tmp/starting-isolation.log') });
+    try {
+        await assert.rejects(generateStartingTechniques({ actors: [first, second], config: { ai: { tinybrain, retryAttempts: 0 } } }), /later transport failure/);
+    } finally { restore(); }
+    assert.equal(first.techniques.length, 0);
+    assert.equal(second.techniques.length, 0);
+    assert.equal(TechniqueService.getDefinitions().length, 0);
+    assert.equal(TechniqueService.getReceipt(operationIdFor(first)), null);
+    assert.equal(TechniqueService.getReceipt(operationIdFor(second)), null);
+    const preflightCapture = {}, preflightRestore = mockLlm([new Error('unexpected call')], preflightCapture);
+    try {
+        await assert.rejects(generateStartingTechniques({ actors: [first, second], config: { ai: { tinybrain, retryAttempts: 0 } },
+            explicitTechniques: new Map([[second.id, ['missing-second-fixed']]]) }), /missing-second-fixed|unknown|not found/i);
+    } finally { preflightRestore(); }
+    assert.equal(preflightCapture.calls?.length ?? 0, 0);
+}));
+
+for (const tinybrain of [false, true]) test(`later actor can reference the exact staged discipline and technique IDs, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+    const first = new Player({ id: 'staged-ref-first', name: 'First Staged', description: 'First actor.' });
+    const second = new Player({ id: 'staged-ref-second', name: 'Second Staged', description: 'Second actor.' });
+    const proposal = candidate({ semanticKey: 'staged-ref', name: 'Staged Reference', disciplineName: 'Staged Forms' });
+    let stagedId;
+    const later = options => {
+        assert.equal(TechniqueService.getDefinitions().length, 0, 'earlier proposals are not committed before later authoring');
+        const text = options.messages.map(message => message.content).join('\n');
+        const xml = text.match(/<startingTechniqueContext>[\s\S]*?<\/startingTechniqueContext>/)?.[0];
+        assert.ok(xml);
+        const catalog = Utils.parseXmlDocumentStrict(xml).getElementsByTagName('catalog')[0];
+        const entry = Array.from(catalog.getElementsByTagName('technique')).find(node => node.textContent.includes('Staged Reference'));
+        assert.ok(entry, 'the later actor sees the staged canonical catalogue entry');
+        stagedId = entry.getElementsByTagName('id')[0]?.textContent || entry.getElementsByTagName('techniqueId')[0]?.textContent;
+        assert.ok(stagedId, 'the staged catalogue entry provides its exact ID');
+        assert.match(xml, /discipline_staged_forms/);
+        return tinybrain
+            ? startingTechniquePlan(`<actor><disciplines><discipline><disciplineId>discipline_staged_forms</disciplineId><techniques><technique><name>Staged Reference</name><description>A compact approved technique.</description></technique></techniques></discipline></disciplines></actor>`)
+            : responseFor(actorNode(second, `<discipline><disciplineId>discipline_staged_forms</disciplineId><techniques><technique><techniqueId>${stagedId}</techniqueId></technique></techniques></discipline>`));
+    };
+    const replies = tinybrain
+        ? [startingTechniquePlan(rosterActor(first, [rosterTechnique('Staged Forms', 'Staged Reference')], { includeId: false })), techniqueChild(proposal), later, () => `<technique><techniqueId>${stagedId}</techniqueId></technique>`]
+        : [responseFor(actorNode(first, proposal)), later];
+    const restore = mockLlm(replies, {}, { logPath: path.resolve(__dirname, '../tmp/starting-staged-reference.log') });
+    try { await generateStartingTechniques({ actors: [first, second], config: { ai: { tinybrain, retryAttempts: 0 } } }); }
+    finally { restore(); }
+    assert.equal(first.techniques[0].techniqueId, stagedId);
+    assert.equal(second.techniques[0].techniqueId, stagedId);
+    assert.equal(TechniqueService.getDefinitions().length, 1);
+    assert.equal(TechniqueService.getDefinition(stagedId).disciplineId, 'discipline_staged_forms');
+}));
+
+for (const tinybrain of [false, true]) test(`completed actor is skipped in a mixed pending batch, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+    const completed = new Player({ id: 'mixed-complete', name: 'Completed Copy', description: 'An initialized actor.' });
+    const pending = new Player({ id: 'mixed-pending', name: 'Pending Copy', description: 'A new actor.' });
+    const reply = actor => tinybrain ? startingTechniquePlan(rosterActor(actor, [], { includeId: false })) : responseFor(actorNode(actor, ''));
+    const captured = {}, restore = mockLlm([reply(completed), reply(pending)], captured, { logPath: path.resolve(__dirname, '../tmp/starting-mixed.log') });
+    try {
+        await generateStartingTechniques({ actors: [completed], config: { ai: { tinybrain, retryAttempts: 0 } } });
+        const receipt = TechniqueService.getReceipt(operationIdFor(completed));
+        await generateStartingTechniques({ actors: [completed, pending], config: { ai: { tinybrain, retryAttempts: 0 } } });
+        assert.deepEqual(TechniqueService.getReceipt(operationIdFor(completed)), receipt);
+    } finally { restore(); }
+    assert.equal(captured.calls.length, 2);
+    const task = captured.calls[1].messages.map(message => message.content).join('\n');
+    assert.match(task, /Pending Copy/);
+    assert.doesNotMatch(task, /Completed Copy|mixed-complete/);
+    assert.ok(TechniqueService.getReceipt(operationIdFor(pending)));
+}));

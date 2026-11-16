@@ -126,26 +126,26 @@ function validateTemplateForActor(template, actor) {
   for (const name of Object.keys(template.attributes)) if (!attributes.has(name)) throw new Error(`summon template.attributes.${name} is not an available attribute. Use one of: ${[...attributes].join(', ')}.`);
   for (const name of Object.keys(template.skills)) if (!skills.has(name)) throw new Error(`summon template.skills.${name} is not an available skill. Use one of: ${[...skills].join(', ')}.`);
 }
-function getPromptContext(actor) {
+function getPromptContext(actor, { includeSummonActors = true } = {}) {
   currentActor(actor, 'Technique actor');
   const actorSceneId = effectiveLocationId(actor);
-  if (!actorSceneId) return { destinations: [], summonActors: [], summonTemplates: [...templates.values()].map(template => ({ id: template.id, name: template.name, description: template.description })), deadTargets: [] };
+  if (!actorSceneId) return { destinations: [], ...(includeSummonActors ? { summonActors: [] } : {}), summonTemplates: [...templates.values()].map(template => ({ id: template.id, name: template.name, description: template.description })), deadTargets: [] };
   const currentPlayer = Globals.currentPlayer;
   const destinations = Location.getAll()
     .filter(location => location.id === actorSceneId || location.visited)
     .map(location => ({ id: location.id, name: location.name }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  const summonActors = Player.getAll()
+  const summonActors = includeSummonActors ? Player.getAll()
     .filter(candidate => candidate.isNPC && !candidate.isDead && !candidate.isDisabled && !candidate.hiddenFromPlayer && !candidate.isInPlayerParty && candidate.id !== actor.id && !active.has(candidate.id) && Location.get(candidate.currentLocation) && candidate.currentLocation !== actorSceneId)
     .filter(candidate => candidate.lastSeenTime !== null || candidate.wasEverInPlayerParty || (actor !== currentPlayer && candidate.currentLocation === actorSceneId))
     .map(candidate => ({ id: candidate.id, name: candidate.name }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => a.name.localeCompare(b.name)) : undefined;
   const summonTemplates = [...templates.values()].map(template => ({ id: template.id, name: template.name, description: template.description }));
   const deadTargets = Player.getAll()
     .filter(candidate => candidate.isDead && effectiveLocationId(candidate) === actorSceneId && (candidate === currentPlayer || candidate.isInPlayerParty || !candidate.isNPC || (scene(actor).npcIds.includes(candidate.id) && !candidate.hiddenFromPlayer)))
     .map(candidate => ({ id: candidate.id, name: candidate.name }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  return { destinations, summonActors, summonTemplates, deadTargets };
+  return { destinations, ...(includeSummonActors ? { summonActors } : {}), summonTemplates, deadTargets };
 }
 
 function validateEffectReferences({ actor, target, effect }) {

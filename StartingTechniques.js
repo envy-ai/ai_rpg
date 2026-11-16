@@ -47,7 +47,7 @@ function scalar(node, { optional = false } = {}) {
 }
 
 /** Strict proposal parsing; IDs and provenance belong to the engine, never the model. */
-function parseStartingTechniques(response, { actors, disciplines: stagedDisciplines = TechniqueService.getDisciplines() }) {
+function parseStartingTechniques(response, { actors, disciplines: stagedDisciplines = TechniqueService.getDisciplines(), definitions = TechniqueService.getDefinitions() }) {
     const doc = Utils.parseXmlDocumentStrict(extractTinyBrainXmlResponse(response, 'startingTechniques'), 'text/xml');
     const root = doc.documentElement;
     if (root?.tagName !== 'startingTechniques') throw new Error('Expected <startingTechniques>.');
@@ -68,18 +68,20 @@ function parseStartingTechniques(response, { actors, disciplines: stagedDiscipli
         seen.add(actorId);
         const list = field(node, 'disciplines');
         const groups = list ? parseTechniqueXmlValue(list, disciplineGroupsSchema, 'actor.disciplines') : [];
-        const entries = flattenTechniqueDisciplineGroups(groups, { disciplines });
+        const entries = flattenTechniqueDisciplineGroups(groups, { disciplines, definitions });
         const candidates = new ValidationIssueCollector();
         const techniques = entries.map((entry, index) => candidates.capture(() => {
             try {
             const provenance = provenanceFor(actor);
             if (entry.techniqueId) {
                 if (entry.definitionRevision !== undefined) throw new Error('Starting technique references omit definitionRevision; the engine selects the current definition.');
-                return { techniqueId: entry.techniqueId, provenance };
+                return { techniqueId: entry.techniqueId, disciplineId: entry.disciplineId,
+                    ...(entry.candidateDiscipline ? { candidateDiscipline: entry.candidateDiscipline } : {}), provenance };
             }
-            const candidate = parseAutomaticTechniqueCandidate({ ...entry.candidate, id: IdGenerator.next('technique', entry.candidate.name), disciplineId: entry.candidateDiscipline?.id ?? entry.candidate.disciplineId, provenance });
+            const candidate = parseAutomaticTechniqueCandidate({ ...entry.candidate, id: entry.candidate.id ?? require('./RewardIdAllocator.js').allocate('technique', 'technique'), disciplineId: entry.candidateDiscipline?.id ?? entry.candidate.disciplineId, provenance });
             if (candidate.revisions.length !== 1) throw new Error('A new initial technique must have exactly its first revision.');
-            return { candidate, ...(entry.candidateDiscipline ? { candidateDiscipline: entry.candidateDiscipline } : {}), provenance };
+            return { candidate, disciplineId: entry.candidateDiscipline?.id ?? candidate.disciplineId,
+                ...(entry.candidateDiscipline ? { candidateDiscipline: entry.candidateDiscipline } : {}), provenance };
             } catch (cause) { throw withValidationContext(cause, `techniques[${index}]`); }
         }));
         candidates.throwIfAny();
@@ -93,13 +95,13 @@ function parseStartingTechniques(response, { actors, disciplines: stagedDiscipli
 }
 
 /** Compact authoring decisions only; actor facts and mechanical definitions stay in fixed context. */
-function parseStartingTechniquePlan(response, { actors }) {
+function parseStartingTechniquePlan(response, { actors, disciplines = TechniqueService.getDisciplines() }) {
     const doc = Utils.parseXmlDocumentStrict(extractTinyBrainXmlResponse(response, 'startingTechniquePlan'), 'text/xml');
     const root = doc.documentElement;
     if (root?.tagName !== 'startingTechniquePlan') throw new Error('Expected <startingTechniquePlan>.');
     container(root, ['actor']);
     const found = new Map();
-    const stagedDisciplines = TechniqueService.getDisciplines();
+    const stagedDisciplines = [...disciplines];
     for (const node of children(root)) {
         container(node, ['actorId', 'disciplines']);
         const idNode = field(node, 'actorId', actors.length !== 1);
@@ -137,7 +139,7 @@ function parseStartingTechniquePlan(response, { actors }) {
     return actors.map(actor => found.get(actor.id));
 }
 
-async function generateStagedStartingTechniques({ actors, config, systemPrompt, generationPrompt, clientId, makeGroups, fixedPrepared }) {
+async function generateStagedStartingTechniques({ actors, config, systemPrompt, generationPrompt, clientId, makeGroups, fixedPrepared, acceptedProposals, catalogue }) {
     const promptEnv = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, 'prompts')), { autoescape: false });
     promptEnv.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
     const templateContext = { startingTechniqueActors: actors.map(({ id, name }) => ({ id, name })) };
@@ -146,7 +148,7 @@ async function generateStagedStartingTechniques({ actors, config, systemPrompt, 
         + promptEnv.render(tinyBrain.programTemplateName, templateContext);
     let roster;
     let prepared;
-    let proposals = new Map();
+    let proposals = new Map(acceptedProposals);
     const escapeXml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     await runTinyBrainPromptProgram({
         initialRenderedTemplate, templateContext, tinyBrain,
@@ -166,7 +168,7 @@ async function generateStagedStartingTechniques({ actors, config, systemPrompt, 
             },
             parsers: {
                 starting_technique_plan: response => {
-                    const plan = parseStartingTechniquePlan(response, { actors });
+                    const plan = parseStartingTechniquePlan(response, { actors, disciplines: catalogue.disciplines });
                     roster = plan;
                     prepared = fixedPrepared;
                     return { value: plan };
@@ -176,7 +178,8 @@ async function generateStagedStartingTechniques({ actors, config, systemPrompt, 
                     const planned = roster.find(entry => entry.actorId === actorId)?.techniques[index];
                     if (!actor || !planned) throw new Error('Starting-technique checkpoint has no approved roster entry.');
                     try {
-                        const disciplines = [...TechniqueService.getDisciplines()];
+                        const currentCatalogue = TechniqueService.getPreparedLearningCatalogue(prepared);
+                        const disciplines = [...currentCatalogue.disciplines];
                         for (const plannedActor of roster) for (const plannedTechnique of plannedActor.techniques) {
                             if (plannedTechnique.candidateDiscipline && !disciplines.some(value => value.id === plannedTechnique.disciplineId)) disciplines.push(plannedTechnique.candidateDiscipline);
                         }
@@ -185,11 +188,11 @@ async function generateStagedStartingTechniques({ actors, config, systemPrompt, 
                         }
                         const xml = extractTinyBrainXmlResponse(response, 'technique');
                         const wrapped = `<startingTechniques><actor><actorId>${escapeXml(actorId)}</actorId><disciplines><discipline><disciplineId>${escapeXml(planned.disciplineId)}</disciplineId><techniques>${xml}</techniques></discipline></disciplines></actor></startingTechniques>`;
-                        const parsed = parseStartingTechniques(wrapped, { actors: [actor], disciplines }).get(actorId);
+                        const parsed = parseStartingTechniques(wrapped, { actors: [actor], disciplines, definitions: currentCatalogue.definitions }).get(actorId);
                         if (parsed.length !== 1) throw new Error('Return exactly one <technique>.');
                         const entry = parsed[0];
-                        const definition = entry.candidate || TechniqueService.getDefinition(entry.techniqueId);
-                        const discipline = entry.candidateDiscipline || disciplines.find(value => value.id === definition?.disciplineId);
+                        const definition = entry.candidate || currentCatalogue.definitions.find(value => value.id === entry.techniqueId);
+                        const discipline = entry.candidateDiscipline || disciplines.find(value => value.id === entry.disciplineId);
                         if (!definition || definition.name.toLowerCase() !== planned.name.toLowerCase()
                             || !discipline || IdGenerator.normalizeName(discipline.name) !== IdGenerator.normalizeName(planned.discipline)) {
                             throw new Error(`Use the approved name ${planned.name} and discipline ${planned.discipline}; do not substitute another roster entry.`);
@@ -213,7 +216,7 @@ async function generateStagedStartingTechniques({ actors, config, systemPrompt, 
             }
         }
     });
-    return prepared;
+    return { prepared, proposals };
 }
 
 function promptFacts(actor) {
@@ -265,52 +268,65 @@ async function generateStartingTechniques({ actors, config = {}, setting = {}, l
         throw withValidationContext(cause, 'Fixed starting_techniques.explicitTechniques cannot be changed by model correction');
     }
     const useTinyBrain = isTinyBrainPromptEnabled(config, 'starting_techniques');
-    const taskInstructions = `Author a small, appropriate initial repertoire of executable techniques for newly created characters using only their established class/race/concept, meaningful training, actual abilities, equipment and the world's rules. Ordinary non-specialists may have an empty repertoire. No mandatory count; do not invent backstory, training, access, powers, resource pools, numeric bonuses or an additional currency. Baseline initialized skills (rank 1) alone grant no magical or specialist access. A class/race can qualify only where its actual identity and setting establish that training or inherent capacity; use exact class/race name requirements when needed. Magic is not globally public by default. Equipment and status effect grants provide source-bound access, distinct from learned knowledge. Do not learn or recreate a technique solely to realize an ability whose status effect already grants it. Independent durable learning needs established training or other qualifying facts. These are initial learned techniques, not casts, damage, time advancement or NPC turns. Use current established abilities even when the player still has pending ability choices.\nReuse an equivalent catalogue technique by discipline and semantic meaning before creating anything, regardless of renamed prose. Reuse existing disciplines. All quantity copies need independent learned state and can share catalogue definitions. For a new technique in multiple actors, repeat the same semanticKey and discipline identity and the engine shares its definition. Do not make techniques or discipline access depend on other newly proposed techniques. Healing uses semantic recipe choices available for every intended learner; standard damage is an optional resource-backed recipe. Deliberate custom damage and other mechanics retain full costs, checks, prerequisites, effects and valid automatic formulas. The engine supplies known recipe identities, fresh revision 1 and compiled amounts; omit singleton selections it can determine.\n${useTinyBrain ? 'Follow each checkpoint: approve grouped parent metadata and a compact child roster, then expand exactly one technique without repeating known parent facts.' : 'Return strict child-only XML: <startingTechniques><actor><actorId>exact supplied actor ID</actorId><disciplines><discipline>existing parent ID OR new parent metadata<techniques><technique>catalogue techniqueId OR candidate mechanics</technique></techniques></discipline></disciplines></actor></startingTechniques>. Include every requested actor exactly once; an omitted or empty disciplines list is valid.'}\n${getTechniqueXmlInstructions()}\nFor THIS initial response, omit all new IDs/provenance and child disciplineId. Do not output first-use kind, actor name, intent, targets or discoveryIntent. Each new candidate contains only revision 1. Repeated discipline blocks append children in encounter order and reuse the first canonical metadata. Discipline requirements support exact actual class/race names.`;
+    const taskInstructions = `Author a small, appropriate initial repertoire of executable techniques for the single newly created character supplied in this task using only their established class/race/concept, meaningful training, actual abilities, equipment and the world's rules. Ordinary non-specialists may have an empty repertoire. No mandatory count; do not invent backstory, training, access, powers, resource pools, numeric bonuses or an additional currency. Baseline initialized skills (rank 1) alone grant no magical or specialist access. A class/race can qualify only where its actual identity and setting establish that training or inherent capacity; use exact class/race name requirements when needed. Magic is not globally public by default. Equipment and status effect grants provide source-bound access, distinct from learned knowledge. Do not learn or recreate a technique solely to realize an ability whose status effect already grants it. Independent durable learning needs established training or other qualifying facts. These are initial learned techniques, not casts, damage, time advancement or NPC turns. Use current established abilities even when the player still has pending ability choices.\nReuse an equivalent catalogue technique by discipline and semantic meaning before creating anything, regardless of renamed prose. Reuse existing disciplines. Quantity copies need independent learned state and can share catalogue definitions. The catalogue includes detached definitions approved for earlier characters in this creation batch; reuse those exact IDs when equivalent. New equivalent candidates use the same semanticKey and discipline identity so the engine shares their definition. Do not make techniques or discipline access depend on other newly proposed techniques. Healing uses semantic recipe choices available for every intended learner; standard damage is an optional resource-backed recipe. Deliberate custom damage and other mechanics retain full costs, checks, prerequisites, effects and valid automatic formulas. The engine supplies known recipe identities, fresh revision 1 and compiled amounts; omit singleton selections it can determine.\n${useTinyBrain ? 'Follow each checkpoint: approve grouped parent metadata and a compact child roster, then expand exactly one technique without repeating known parent facts.' : 'Return strict child-only XML: <startingTechniques><actor><actorId>exact supplied actor ID</actorId><disciplines><discipline>existing parent ID OR new parent metadata<techniques><technique>catalogue techniqueId OR candidate mechanics</technique></techniques></discipline></disciplines></actor></startingTechniques>. Include every requested actor exactly once; an omitted or empty disciplines list is valid.'}\n${getTechniqueXmlInstructions({ startingTechniqueAuthoring: true })}\nFor THIS initial response, omit all new IDs/provenance and child disciplineId. Do not output first-use kind, actor name, intent, targets or discoveryIntent. Each new candidate contains only revision 1. Repeated discipline blocks append children in encounter order and reuse the first canonical metadata. Discipline requirements support exact actual class/race names.`;
     const catalogueReuseInstructions = 'The public catalogue is a reuse lookup grouped by discipline. Each entry gives its exact techniqueId, name and stored short description when available; it omits full descriptions and mechanics. For an equivalent existing technique, return its exact techniqueId; the server resolves its full canonical mechanics and effects. Do not reconstruct, guess or invent omitted catalogue mechanics. New candidates still require complete mechanics.';
-    const publicDisciplines = TechniqueService.getDisciplines().filter(entry => !entry.provenance?.private);
-    const publicDefinitions = TechniqueService.getDefinitions().filter(entry => !entry.provenance?.private);
-    const taskFacts = xmlValue('startingTechniqueContext', {
-        actors: active.map(promptFacts), techniqueContext: TechniqueService.getCompactPromptContext(active),
-        setting: Object.fromEntries(['name', 'description', 'theme', 'genre', 'magicLevel', 'techLevel', 'baseContextPreamble', 'characterGenInstructions'].map(key => [key, setting?.[key]])),
-        location: location ? { name: location.name, description: location.description } : null,
-        disciplines: publicDisciplines,
-        catalog: { disciplines: buildTechniqueCatalogueOutlineGroups({ definitions: publicDefinitions, disciplines: publicDisciplines }) },
-        explicitTechniques: Object.fromEntries(active.map(actor => [actor.id, explicitTechniques.get(actor.id) ?? []]))
-    });
-    // Runs after the ordinary shared base context: Strata holds one cache, and a
-    // separate reduced context moved its pin and evicted the main conversation.
-    const { systemPrompt, generationPrompt } = await wrapTaskInBaseContext({ systemPrompt: `${taskInstructions}\n${catalogueReuseInstructions}`,
-        taskPrompt: taskFacts });
-    if (useTinyBrain) {
-        const prepared = await generateStagedStartingTechniques({ actors: active, config, systemPrompt, generationPrompt, clientId, makeGroups, fixedPrepared });
-        return [...completed, ...TechniqueService.commitLearningBatch(prepared)];
-    }
-    const messages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: generationPrompt }];
-    let attemptMessages = messages;
-    const result = await runPromptWithParseRetries({
-        metadataLabel: 'starting_techniques',
-        messages, maxAttempts: resolveConfiguredPromptMaxAttempts(config.ai),
-        complete: async ({ messages: current }) => {
-            attemptMessages = current;
-            try {
-                return await LLMClient.chatCompletion({ messages: current, xmlSchema: 'starting-techniques.schema.xml', metadataLabel: 'starting_techniques', metadata: { clientId }, validateXML: false, throwOnError: true, allowToolCalls: false, additionalPayload: { tools: [], tool_choice: 'none' } });
-            } catch (cause) {
-                await LLMClient.logPrompt({ prefix: 'starting_techniques', metadataLabel: 'starting_techniques', systemPrompt, generationPrompt, response: '', sections: [{ title: 'Transport failure', content: cause.stack || cause.message }, { title: 'Complete attempt conversation', content: JSON.stringify(current) }] });
-                throw cause;
-            }
-        },
-        parse: response => TechniqueService.prepareLearningBatch(makeGroups(parseStartingTechniques(response, { actors: active }))),
-        buildRetryInstruction: error => `Initial technique validation failed: ${error.message}\nCorrect these fields and return the entire <startingTechniques> for every requested actor. No character knowledge or catalogue state was changed.`,
-        onAttempt: ({ response, error, accepted, attempt }) => LLMClient.logPrompt({ prefix: 'starting_techniques', metadataLabel: 'starting_techniques', systemPrompt, generationPrompt, response, sections: [{ title: 'Validation', content: `${attempt}: ${accepted ? 'accepted' : error.message}` }, { title: 'Complete attempt conversation', content: JSON.stringify(attemptMessages) }] })
-    }).catch(error => {
-        const seen = new Set([error]);
-        for (let cause = error.cause; cause && !seen.has(cause); cause = cause.cause) {
-            seen.add(cause);
-            error.stack += `\nCaused by: ${cause.stack || cause.message || cause}`;
+    let prepared = fixedPrepared;
+    let proposals = new Map();
+    // Each character owns a fresh conversation. Stage against all earlier accepted
+    // proposals, but leave catalogue/actor writes to one final native transaction.
+    for (const actor of active) {
+        const catalogue = TechniqueService.getPreparedLearningCatalogue(prepared);
+        const publicDisciplines = catalogue.disciplines.filter(entry => !entry.provenance?.private);
+        const publicDefinitions = catalogue.definitions.filter(entry => !entry.provenance?.private);
+        const taskFacts = xmlValue('startingTechniqueContext', {
+            actors: [promptFacts(actor)], techniqueContext: TechniqueService.getCompactPromptContext([actor], { startingTechniqueSources: true }),
+            setting: Object.fromEntries(['name', 'description', 'theme', 'genre', 'magicLevel', 'techLevel', 'baseContextPreamble', 'characterGenInstructions'].map(key => [key, setting?.[key]])),
+            location: location ? { name: location.name, description: location.description } : null,
+            disciplines: publicDisciplines,
+            catalog: { disciplines: buildTechniqueCatalogueOutlineGroups({ definitions: publicDefinitions, disciplines: publicDisciplines }) },
+            explicitTechniques: { [actor.id]: explicitTechniques.get(actor.id) ?? [] }
+        });
+        // Keep the ordinary shared prefix: a separate reduced context evicts the
+        // main conversation in backends with one shared KV cache.
+        const { systemPrompt, generationPrompt } = await wrapTaskInBaseContext({ systemPrompt: `${taskInstructions}\n${catalogueReuseInstructions}`,
+            taskPrompt: taskFacts });
+        if (useTinyBrain) {
+            ({ prepared, proposals } = await generateStagedStartingTechniques({ actors: [actor], config, systemPrompt, generationPrompt, clientId, makeGroups, fixedPrepared: prepared, acceptedProposals: proposals, catalogue }));
+            continue;
         }
-        throw error;
-    });
-    return [...completed, ...TechniqueService.commitLearningBatch(result.value)];
+        const messages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: generationPrompt }];
+        let attemptMessages = messages;
+        const result = await runPromptWithParseRetries({
+            metadataLabel: 'starting_techniques',
+            messages, maxAttempts: resolveConfiguredPromptMaxAttempts(config.ai),
+            complete: async ({ messages: current }) => {
+                attemptMessages = current;
+                try {
+                    return await LLMClient.chatCompletion({ messages: current, xmlSchema: 'starting-techniques.schema.xml', metadataLabel: 'starting_techniques', metadata: { clientId }, validateXML: false, throwOnError: true, allowToolCalls: false, additionalPayload: { tools: [], tool_choice: 'none' } });
+                } catch (cause) {
+                    await LLMClient.logPrompt({ prefix: 'starting_techniques', metadataLabel: 'starting_techniques', systemPrompt, generationPrompt, response: '', sections: [{ title: 'Transport failure', content: cause.stack || cause.message }, { title: 'Complete attempt conversation', content: JSON.stringify(current) }] });
+                    throw cause;
+                }
+            },
+            parse: response => {
+                const current = parseStartingTechniques(response, { actors: [actor], disciplines: catalogue.disciplines, definitions: catalogue.definitions });
+                const next = new Map(proposals);
+                next.set(actor.id, current.get(actor.id));
+                return { prepared: TechniqueService.prepareLearningBatch(makeGroups(next)), proposals: next };
+            },
+            buildRetryInstruction: error => `Initial technique validation failed: ${error.message}\nCorrect these fields and return the entire <startingTechniques> for the current requested actor. No character knowledge or catalogue state was changed.`,
+            onAttempt: ({ response, error, accepted, attempt }) => LLMClient.logPrompt({ prefix: 'starting_techniques', metadataLabel: 'starting_techniques', systemPrompt, generationPrompt, response, sections: [{ title: 'Validation', content: `${attempt}: ${accepted ? 'accepted' : error.message}` }, { title: 'Complete attempt conversation', content: JSON.stringify(attemptMessages) }] })
+        }).catch(error => {
+            const seen = new Set([error]);
+            for (let cause = error.cause; cause && !seen.has(cause); cause = cause.cause) {
+                seen.add(cause);
+                error.stack += `\nCaused by: ${cause.stack || cause.message || cause}`;
+            }
+            throw error;
+        });
+        ({ prepared, proposals } = result.value);
+    }
+    return [...completed, ...TechniqueService.commitLearningBatch(prepared)];
 }
 
 module.exports = { generateStartingTechniques, parseStartingTechniques, parseStartingTechniquePlan, operationIdFor, selectPendingHostileArrivalActors };

@@ -1,0 +1,5 @@
+{% if heroJourneyBeats and heroJourneyBeats.length %}<heroJourneyReference>
+  <guidance>Use these twelve story functions in order, one main quest stage per beat. Adapt each to established facts, the player's goal, sequel consequences, and the player's choices. A refusal beat can be doubt or an obstacle; never require the player to refuse. Ordeal and Resurrection do not require death. Offer alternative methods and do not force a player action or a linear solution. The named beat and its position are already known; do not echo them in response XML.</guidance>
+{% for beat in heroJourneyBeats %}  <beat number="{{ beat.number }}" name="{{ beat.name }}">{{ beat.description }}</beat>
+{% endfor %}</heroJourneyReference>
+{% endif %}

@@ -16,14 +16,27 @@ Prerequisites remain authoritative. Failures retain their original cause and use
 silently conceal missing technique mechanics.
 
 Single, location, and region NPC generation call
-`initializeGeneratedNpcTechniques(actors, options)` after skills, abilities,
-equipment and quantity expansion. It batches
+`initializeGeneratedNpcTechniquesForGameplay(actors, options)` after skills,
+abilities, equipment and quantity expansion. Hostile arrival uses the same
+gameplay boundary after its spawn commits. The boundary batches
 [StartingTechniques](StartingTechniques.md) authoring, including the XML-selected
 existing definitions in the same atomic initial acquisition response. Appropriate
 novel definitions can therefore exist before the character's first action. Each
 character receives independent learned state. Hostile presence construction keeps
 its synchronous existing-reference acquisition and rollback; automatic novel
 authoring follows the committed spawn before arrival narration.
+
+The underlying `initializeGeneratedNpcTechniques` still throws on failure. The
+gameplay boundary returns `{ initialized: true, receipts }` on success. If the
+standard or TinyBrain `starting_techniques` prompt has already emitted a terminal
+`prompt_failed` notification, it logs the full original error and returns
+`{ initialized: false, error, promptFailure }`. NPC generation and hostile-arrival
+narration can then finish; no initial-technique receipt or partial technique or
+discipline mechanics are installed. The failure window keeps the reporter's
+message and backtrace. Explicit cancellation, fixed-input validation errors,
+commit failures and unrelated prompt failures still propagate. An exact saved
+hostile-arrival retry can revisit missing initialization through its existing
+pending-actor selection; ordinary next turns do not gain a retry path.
 
 The shared base context supplies, and location/region NPC prompts render, public
 catalogue definitions as nested discipline groups with exact IDs, names and optional stored

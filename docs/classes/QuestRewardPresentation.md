@@ -1,0 +1,11 @@
+# QuestRewardPresentation
+
+`public/js/quest-reward-presentation.js` supplies safe typed reward descriptions and `LargeItemChoices`, the Adventure chat adapter for durable large-item entitlements. It composes native `createDisclosure`, `createField`, `ActionGroup` and `NativeDialog`; it owns no fulfillment state or gameplay lock.
+
+Cards consume `quest-large-item-delivery` rows with `metadata.delivery`, the service's safe public record. Pending rows stay visible through chat filters and expose no edit/delete controls. Region and location choices are explicit. Region changes clear the prior location/token, request scopes discard late responses, and valid unsent drafts survive chat replacement. Deliver sends the exact revision, runtime generation, destination and options token. Decline opens a native confirmation with Cancel initially focused; Escape leaves the entitlement pending. Terminal cards render the saved result and offer no replacement after scenery removal.
+
+`ChatInterface` updates the pending index from canonical history and blocks manual/automated chat submissions while choices remain. A server `QUEST_LARGE_ITEM_DELIVERY_REQUIRED` response refreshes canonical history/options and reveals the pending choice. Server history notifications provide cross-client resolution; there is no polling, disconnect decision or human-input timeout. The server remains the authority for all gameplay and history mutation guards.
+
+`describeBenefit` displays learn/upgrade, discipline access, repeatable qualified favor access, property recipients and legacy party/route entries. Applied historical descriptions prefer immutable `rewardBenefitResults` display summaries. `isCommitted` recognizes applied IDs, common results and the server's `committedRewardBenefitIds`, covering a domain receipt committed before quest bookkeeping.
+
+Delivery region/location controls compose above-control `createField` labels with the shared `SearchableSelect`. Both retain native searchable input/select keyboard behavior and explicit blank choices. Exact IDs map from authoritative display options; changing region resets the dependent search, location and options token. Every selector is destroyed with its chat row's native abort lifetime, and stale async responses cannot replace a newer row.

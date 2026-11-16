@@ -613,6 +613,7 @@ class Thing {
     containedThingIds = [],
     flags = new SanitizedStringSet(),
     enrichStatusEffects = true,
+    repriceItemValue = true,
     register = true,
     ...extensionFieldInputs
   } = {}) {
@@ -734,6 +735,7 @@ class Thing {
     }
     this.#applyExtensionFieldInputs(extensionFieldInputs);
     this.#syncFieldsToMetadata();
+    if (repriceItemValue) this.refreshItemValue();
     this.#triggerStatusEffectEnrichment();
 
     // Add to static indexes
@@ -958,21 +960,43 @@ class Thing {
   }
 
   get metadata() {
-    return { ...this.#metadata };
+    return { ...this.#metadata, ...(this.#metadata.itemValueAnchor ? { itemValueAnchor: { ...this.#metadata.itemValueAnchor } } : {}) };
   }
 
   set metadata(newMetadata) {
     if (this.#ammoType && newMetadata?.count !== undefined && !Number.isSafeInteger(Number(newMetadata.count))) throw new Error('Thing metadata.count must be a safe integer for loose ammunition.');
     if (this.#chargePool && newMetadata?.count !== undefined && Thing.#normalizeCount(newMetadata.count) !== 1) throw new Error('Thing metadata.count must remain 1 for charged items.');
+    const nextMetadata = newMetadata && typeof newMetadata === 'object' ? { ...newMetadata } : {};
+    if (nextMetadata.itemValueAnchor !== undefined) {
+      const priced = require('./ItemValueService.js').applyAnchor({ level: nextMetadata.level ?? this.#level,
+        metadata: nextMetadata }, nextMetadata.itemValueAnchor);
+      Object.assign(nextMetadata, priced.metadata);
+    }
     if (this.#registered) {
       Thing.#removeThingFromNameIndex(this, this.#name);
     }
-    this.#metadata = newMetadata && typeof newMetadata === 'object' ? { ...newMetadata } : {};
+    this.#metadata = nextMetadata;
     this.#applyMetadataFieldsFromMetadata();
     this.#lastUpdated = new Date().toISOString();
     if (this.#registered) {
       Thing.#addThingToNameIndex(this);
     }
+  }
+
+  setItemValueAnchor(anchor, config = Globals.config) {
+    const fingerprint = this.#metadata.itemReuseFingerprint;
+    const fingerprintFor = () => require('node:crypto').createHash('sha256')
+      .update(JSON.stringify(ItemCatalogue.blueprintFrom(this))).digest('hex');
+    const unchangedDesign = typeof fingerprint === 'string' && fingerprint === fingerprintFor();
+    const priced = require('./ItemValueService.js').applyAnchor({ level: this.#level, metadata: this.#metadata }, anchor, config);
+    this.#metadata = priced.metadata;
+    if (unchangedDesign) this.#metadata.itemReuseFingerprint = fingerprintFor();
+    return this.#metadata.value;
+  }
+
+  refreshItemValue(config = Globals.config) {
+    if (this.#metadata.itemValueAnchor === undefined) return this.#metadata.value;
+    return this.setItemValueAnchor(this.#metadata.itemValueAnchor, config);
   }
 
   get slot() {
@@ -1192,7 +1216,10 @@ class Thing {
     if (Number.isFinite(value)) {
       const clamped = Math.max(1, Math.round(value));
       if (clamped !== this.#level) {
+        const priced = this.#metadata.itemValueAnchor === undefined ? null
+          : require('./ItemValueService.js').applyAnchor({ level: clamped, metadata: this.#metadata }, this.#metadata.itemValueAnchor);
         this.#level = clamped;
+        if (priced) this.#metadata = priced.metadata;
         this.#syncFieldsToMetadata();
         this.#lastUpdated = new Date().toISOString();
       }
@@ -2082,7 +2109,7 @@ class Thing {
     };
   }
 
-  static fromJSON(data, { register = true } = {}) {
+  static fromJSON(data, { register = true, preserveItemValue = false } = {}) {
     if (!data || typeof data !== 'object') {
       throw new Error('Invalid data provided to Thing.fromJSON');
     }
@@ -2149,6 +2176,7 @@ class Thing {
       ...booleanFlagOptions,
       ...extensionFieldOptions,
       enrichStatusEffects: false,
+      repriceItemValue: !preserveItemValue,
       register
     });
 

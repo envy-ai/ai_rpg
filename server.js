@@ -107,13 +107,14 @@ const {
 } = require('./utils/critical-threshold-formulas.js');
 const FormulaEvaluator = require('./public/js/formula-evaluator.js');
 const { validateBarterCurrencyFormula } = require('./utils/barter-currency-formula.js');
+const { validateItemValueFormula } = require('./utils/item-value-formula.js');
 const Globals = require('./Globals.js');
 const IdGenerator = require('./IdGenerator.js');
 const TechniqueService = require('./TechniqueService.js');
 const Technique = require('./Technique.js');
 const { resolveActionIconTarget } = require('./ActionIconTarget.js');
 const TechniqueBalancePolicy = require('./TechniqueBalancePolicy.js');
-const { parseGeneratedNpcTechniques, applyGeneratedNpcTechniques, initializeGeneratedNpcTechniques, isGeneratedNpcTechniqueError } = require('./GeneratedNpcTechniques.js');
+const { parseGeneratedNpcTechniques, applyGeneratedNpcTechniques, initializeGeneratedNpcTechniquesForGameplay, isGeneratedNpcTechniqueError } = require('./GeneratedNpcTechniques.js');
 const { generateStartingTechniques, selectPendingHostileArrivalActors } = require('./StartingTechniques.js');
 const { authorNewAbilityAttachments, generateAbilityAttachmentDraftBatch } = require('./AbilityAttachmentAuthoring.js');
 const {
@@ -887,6 +888,8 @@ function reloadConfigAndDefs({
     validateOutcomeMarginFormulas(merged, { formulaEvaluator: FormulaEvaluator });
     validateCriticalThresholdFormulas(merged, { formulaEvaluator: FormulaEvaluator });
     validateBarterCurrencyFormula(merged, { formulaEvaluator: FormulaEvaluator });
+    validateItemValueFormula(merged);
+    const itemValueUpdates = ItemCatalogue.prepareValueAnchors(Thing.getAll(), { config: merged });
     TechniqueBalancePolicy.resolvePolicy(merged);
     resolveQuestFactionReputationRewards(merged);
     const modEnableDiff = diffFrozenEnabledModDirectoryNames(Globals.baseDir || __dirname, { config: merged });
@@ -943,6 +946,7 @@ function reloadConfigAndDefs({
 
             }
         });
+        itemValueUpdates.commit();
     } catch (error) {
         for (const key of Object.keys(config)) delete config[key];
         Object.assign(config, previousConfig);
@@ -4936,6 +4940,11 @@ async function validateConfiguration() {
     } catch (error) {
         validationErrors.push(`Barter currency formula: ${error.message}`);
     }
+    try {
+        validateItemValueFormula(config);
+    } catch (error) {
+        validationErrors.push(`Item value formula: ${error.message}`);
+    }
 
     // Report validation results
     if (validationErrors.length > 0) {
@@ -5424,6 +5433,7 @@ function getGenerationPromptToolRuntime() {
             getChatHistory: () => chatHistory,
             isAssistantProseLikeEntry: () => true,
             serializeNpcForClient,
+    serializeQuestForClient,
             buildLocationResponse: () => ({}),
             getCurrentPlayer: () => currentPlayer,
             createLocationFromEvent: unavailableGenerationToolFunction('createLocationFromEvent'),
@@ -5765,22 +5775,13 @@ function buildMainQuestForPrompt() {
 }
 
 function buildFactionFavorsForPrompt() {
-    const settings = FactionFavorService.resolveConfig(config);
-    if (!settings.enabled || !currentPlayer) {
-        return [];
-    }
+    if (!currentPlayer) return [];
     const locationId = typeof currentPlayer.currentLocation === 'string' ? currentPlayer.currentLocation : null;
-    const location = locationId ? (gameLocations.get(locationId) || Location.get(locationId) || null) : null;
-    return FactionFavorService.buildPromptRows({
-        player: currentPlayer,
-        factions: factions.values(),
-        location,
-        worldMinute: Globals.getTotalWorldMinutes(),
-        deps: {
-            findActorById: id => players.get(id) || null,
-            findRegionById: id => regions.get(id) || null
-        }
-    });
+    const location = locationId ? gameLocations.get(locationId) || null : null;
+    return require('./FavorService.js').listPlayerFavors({player:currentPlayer,factions:factions.values(),location,worldMinute:Globals.getTotalWorldMinutes(),config,
+        deps:{findActorById:id=>players.get(id)||null,findRegionById:id=>regions.get(id)||null},includeLocked:false})
+        .filter(row=>!['disabled','unavailable'].includes(row.status))
+        .map(row=>({providerKind:row.providerKind,providerId:row.providerId,favorId:row.favor.id,providerName:row.provider?.name||row.faction?.name,factionName:row.faction?.name||row.provider?.name||'',name:row.favor.name,shortDescription:row.favor.shortDescription,status:row.status==='cooldown'?`ready in ${row.readyIn}`:row.status==='needs-presence'?'needs presence':'available'}));
 }
 
 function buildTrackersForPrompt() {
@@ -5836,12 +5837,11 @@ function filterHiddenNotesFromClientText(text, sourceConfig = config) {
 }
 
 function stripServerOnlyChatMetadata(entry) {
-    if (!entry || typeof entry !== 'object' || !entry.metadata
-        || !Object.prototype.hasOwnProperty.call(entry.metadata, 'eventReplay')) {
-        return entry;
-    }
+    if (!entry || typeof entry !== 'object' || !entry.metadata) return entry;
+    const privateKeys = ['eventReplay', 'favorActivationOperation', 'rewardToolOperation'];
+    if (!privateKeys.some(key => Object.prototype.hasOwnProperty.call(entry.metadata, key))) return entry;
     const metadata = { ...entry.metadata };
-    delete metadata.eventReplay;
+    for (const key of privateKeys) delete metadata[key];
     return { ...entry, metadata };
 }
 
@@ -6823,17 +6823,18 @@ function serializeTrackersForClient() {
 
 function serializeQuestForClient(quest) {
     const serializedQuest = typeof quest?.toJSON === 'function' ? quest.toJSON() : { ...quest };
-    if (!Array.isArray(serializedQuest.rewardBenefits)) return serializedQuest;
-    serializedQuest.rewardBenefits = serializedQuest.rewardBenefits.map(benefit => {
-        if (benefit?.type !== 'knowledge' || benefit?.subtype !== 'route') return benefit;
-        const sourceLocation = gameLocations.get(benefit.sourceLocationId) || null;
-        const destinationLocation = gameLocations.get(benefit.destinationLocationId) || null;
-        return {
-            ...benefit,
-            sourceLocationName: sourceLocation?.name || benefit.sourceLocationId,
-            destinationLocationName: destinationLocation?.name || benefit.destinationLocationId
-        };
+    const preview = require('./QuestRewardPreview.js');
+    const guard = require('./QuestRewardStateGuard.js');
+    serializedQuest.committedRewardBenefitIds = (quest.rewardBenefits || []).filter(entry => guard.committed(quest, entry, {player:currentPlayer,ownershipService:Globals.characterOwnershipService})).map(entry=>entry.id);
+    serializedQuest.rewardBenefits = (quest.rewardBenefits || []).map(entry => {
+        const visible = preview.benefit(entry);
+        if (entry.type === 'knowledge' && entry.subtype === 'route') {
+            visible.sourceLocationName = gameLocations.get(entry.sourceLocationId)?.name || entry.sourceLocationId;
+            visible.destinationLocationName = gameLocations.get(entry.destinationLocationId)?.name || entry.destinationLocationId;
+        }
+        return visible;
     });
+    serializedQuest.rewardLargeItems = (quest.rewardLargeItems || []).map(preview.largeItem);
     return serializedQuest;
 }
 
@@ -8379,7 +8380,7 @@ function buildBasePromptContext(options = {}) {
         }
     }
 
-    const locationDetails = location ? location.getDetails() : null;
+    const locationDetails = location ? location.getDetails({includeOwnershipHistory:false}) : null;
     const playerStatus = currentPlayer && typeof currentPlayer.getStatus === 'function'
         ? currentPlayer.getStatus()
         : null;
@@ -10396,6 +10397,10 @@ function buildBasePromptContext(options = {}) {
         mysteryCleanupThreads: buildMysteryCleanupThreadsForPrompt(),
         trackers: buildTrackersForPrompt(),
         factionFavors: buildFactionFavorsForPrompt(),
+        rewardSystemsV2: true,
+        rewardOwnershipContext: require('./RewardPromptContext.js').build({player:currentPlayer,location,region,regions,pendingRegions:pendingRegionStubs,findCharacter:id=>players.get(id)||null}),
+        committedOwnershipResults: [...(Globals.getRewardGameplayContext?.()?.committedOwnershipResults?.values()||[])],
+        committedIndividualFavorGrantResults: [...(Globals.getRewardGameplayContext?.()?.committedIndividualFavorGrantResults?.values()||[])],
         mainQuest: buildMainQuestForPrompt(),
         bannedTropes: getBannedTropes(),
         currentRegion: currentRegionContext,
@@ -14944,6 +14949,7 @@ async function expandRegionEntryStub(stubLocation) {
                         }
                     }
 
+                    carryPendingRegionOwnership(existingRegionByName, pendingInfo, targetRegionId);
                     pendingRegionStubs.delete(targetRegionId);
                     regionEntryExpansionPromises.delete(stubLocation.id);
                     return entranceLocation;
@@ -15244,6 +15250,7 @@ async function expandRegionEntryStub(stubLocation) {
 
             region = new Region({
                 id: targetRegionId,
+                characterOwnership: pendingInfo?.characterOwnership,
                 name: pendingInfo?.name || metadata.targetRegionName || 'Uncharted Region',
                 description: pendingInfo?.description || metadata.targetRegionDescription || 'No description available.',
                 shortDescription: regionShortDescription,
@@ -15327,6 +15334,7 @@ async function expandRegionEntryStub(stubLocation) {
                 originDescription: metadata.shortDescription || stubLocation.description || `${region.name}`
             });
 
+            carryPendingRegionOwnership(region, pendingInfo, targetRegionId);
             pendingRegionStubs.delete(targetRegionId);
             return entranceLocation;
         }
@@ -15362,6 +15370,7 @@ async function expandRegionEntryStub(stubLocation) {
             originDescription: metadata.shortDescription || stubLocation.description || `${region.name}`
         });
 
+        carryPendingRegionOwnership(region, pendingInfo, targetRegionId);
         pendingRegionStubs.delete(targetRegionId);
         return entranceLocation;
     })();
@@ -16712,6 +16721,10 @@ async function generateOwnedInventoryForCharacter({
             return [];
         }
         const normalizedInventoryGeneration = normalizeInventoryGenerationContext(inventoryGeneration);
+        if (normalizedInventoryGeneration.requiredOwnerLevel !== undefined
+            && character?.level !== normalizedInventoryGeneration.requiredOwnerLevel) {
+            throw new Error('inventoryGeneration.requiredOwnerLevel changed after stock pricing; reprice before generating stock.');
+        }
         const registeredOwnerAtStart = character?.id ? Player.getById(character.id) : null;
 
         const resolvedLocation = location || (character?.currentLocation ? (gameLocations.get(character.currentLocation) || null) : null);
@@ -16813,12 +16826,16 @@ async function generateOwnedInventoryForCharacter({
                 : plan
         });
         assertCanonicalItemNamesAllowed(approvedRoster, 'inventory.itemsPlan.item.name');
-        const frozenOwnerLevel = Number.isFinite(character?.level) ? character.level : startingPlayerLevel;
+        const frozenOwnerLevel = normalizedInventoryGeneration.requiredOwnerLevel
+            ?? (Number.isFinite(character?.level) ? character.level : startingPlayerLevel);
         const approvedPlan = approvedRoster.map(entry => ({ ...entry,
             absoluteLevel: clampLevel(frozenOwnerLevel + entry.relativeLevel, frozenOwnerLevel) }));
         const { resolvedEntries, unresolvedPlan } = await resolveItemBatchRoster(
             reuseSession, approvedPlan,
-            normalizedInventoryGeneration.mode === 'barterStock' ? normalizedInventoryGeneration.requestedItems.map(({ reason, notes, ...seed }) => seed) : []
+            normalizedInventoryGeneration.mode === 'barterStock' ? normalizedInventoryGeneration.requestedItems.map(({ reason, notes, ...seed }) => {
+                if (ItemCatalogue.getFamiliesByName(seed.name).length) delete seed.value;
+                return seed;
+            }) : []
         );
         if (unresolvedPlan.length) {
             throw new Error(`inventory.itemsPlan.item: ${unresolvedPlan.length} approved portable item(s) have no canonical family resolution. Author or repair their exact families; do not generate unbound items.`);
@@ -16884,6 +16901,7 @@ async function generateOwnedInventoryForCharacter({
                     itemReuseFamilyName: item.itemReuseFamilyName || null,
                     itemType: item.type || null,
                     value: item.value ?? null,
+                    itemValueAnchor: item.itemValueAnchor,
                     weight: item.weight ?? null,
                     properties: item.properties || null,
                     slot: item.slot || null,
@@ -17295,7 +17313,7 @@ function normalizeThingGenerationSeed(seed = {}) {
     return normalizedSeed;
 }
 
-function validateParsedThingCandidateBatch(parsedItems, {
+function prepareParsedThingCandidateBatch(parsedItems, {
     label = 'generated Thing batch',
     forcedThingType = null,
     constraints = []
@@ -17324,6 +17342,7 @@ function validateParsedThingCandidateBatch(parsedItems, {
                 slot: itemData?.slot || null,
                 count: itemData?.count,
                 relativeLevel: itemData?.relativeLevel,
+                level: itemData?.level,
                 attributeBonuses: Array.isArray(itemData?.attributeBonuses) ? itemData.attributeBonuses : [],
                 statusEffects: itemData?.statusEffects || [],
                 techniqueGrants: itemData?.techniqueGrants || [],
@@ -17335,6 +17354,7 @@ function validateParsedThingCandidateBatch(parsedItems, {
                 containerContents: itemData?.containerContents,
                 metadata: sanitizeMetadataObject({
                     value: itemData?.value ?? null,
+                    itemValueAnchor: itemData?.itemValueAnchor,
                     weight: itemData?.weight ?? null,
                     properties: itemData?.properties || null
                 }),
@@ -17344,7 +17364,11 @@ function validateParsedThingCandidateBatch(parsedItems, {
             constraints: constraints[index] || null
         };
     });
-    thingMutationService.prepareCreateBatch(preparedEntries);
+    return thingMutationService.prepareCreateBatch(preparedEntries);
+}
+
+function validateParsedThingCandidateBatch(parsedItems, options = {}) {
+    prepareParsedThingCandidateBatch(parsedItems, options);
     return parsedItems;
 }
 
@@ -17383,6 +17407,7 @@ function itemFamilyOwnerLevelText(value) {
 }
 
 async function authorStandardItemFamily(request) {
+    if (!sharedItemReuseService) createItemReuseSession();
     const context = request.context || {};
     const rarityOrder = Thing.getAllRarityDefinitions().map(entry => entry.key);
     const existingFamily = request.existingFamily || null;
@@ -17439,9 +17464,11 @@ async function authorStandardItemFamily(request) {
     const templateContext = {
         ...baseContext,
         promptType: 'item-family-v3',
+        itemValueScaling: true,
         itemFamilyContext,
         lorebookEntries: [...(context.lorebookEntries || baseContext.lorebookEntries || []), ...matchedLore],
-        itemFamilyRequest: { ...request, requestedRarity, missingRarities },
+        itemFamilyRequest: { ...request, requestedRarity, missingRarities,
+            absoluteLevel: request.absoluteLevel == null ? null : String(request.absoluteLevel) },
         itemFamilyExistingXml: existingFamily ? itemFamilyXmlValue('family', {
             id: existingFamily.id, name: existingFamily.name,
             minimumRarity: existingFamily.minimumRarity, maximumRarity: existingFamily.maximumRarity,
@@ -17496,7 +17523,7 @@ async function authorStandardItemFamily(request) {
                 })
             });
             sharedItemReuseService.validateFamily(parsed, request.name, {
-                existingFamily, requestedRarity, renamedDesign: Boolean(request.renamedDesign)
+                existingFamily, requestedRarity, renamedDesign: Boolean(request.renamedDesign), absoluteLevel: request.absoluteLevel ?? null
             });
             return parsed;
         },
@@ -17515,6 +17542,7 @@ function markItemReuseProvenance(thing, itemData) {
     const matches = ItemCatalogue.getFamiliesByName(itemData.itemReuseFamilyName);
     if (matches.length > 1) throw new Error(`Item family ${itemData.itemReuseFamilyName} is ambiguous; resolve duplicate saved families before binding Thing ${thing.id}.`);
     thing.metadata = { ...(thing.metadata || {}), itemReuseFamilyName: itemData.itemReuseFamilyName,
+        ...(itemData.itemValueAnchor ? { itemValueAnchor: itemData.itemValueAnchor } : {}),
         ...(itemData.itemFamilyId || matches[0]?.id ? { itemFamilyId: itemData.itemFamilyId || matches[0].id } : {}),
         itemReuseFingerprint: createHash('sha256').update(JSON.stringify(ItemCatalogue.blueprintFrom(thing))).digest('hex') };
 }
@@ -17549,6 +17577,60 @@ function createItemReuseSession(context = {}) {
     return { ...session, resolve: request => session.resolve({ ...request, context }) };
 }
 
+function carryPendingRegionOwnership(region, pendingInfo, targetRegionId) {
+    const State = require('./CharacterOwnershipState.js');
+    const pending = State.normalize(pendingInfo?.characterOwnership);
+    if (!pending.ownerCharacterId && pending.revision === 0 && !Object.keys(pending.operations).length) return;
+    if (!region || region.id !== targetRegionId) throw new Error(`Owned pending region ${targetRegionId} cannot be merged into another region identity; reconcile the exact target before expansion.`);
+    const current = region.characterOwnership;
+    if (current.ownerCharacterId || current.revision > 0 || Object.keys(current.operations).length) State.mergePending(current, pending);
+    else region._commitCharacterOwnership(pending, current.revision);
+}
+
+async function prepareNamedSceneryDefinition(seed, { player = currentPlayer, location = null, region = null } = {}) {
+    if (!seed || typeof seed !== 'object' || Array.isArray(seed)) throw new Error('Named scenery preparation requires a seed object.');
+    if (!player || players.get(player.id) !== player) throw new Error('Named scenery preparation requires the canonical authoring player.');
+    const referenceLevel = player.level;
+    if (seed.level !== undefined) {
+        if (!Number.isSafeInteger(seed.level) || seed.level < 1) throw new Error('largeItem.level must be a positive safe integer.');
+        const relativeLevel = seed.level - referenceLevel;
+        if (!Number.isSafeInteger(relativeLevel) || relativeLevel < -10 || relativeLevel > 10) throw new Error(`largeItem.level yields relativeLevel ${relativeLevel}; choose an absolute level within ten levels of authoring player level ${referenceLevel}.`);
+        if (seed.relativeLevel !== undefined && seed.relativeLevel !== relativeLevel) throw new Error('largeItem.relativeLevel conflicts with the requested absolute level; supply one consistent authoring level.');
+        seed = {...seed, relativeLevel};
+    }
+    if (seed.definitionXml !== undefined) {
+        const definition = Utils.parseXmlDocumentStrict(seed.definitionXml).documentElement;
+        if (definition.tagName !== 'definition' || definition.attributes.length) throw new Error('largeItem.definition must be an attribute-free native scenery definition.');
+        const fields = Array.from(definition.childNodes || []).filter(node => node.nodeType === 1);
+        if (fields.some(node => ['itemOrScenery','thingType','count','level','id'].includes(node.tagName))) throw new Error('largeItem.definition kind/count/absolute level/ID are server-owned; omit them and provide native relativeLevel instead.');
+        const body = fields.map(node => new XMLSerializer().serializeToString(node)).join('');
+        const parsed = await parseThingsXml(`<items><item><itemOrScenery>scenery</itemOrScenery><count>1</count>${body}</item></items>`, { promptEnv, parseXMLTemplate, prepareBasePromptContext, strictXml: true, expectedThingType: 'scenery' });
+        if (parsed.length !== 1) throw new Error('largeItem.definition must contain exactly one native scenery definition.');
+        const data = parsed[0];
+        if (seed.name && data.name !== seed.name) throw new Error('largeItem.definition.name must preserve the promised reward name.');
+        if (seed.relativeLevel !== undefined) {
+            const suppliedRelative = fields.find(node => node.tagName === 'relativeLevel');
+            if (suppliedRelative && data.relativeLevel !== seed.relativeLevel) throw new Error('largeItem.definition.relativeLevel conflicts with its selected absolute level.');
+            data.relativeLevel = seed.relativeLevel;
+        }
+        data.level = clampLevel(referenceLevel + (data.relativeLevel ?? 0), referenceLevel);
+        const prepared = prepareParsedThingCandidateBatch([data], { forcedThingType: 'scenery', label: 'large-item reward definition', constraints: [{ thingType: 'scenery', count: 1 }] })[0].candidate.toJSON();
+        delete prepared.id; delete prepared.createdAt; delete prepared.lastUpdated;
+        prepared.metadata = {...prepared.metadata, questRewardAuthoring: {referenceLevel,relativeLevel:data.relativeLevel??0}};
+        if (players.get(player.id) !== player || player.level !== referenceLevel) throw new Error('Large-item authoring context changed before the definition was prepared.');
+        return prepared;
+    }
+    const definitions = await generateItemsByNames({
+        itemNames: typeof seed.name === 'string' && seed.name.trim() ? [seed.name.trim()] : [],
+        location, region, seeds: [{ ...seed, itemOrScenery: 'scenery', count: 1 }],
+        options: { treatAsScenery: true, detachedPreparation: true, authoringReferenceLevel: referenceLevel }
+    });
+    if (players.get(player.id) !== player || player.level !== referenceLevel) throw new Error('Named scenery authoring player changed during preparation; regenerate the reward in current context.');
+    if (definitions.length !== 1) throw new Error('Named scenery preparation must return exactly one detached object.');
+    definitions[0].metadata = {...definitions[0].metadata, questRewardAuthoring: {referenceLevel,relativeLevel:definitions[0].relativeLevel??0}};
+    return definitions[0];
+}
+
 async function generateItemsByNames({
     itemNames = [],
     location = null,
@@ -17560,6 +17642,10 @@ async function generateItemsByNames({
     const normalizedOptions = options && typeof options === 'object' && !Array.isArray(options)
         ? options
         : {};
+    const detachedPreparation = normalizedOptions.detachedPreparation === true;
+    const authoringReferenceLevel = normalizedOptions.authoringReferenceLevel;
+    if (authoringReferenceLevel !== undefined && (!Number.isFinite(authoringReferenceLevel) || authoringReferenceLevel < 1)) throw new Error('Named scenery authoringReferenceLevel must be a positive finite number.');
+    if (detachedPreparation && (owner || normalizedOptions.treatAsScenery !== true)) throw new Error('Detached named preparation requires scenery and no inventory owner.');
     const treatAsScenery = normalizedOptions.treatAsScenery === true;
     const treatAsResource = normalizedOptions.treatAsResource === true;
     const mergeStacks = normalizedOptions.mergeStacks !== false;
@@ -17949,11 +18035,11 @@ async function generateItemsByNames({
                 } else {
                     relativeLevel = 0;
                 }
-                const baseReference = owner?.level
+                const baseReference = authoringReferenceLevel ?? (owner?.level
                     ? owner.level
                     : (resolvedLocation?.baseLevel
                         ? resolvedLocation.baseLevel
-                        : (resolvedRegion?.averageLevel || currentPlayer?.level || 1));
+                        : (resolvedRegion?.averageLevel || currentPlayer?.level || 1)));
                 const computedLevel = frozenLevel == null
                     ? clampLevel(baseReference + relativeLevel, baseReference)
                     : frozenLevel;
@@ -17991,6 +18077,7 @@ async function generateItemsByNames({
                     itemType: itemData?.type || null,
                     itemTypeDetail: itemData?.type || null,
                     value: itemData?.value ?? null,
+                    itemValueAnchor: itemData?.itemValueAnchor,
                     weight: itemData?.weight ?? null,
                     properties: itemData?.properties || null,
                     slot: itemData?.slot || null,
@@ -18074,13 +18161,18 @@ async function generateItemsByNames({
             throw new Error('Named item generation source or game runtime changed during preparation; restart before creating any Things.');
         }
         for (const entry of staged) {
-            const referenceNow = owner?.level ? owner.level : (resolvedLocation?.baseLevel
-                ? resolvedLocation.baseLevel : (resolvedRegion?.averageLevel || currentPlayer?.level || 1));
+            const referenceNow = authoringReferenceLevel ?? (owner?.level ? owner.level : (resolvedLocation?.baseLevel
+                ? resolvedLocation.baseLevel : (resolvedRegion?.averageLevel || currentPlayer?.level || 1)));
             if (referenceNow !== entry.baseReference) {
                 throw new Error(`Named item ${JSON.stringify(entry.finalName)} level reference changed after its roster was approved; restart before creating any Things.`);
             }
         }
         for (const entry of staged) entry.reuseSession.assertCurrent();
+        if (detachedPreparation) return staged.map(entry => {
+            const definition = entry.preparedThing.candidate.toJSON();
+            delete definition.id; delete definition.createdAt; delete definition.lastUpdated;
+            return definition;
+        });
         const committed = thingMutationService.commitCreateBatch(staged.map(entry => entry.preparedThing), {
             runtimeRegistry: things
         });
@@ -18336,6 +18428,7 @@ async function generateContainerContentsForThing({
                 itemType: itemData.type || null,
                 itemTypeDetail: itemData.type || null,
                 value: itemData.value ?? null,
+                itemValueAnchor: itemData.itemValueAnchor,
                 weight: itemData.weight ?? null,
                 properties: itemData.properties || null,
                 slot: itemData.slot || null,
@@ -18846,6 +18939,7 @@ async function preparePortableAlterationByPrompt({ thing, changeDescription = ''
     const runStage = async ({ promptType, metadataLabel, root, schemaName, parse, extraContext = {} }) => {
         const rendered = promptEnv.render('base-context.xml.njk', {
             ...baseContext, promptType,
+            itemValueScaling: true,
             itemAlterationRequest: changeDescription || 'Preserve this item unless the event explicitly changes it.',
             itemAlterationContextXml: contextXml,
             ...extraContext
@@ -18891,11 +18985,14 @@ async function preparePortableAlterationByPrompt({ thing, changeDescription = ''
             return parsed;
         }
     });
-    const targetFamily = originalFamily.rarities.includes(decision.rarity) ? originalFamily
+    let targetFamily = originalFamily.rarities.includes(decision.rarity) ? originalFamily
         : await authorStandardItemFamily({ name: originalFamily.name, existingFamily: originalFamily,
-            requestedRarity: decision.rarity, rarity: decision.rarity, seed: {},
+            requestedRarity: decision.rarity, rarity: decision.rarity, absoluteLevel: decision.level, seed: {},
             context: { owner: actor, location: place, region: Globals.region,
                 metadataLabel: 'item_alteration_family_extension_v3' } });
+    if (targetFamily !== originalFamily) targetFamily = sharedItemReuseService.validateFamily(targetFamily, originalFamily.name, {
+        existingFamily: originalFamily, requestedRarity: decision.rarity, absoluteLevel: decision.level
+    });
     const targetVariant = targetFamily.variants.find(variant => variant.rarity === decision.rarity);
     const baselineSource = !original.chargePool && targetVariant?.chargePool && original.count > 1
         ? { ...original, count: 1, metadata: { ...(original.metadata || {}), count: 1 } } : original;
@@ -18923,7 +19020,7 @@ async function preparePortableAlterationByPrompt({ thing, changeDescription = ''
         });
         if (!sharedItemReuseService) createItemReuseSession();
         modifiedFamily = sharedItemReuseService.validateFamily(modifiedFamily, modifiedFamily.name, {
-            requestedRarity: decision.rarity, renamedDesign: true
+            requestedRarity: decision.rarity, renamedDesign: true, absoluteLevel: decision.level
         });
         const existingNamed = ItemCatalogue.getFamiliesByName(modifiedFamily.name);
         if (existingNamed.length > 1) throw new Error(`itemModification.name: ${modifiedFamily.name} matches multiple families; resolve catalogue identity first.`);
@@ -21331,7 +21428,7 @@ async function generateNpcFromEvent({
         });
 
         await initializeGeneratedNpcAbilityAttachments(expandedNpcs);
-        await initializeGeneratedNpcTechniques(expandedNpcs, {
+        await initializeGeneratedNpcTechniquesForGameplay(expandedNpcs, {
             config, setting: getActiveSettingSnapshot(), location: resolvedLocation,
             explicitTechniques: new Map(expandedNpcs.map(actor => [actor.id, npcData.startingTechniques || []]))
         });
@@ -23124,7 +23221,7 @@ async function runLocationHostileArrival({
         const initialTechniqueActors = selectPendingHostileArrivalActors(players, { destinationId: destination.id, arrivalId: techniqueArrivalId });
         if (initialTechniqueActors.length) {
             await initializeGeneratedNpcAbilityAttachments(initialTechniqueActors);
-            await initializeGeneratedNpcTechniques(initialTechniqueActors, { config, setting: getActiveSettingSnapshot(), location: destination });
+            await initializeGeneratedNpcTechniquesForGameplay(initialTechniqueActors, { config, setting: getActiveSettingSnapshot(), location: destination });
         }
         // A failed post-spawn authoring prompt retains its committed spawn. The
         // exact same arrival can finish that work without creating more NPCs.
@@ -28599,6 +28696,7 @@ async function generateOwnedLocationThingsForLocation({ location, requestRuntime
     
             const metadata = {
                 itemReuseFamilyName: itemData.itemReuseFamilyName || null,
+                itemValueAnchor: itemData.itemValueAnchor,
                 locationId: location.id,
                 locationName: location.name || location.id
             };
@@ -31364,7 +31462,7 @@ async function generateLocationNPCs({ location, systemPrompt, generationPrompt, 
         }
 
         await initializeGeneratedNpcAbilityAttachments(npcContexts.map(context => context.npc));
-        await initializeGeneratedNpcTechniques(npcContexts.map(context => context.npc), {
+        await initializeGeneratedNpcTechniquesForGameplay(npcContexts.map(context => context.npc), {
             config, setting: getActiveSettingSnapshot(), location,
             explicitTechniques: new Map(npcContexts.map(context => [context.npc.id, context.startingTechniques || []]))
         });
@@ -31846,7 +31944,7 @@ async function generateRegionNPCs({ region, systemPrompt, generationPrompt, aiRe
         }
 
         await initializeGeneratedNpcAbilityAttachments(npcContexts.map(context => context.npc));
-        await initializeGeneratedNpcTechniques(npcContexts.map(context => context.npc), {
+        await initializeGeneratedNpcTechniquesForGameplay(npcContexts.map(context => context.npc), {
             config, setting: getActiveSettingSnapshot(),
             explicitTechniques: new Map(npcContexts.map(context => [context.npc.id, context.startingTechniques || []]))
         });
@@ -37804,6 +37902,9 @@ async function generateRegionFromPrompt(options = {}) {
 // Middleware
 app.use(bodyParser.json({ limit: '20mb' }));
 app.use(bodyParser.urlencoded({ extended: true, limit: '20mb' }));
+app.get('/js/item-selection-service.js', (_req, res) => {
+    res.sendFile(path.join(__dirname, 'ItemSelectionService.js'));
+});
 app.use('/assets', express.static(path.join(__dirname, 'assets')));
 app.use(express.static('public'));
 registerLocalLlmControlRoutes(app, managedLocalLlmController);
@@ -37863,6 +37964,7 @@ app.get('/', (req, res) => {
     res.render('index.njk', {
         title: 'AI RPG Chat Interface',
         craftingQuantitySelectionEnabled: true,
+        familyQuantitySelectionEnabled: true,
         itemFamilyCapabilities: { familySchemaVersion: 3, migrationReview: true, aggregateTransfer: true },
         //systemPrompt: systemPrompt,
         chatHistory: filteredChatHistory,
@@ -38414,6 +38516,24 @@ app.get('/lorebooks', (req, res) => {
     });
 });
 
+const characterOwnershipService = new (require('./CharacterOwnershipService.js'))({
+    getLocation: id => gameLocations.get(id) || null,
+    getRegion: id => regions.get(id) || null,
+    getPendingRegion: id => pendingRegionStubs.get(id) || null,
+    getCharacter: id => players.get(id) || null,
+    listLocations: () => [...gameLocations.values()], listRegions: () => [...regions.values()],
+    listPendingRegions: () => [...pendingRegionStubs.entries()].map(([id,entry])=>({...entry,id,isStub:true}))
+});
+const questLargeItemRewardService = new (require('./QuestLargeItemRewardService.js'))({
+    getPlayer: id => players.get(id) || null, listPlayers: () => [...players.values()],
+    getLocation: id => gameLocations.get(id) || null, listLocations: () => [...gameLocations.values()],
+    getRegion: id => regions.get(id) || null, listRegions: () => [...regions.values()],
+    thingMutationService, runtimeRegistry: things, getRuntimeGeneration: () => runtimeGenerationId,
+    prepareDetached: prepareNamedSceneryDefinition
+});
+Globals.characterOwnershipService = characterOwnershipService;
+Globals.questLargeItemRewardService = questLargeItemRewardService;
+
 Events.initialize({
     axios,
     path,
@@ -38442,6 +38562,9 @@ Events.initialize({
     findRegionByNameLoose,
     findRegionByLocationId,
     generateItemsByNames,
+    prepareNamedSceneryDefinition,
+    characterOwnershipService,
+    questLargeItemRewardService,
     createLocationFromEvent,
     scheduleStubExpansion,
     ensureUniqueThingNames,
@@ -38540,6 +38663,9 @@ const apiScope = {
     generateInitialFactionStandings,
     generateThingImage,
     generateItemsByNames,
+    prepareNamedSceneryDefinition,
+    characterOwnershipService,
+    questLargeItemRewardService,
     generateContainerContentsForThing,
     expandRegionEntryStub,
     queueLocationThingImages,
@@ -38577,6 +38703,7 @@ const apiScope = {
     getSlopWordList,
     buildNpcProfiles,
     serializeNpcForClient,
+    serializeQuestForClient,
     buildThingProfiles,
     describeSettingForPrompt,
     sanitizeMetadataObject,

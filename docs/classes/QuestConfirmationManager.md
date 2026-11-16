@@ -54,6 +54,8 @@ The legacy `timeoutMs` constructor option is validated for configuration compati
 
 ## Persistence And Recovery
 
+Private candidates now retain strictly normalized typed reward promises, common results, large scenery definitions and delivery records. Public previews use [QuestRewardPreview](QuestRewardPreview.md), sourced from the canonical candidate rather than trusting a supplied display payload. Technique/discipline, qualified favor, property-recipient and large-item facts remain visible without exposing prepared definitions or source authorization. Hydration follows the same boundary; malformed present reward state is rejected.
+
 `Utils.writeSerializedGameState()` writes unresolved and still-revisable decided records to `pendingQuestConfirmations.json`; missing files load as an empty array for older saves. After player hydration, `/api/load` hydrates the manager and reconciles every retained record with its exact linked inline chat entry and authoritative status/preview. The authoritative `/api/chat` pending-offer gate repeats that reconciliation before returning its 409 response, which also repairs runtime records created by an earlier code path that did not append the row. A record with `chatEntryId: null` gets a new row during reconciliation when no matching row already exists. Reconciliation reuses and links an existing matching row, creates only genuinely unlinked rows, and returns the rows it created so callers can broadcast `chat_history_updated`. Duplicate rows, a non-null `chatEntryId` whose row is missing or unrelated, or a pending chat row with no corresponding saved record are treated as corruption and fail loudly.
 
 ## Turn Gate

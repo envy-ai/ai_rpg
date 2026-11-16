@@ -29,7 +29,7 @@ test.afterEach(() => Faction.clear());
 test('favors validate, allocate ids, and round-trip through toJSON/fromJSON', () => {
     const faction = new Faction({ name: 'Ashen Guild', reputationTiers: TIERS, favors: [favor()] });
     const [stored] = faction.favors;
-    assert.match(stored.id, /^favor_safe_lodging/);
+    assert.match(stored.id, /^favor_\d+$/);
     assert.equal(stored.cooldownMinutes, 3 * 24 * 60);
     assert.equal(stored.requiresTarget, false);
     const json = faction.toJSON();
@@ -47,7 +47,7 @@ test('older factions without favors load with an empty list', () => {
 test('favor validation names the faction, favor, field and valid values', () => {
     assert.throws(
         () => new Faction({ name: 'Ashen Guild', reputationTiers: TIERS, favors: [favor({ minThreshold: 40 })] }),
-        /favor "Safe Lodging"\.minThreshold 40 does not match a reputation tier above 0\. Valid thresholds: 20, 60/
+        /favor "Safe Lodging"\.availability\.minThreshold.*Valid thresholds: 20, 60/
     );
     assert.throws(() => normalizeFavorList([favor({ minThreshold: 0 })], { tiers: TIERS }), /Valid thresholds: 20, 60/);
     assert.throws(() => normalizeFavorList([favor({ cooldown: 'soon' })], { tiers: TIERS, register: false }), /not a valid duration/);
@@ -65,10 +65,10 @@ test('a tier edit that would orphan a favor throws; combined replacement validat
     const [stored] = faction.favors;
     faction.setReputationTiersAndFavors(
         [{ threshold: 0 }, { threshold: 50 }],
-        [{ ...stored, minThreshold: 50 }]
+        [{ ...stored, minThreshold: 50, availability: { kind: 'reputation', minThreshold: 50 } }]
     );
     assert.equal(faction.favors[0].id, stored.id);
-    assert.equal(faction.favors[0].minThreshold, 50);
+    assert.equal(faction.favors[0].availability.minThreshold, 50);
 });
 
 test('setFavor updates presentation fields without changing the id', () => {

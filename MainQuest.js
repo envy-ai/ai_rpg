@@ -1,6 +1,7 @@
 'use strict';
 
 const IdGenerator = require('./IdGenerator.js');
+const { BEATS: HERO_JOURNEY_BEATS } = require('./MainQuestHeroJourney.js');
 
 const STATUSES = Object.freeze(['active', 'completed', 'abandoned']);
 const STAGE_STATUSES = Object.freeze(['pending', 'active', 'completed', 'skipped']);
@@ -135,6 +136,13 @@ class MainQuest {
             throw new Error(`Main quest "${title}" needs at least one stage.`);
         }
         const stages = options.stages.map(normalizeStage);
+        const followHeroJourney = options.followHeroJourney === undefined ? false : options.followHeroJourney;
+        if (typeof followHeroJourney !== 'boolean') {
+            throw new Error('Main quest followHeroJourney must be true or false.');
+        }
+        if (followHeroJourney && stages.length !== HERO_JOURNEY_BEATS.length) {
+            throw new Error(`MainQuest.stages needs exactly ${HERO_JOURNEY_BEATS.length} stages for a Hero’s Journey, one in each numbered reference beat’s position; got ${stages.length}. Supply one stage per beat in order.`);
+        }
         const stageIds = new Set();
         for (const stage of stages) {
             if (stageIds.has(stage.id)) throw new Error(`Main quest "${title}" has duplicate stage id "${stage.id}".`);
@@ -168,6 +176,7 @@ class MainQuest {
         };
         this.roles = Array.isArray(options.roles) ? options.roles.map(normalizeRole) : [];
         this.stages = stages;
+        this.followHeroJourney = followHeroJourney;
         this.currentStageIndex = currentStageIndex;
         this.lockedFacts = textList(options.lockedFacts, 'Main quest lockedFacts');
         this.endings = endings;
@@ -212,7 +221,11 @@ class MainQuest {
 
     /** Replaces pending (not yet started) stages after the current one, keeping completed history. */
     replanFutureStages(stages) {
+        if (!Array.isArray(stages)) throw new Error('Replanned main quest stages must be an array.');
         const kept = this.stages.slice(0, this.currentStageIndex + 1);
+        if (this.followHeroJourney && kept.length + stages.length !== HERO_JOURNEY_BEATS.length) {
+            throw new Error(`MainQuest.replanFutureStages.stages needs exactly ${HERO_JOURNEY_BEATS.length - kept.length} future stages for the remaining Hero’s Journey beats; got ${stages.length}. Keep past and current stages, and supply one stage for each remaining beat in order.`);
+        }
         const replanned = stages.map((stage, offset) => normalizeStage({
             ...stage,
             id: `stage_${kept.length + offset + 1}`,
@@ -265,6 +278,7 @@ class MainQuest {
             antagonist: this.antagonist,
             roles: this.roles,
             stages: this.stages,
+            followHeroJourney: this.followHeroJourney,
             currentStageIndex: this.currentStageIndex,
             lockedFacts: this.lockedFacts,
             endings: this.endings,
@@ -289,6 +303,7 @@ class MainQuest {
             title: this.title,
             premise: this.premise,
             playerGoal: this.playerGoal,
+            followHeroJourney: this.followHeroJourney,
             status: this.status,
             currentStage: this.status === 'active' && stage
                 ? { id: stage.id, title: stage.title, objective: stage.detail?.objective || stage.title, questId: stage.questId }

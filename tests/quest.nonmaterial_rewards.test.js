@@ -251,9 +251,10 @@ test('quest XML and confirmation previews expose party benefits and reward notes
         assert.equal(typeof normalize, 'function');
         const managerSource = fs.readFileSync(path.join(rootDir, 'QuestConfirmationManager.js'), 'utf8');
         const chatSource = fs.readFileSync(path.join(rootDir, 'public', 'js', 'chat.js'), 'utf8');
+        const rewardPresentation = fs.readFileSync(path.join(rootDir, 'public', 'js', 'quest-reward-presentation.js'), 'utf8');
         assert.match(managerSource, /rewardBenefits/);
         assert.match(managerSource, /rewardNotes/);
-        assert.match(chatSource, /Party member:/);
+        assert.match(rewardPresentation, /Party member:/);
         assert.match(chatSource, /Promise:/);
     } finally {
         Globals.config = previousConfig;
@@ -295,7 +296,7 @@ test('quest XML parses strict route-knowledge benefit identity', () => {
 <quest><relativeLevel>0</relativeLevel><name>Bad</name><objectives><objective><description>Bad.</description></objective></objectives>
 <rewards><xp>0</xp><benefits><knowledgeRoute><sourceLocationId>a</sourceLocationId><exitId>b</exitId>
 <destinationLocationId>c</destinationLocationId><label>L</label><unknown>x</unknown>
-</knowledgeRoute></benefits></rewards></quest>`), /contains unexpected <unknown>/i);
+</knowledgeRoute></benefits></rewards></quest>`), /knowledgeRoute\.unknown.*valid elements/i);
     } finally {
       Globals.config = previousConfig;
     }

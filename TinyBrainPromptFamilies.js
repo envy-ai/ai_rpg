@@ -3,6 +3,7 @@ const { TinyBrainPromptRunner } = require('./TinyBrainPromptRunner.js');
 const TINY_BRAIN_PROMPT_FAMILIES = Object.freeze({
     player_action: '_includes/player-action.tinybrain.njk',
     event_checks: '_includes/events-xml.tinybrain.njk',
+    event_checks_rewards_v2: '_includes/events-xml-rewards-v2.tinybrain.njk',
     need_bar_event_checks: '_includes/need-bars.tinybrain.njk',
     quest_reward_prose: '_includes/quest-reward-prose.tinybrain.njk',
     game_intro: '_includes/game-intro.tinybrain.njk',
@@ -29,6 +30,7 @@ const TINY_BRAIN_PROMPT_FAMILIES = Object.freeze({
 const TINY_BRAIN_PROMPT_METADATA_LABELS = Object.freeze({
     player_action: 'player_action',
     event_checks: 'event_checks',
+    event_checks_rewards_v2: 'event_checks',
     need_bar_event_checks: 'need_bar_event_checks',
     quest_reward_prose: 'quest_reward_prose',
     game_intro: 'game_intro',

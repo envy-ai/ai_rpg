@@ -1,6 +1,8 @@
 const { getChatToolDefinitions, TINY_BRAIN_LOOKUP_TOOL_NAMES } = require('./chat_tool_calls.js');
 
 const REGULAR_PROSE_CHAT_TOOL_NAMES = new Set([
+    'changeCharacterOwnership', 'grantIndividualFavor',
+    'getCharacterOwnership', 'listOwnershipCandidates', 'listIndividualFavorProviders',
     'useTechnique',
     'getTechniqueDetails',
     'moreInfo',

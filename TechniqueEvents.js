@@ -5,13 +5,13 @@ const TechniqueService = require('./TechniqueService.js');
 const Player = require('./Player.js');
 const { parseAutomaticTechniqueCandidate, parseAutomaticTechniqueDiscipline } = require('./TechniquePrompt.js');
 const { createHash } = require('crypto');
-// Re-parsing accepted event XML before application retains one named identity.
+// Re-parsing accepted event XML before application retains one reserved identity.
 const authoredTechniqueReservations = new Map();
 let authoredReservationEpoch;
-function reserveAuthoredTechnique(fingerprint, name) {
+function reserveAuthoredTechnique(fingerprint) {
     const epoch = TechniqueService.getRuntimeEpoch();
     if (authoredReservationEpoch !== epoch) { authoredTechniqueReservations.clear(); authoredReservationEpoch = epoch; }
-    if (!authoredTechniqueReservations.has(fingerprint)) authoredTechniqueReservations.set(fingerprint, require('./IdGenerator.js').next('technique', name));
+    if (!authoredTechniqueReservations.has(fingerprint)) authoredTechniqueReservations.set(fingerprint, require('./RewardIdAllocator.js').allocate('technique', 'technique'));
     return authoredTechniqueReservations.get(fingerprint);
 }
 const children = node => Array.from(node.childNodes || []).filter(child => child.nodeType === 1);
@@ -83,9 +83,13 @@ function suppressReferencedMutation(node, tagName) {
 }
 function parseChange(value) {
     const command = typeof value === 'string' ? JSON.parse(value) : value;
-    Technique.assertKeys(command, ['kind', 'actorId', 'techniqueId', 'definitionRevision', 'mechanics', 'improvement', 'evidenceIds', 'evidence', 'provenance', 'candidate', 'candidateDiscipline'], 'techniqueChange');
+    Technique.assertKeys(command, ['kind', 'actorId', 'techniqueId', 'disciplineId', 'definitionRevision', 'mechanics', 'improvement', 'evidenceIds', 'evidence', 'provenance', 'candidate', 'candidateDiscipline'], 'techniqueChange');
     Technique.text(command.actorId, 'techniqueChange.actorId');
     Technique.text(command.techniqueId, 'techniqueChange.techniqueId');
+    if (command.disciplineId !== undefined) {
+        if (command.kind !== 'learn') throw new Error('techniqueChange.disciplineId belongs only to learning. Omit it for improvement or evidence.');
+        Technique.text(command.disciplineId, 'techniqueChange.disciplineId');
+    }
     if (!['learn', 'improve', 'evidence'].includes(command.kind)) throw new Error('techniqueChange.kind must be learn, improve, or evidence.');
     if (command.kind === 'learn' || command.kind === 'improve') {
         const provenance = Technique.normalizeProvenance(command.provenance);
@@ -126,9 +130,9 @@ function parseChangeXml(node) {
         return parseChange({ ...command, techniqueId: replay.techniqueId, provenance: { ...command.provenance, operationId: fingerprint } });
     }
     const [entry] = flattenTechniqueDisciplineGroups([discipline], { maxTechniques: 1 });
-    if (entry.techniqueId) return parseChange({ ...command, ...entry });
+    if (entry.techniqueId) return parseChange({ ...command, ...entry, provenance: { ...command.provenance, operationId: fingerprint } });
     const provenance = { ...command.provenance, operationId: fingerprint };
-    const candidate = { ...entry.candidate, id: reserveAuthoredTechnique(fingerprint, entry.candidate.name), disciplineId: entry.candidateDiscipline?.id ?? entry.candidate.disciplineId, provenance };
+    const candidate = { ...entry.candidate, id: reserveAuthoredTechnique(fingerprint), disciplineId: entry.candidateDiscipline?.id ?? entry.candidate.disciplineId, provenance };
     return parseChange({ ...command, techniqueId: candidate.id, provenance, candidate, ...(entry.candidateDiscipline ? { candidateDiscipline: entry.candidateDiscipline } : {}) });
 }
 function parseChangesXml(response) {

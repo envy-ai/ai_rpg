@@ -381,3 +381,12 @@ not release its permits. Image-writer batching captures native scope per request
 groups only compatible scopes alongside the existing prompt key, and restores
 each group's own scope from a detached global flush. Required awaited child
 prompts retain ownership; background labels alone never decide ownership.
+
+## Detached named scenery and reward authoring
+
+`prepareNamedSceneryDefinition(seed,{player,location?,region?})` reuses named-Thing native generation/parser/correction/mod validation while returning a complete detached scenery definition before registration, placement or image work. Complete definitionXml inputs parse through the same native Thing schema and candidate preparation directly. Explicit absolute levels bind one native player-relative offset; frozen level/rarity/mechanics and container seed contents survive later delivery unchanged. No portable family or temporary inventory/off-world Thing is introduced.
+
+The server installs canonical characterOwnershipService and questLargeItemRewardService on apiScope/Events dependencies/Globals. Pending-region expansion carries complete ownership into the exact future Region identity before deleting its pending record; incompatible name-based merges reject. Mixed favor prompt rows include exact provider kind/ID and favor ID in versioned includes. The new builder's rewardSystemsV2/rewardEventSchemaV2 flags choose new guidance; existing old prompt/schema paths stay available to the currently running parser until an authorized restart.
+
+
+The new rewardSystemsV2 base fragment includes compact direct/containing ownership and current individual entitlements/known providers through RewardPromptContext, using relevant direct IDs and indexed provider reads rather than whole-world turn scans. Active admitted tool results supply exact committed ownership/grant references so narration/events cannot reapply guaranteed mutations. Old live builders without the v2 flag keep their existing prompt path. Native public history filtering removes eventReplay, favorActivationOperation and rewardToolOperation metadata even on include-all/debug export paths, while private saves retain accepted source commands.

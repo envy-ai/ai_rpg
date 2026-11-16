@@ -1,5 +1,15 @@
 # ItemFamilyMigrationService
 
+Monetary value differences alone do not create competing design fingerprints or
+block automatic canonical comparison. Converted family/rarity anchors use the
+lowest-level valid selected copy, retaining deterministic keeper/canonical/ID tie
+rules. Saved reviews permit narrowly verified derived-price rebasing in addition
+to forward presentation completion: existing variants and anchors stay exact,
+missing anchors must match observations in the verified old source, and values
+and reuse fingerprints must match the deterministic formula transform. Keeper,
+lock and accepted rename/attempt state survive; unrelated edits remain stale.
+See [ItemValueService](ItemValueService.md).
+
 `ItemFamilyMigrationService.js` is the pure reviewed legacy-item migration
 program. Its static methods return detached draft data or a deeply frozen commit
 plan; they do not mutate Things, holders, the catalogue or a save, and never call

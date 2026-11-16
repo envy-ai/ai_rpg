@@ -26,6 +26,12 @@ catalogue validation still reject the same invalid blueprint.
 
 ## Canonical portable-item families
 
+Optional immutable `valueAnchors[rarity]` pairs are saved separately from unchanged
+intrinsic variants and participate in family freshness fingerprints. Anchor data
+survives extension, rollback and hydration. `prepareValueAnchors` stages repricing;
+`initializeValueAnchors` commits at load/reload boundaries. `publishValueAnchor`
+checks first-use tier anchors at native item commits. See [ItemValueService](ItemValueService.md).
+
 `getFamilies()`, `getFamiliesByName(name)`, `getFamilyById(id)`, `validateFamilyCommit(families)` and `commitFamilies(families)` manage every portable item's family independently of observed snapshots. New families receive counter IDs such as `itemfamily_1`. Each has an exact canonical name, minimum/maximum rarity, inclusive ordered `rarities`, complete raw parsed `variants` retaining original unscaled bonuses, and optional `imageByRarity`. Effects may differ between tiers. Family name matching trims, normalizes NFC and lowercases. Family getters return detached copies.
 
 A family commit validates the entire proposal set before allocation or persistence.

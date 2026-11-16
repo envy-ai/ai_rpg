@@ -124,7 +124,7 @@ class TechniqueService {
         for (const raw of value.definitions) {
             const definition = new Technique(raw);
             if (definitions.has(definition.id)) throw new Error(`Duplicate technique ${definition.id}.`);
-            if (!disciplines.has(definition.disciplineId)) throw new Error(`Unknown discipline ${definition.disciplineId} in ${definition.id}. ${this.availableDisciplineIds(disciplines)}`);
+            for (const disciplineId of definition.disciplineIds) if (!disciplines.has(disciplineId)) throw new Error(`Unknown discipline ${disciplineId} in ${definition.id}. ${this.availableDisciplineIds(disciplines)}`);
             const identity = `${definition.disciplineId}:${definition.semanticKey}`;
             if (!definition.unique && semanticKeys.has(identity)) throw new Error(`Duplicate common technique semantic identity ${identity}.`);
             if (!definition.unique) semanticKeys.add(identity);
@@ -174,7 +174,7 @@ class TechniqueService {
 
     static #normalizeReceipt(value, definitions = this.#definitions) {
         assertFiniteJson(value, 'technique receipt');
-        Technique.assertKeys(value, ['operationId', 'kind', 'actorId', 'techniqueId', 'turnId', 'worldMinute', 'committed', 'source', 'success', 'costOutcome', 'costs', 'checks', 'effects', 'techniqueChanges', 'evidenceIds', 'request', 'display'], 'technique receipt');
+        Technique.assertKeys(value, ['operationId', 'kind', 'actorId', 'techniqueId', 'turnId', 'worldMinute', 'committed', 'source', 'success', 'costOutcome', 'costs', 'checks', 'effects', 'techniqueChanges', 'evidenceIds', 'request', 'display', 'questRewardResult'], 'technique receipt');
         const receipt = clone(value);
         for (const field of ['operationId', 'actorId', 'techniqueId']) Technique.text(receipt[field], `receipt.${field}`);
         if (!['use', 'learn', 'improve', 'evidence', 'discipline', 'initialization'].includes(receipt.kind)) throw new Error('Unknown technique receipt kind.');
@@ -243,7 +243,8 @@ class TechniqueService {
                 if (receipt.source.itemId !== undefined || receipt.source.personalRevision !== undefined) throw new Error('Status receipt cannot have item or personal revision.');
             }
             definitions.get(receipt.techniqueId).getRevision(receipt.source.definitionRevision);
-            Technique.assertKeys(receipt.request, ['kind', 'actorId', 'techniqueId', 'turnId', 'sourceId', 'targetIds', 'intent', 'expectedDefinitionRevision', 'expectedPersonalRevision', 'weaponItemId', 'utilitySelections'], 'receipt.request');
+            Technique.assertKeys(receipt.request, ['kind', 'actorId', 'techniqueId', 'disciplineId', 'turnId', 'sourceId', 'targetIds', 'intent', 'expectedDefinitionRevision', 'expectedPersonalRevision', 'weaponItemId', 'utilitySelections'], 'receipt.request');
+            if (receipt.request.disciplineId !== undefined) Technique.text(receipt.request.disciplineId, 'receipt.request.disciplineId');
             if (receipt.request.weaponItemId !== undefined) Technique.text(receipt.request.weaponItemId, 'receipt.request.weaponItemId');
             if (receipt.request.utilitySelections !== undefined) {
                 if (!receipt.request.utilitySelections || typeof receipt.request.utilitySelections !== 'object' || Array.isArray(receipt.request.utilitySelections)) throw new Error('receipt.request.utilitySelections must be an object keyed by effect ID.');
@@ -345,7 +346,39 @@ class TechniqueService {
                 if (change.provenance !== undefined) Technique.normalizeProvenance(change.provenance);
             }
         }
+        if (receipt.request.questReward !== undefined || receipt.questRewardResult !== undefined) {
+            if (!['learn', 'improve'].includes(receipt.kind) || !receipt.request.questReward || !receipt.questRewardResult) throw new Error('Quest technique receipts require both original quest authorization and immutable result.');
+            const q = receipt.request.questReward;
+            Technique.assertKeys(q, ['questId', 'benefitId', 'requestFingerprint', 'rewardType', 'promise'], 'receipt.request.questReward');
+            for (const key of ['questId', 'benefitId', 'requestFingerprint', 'rewardType']) Technique.text(q[key], `receipt.request.questReward.${key}`);
+            const Rewards = require('./QuestTechniqueRewards.js');
+            Technique.assertKeys(q.promise, ['type', 'targetId', 'prepared'], 'receipt.request.questReward.promise');
+            const promised = Rewards.normalize({ id: q.benefitId, label: receipt.questRewardResult.display.label, ...q.promise });
+            if (promised.type !== q.rewardType || promised.targetId !== receipt.techniqueId || Rewards.requestFingerprint(promised) !== q.requestFingerprint || (receipt.kind === 'learn') !== (q.rewardType === 'technique-learn')) throw new Error('receipt.request.questReward identity/fingerprint differs from its original promise; restore the matching receipt.');
+            const result = require('./QuestRewardResults.js').normalize(receipt.questRewardResult, { questId: q.questId, benefitId: q.benefitId, actorId: receipt.actorId, type: q.rewardType, requestFingerprint: q.requestFingerprint });
+            if (result.operation.domain !== 'technique' || result.operation.operationId !== receipt.operationId || result.display.technique.id !== receipt.techniqueId) throw new Error('Quest technique result does not match its authoritative operation.');
+            if (receipt.kind === 'improve' && (receipt.evidenceIds.length || receipt.request.evidenceIds.length)) throw new Error('Quest upgrades cannot invent or consume unrelated evidence.');
+            const expectedOperation = Rewards.operationId({ id: q.questId }, { id: q.benefitId }, { id: receipt.actorId });
+            if (receipt.operationId !== expectedOperation) throw new Error('Quest technique receipt operationId must encode its exact quest, benefit and actor tuple.');
+            if (receipt.kind === 'improve') {
+                if (!same(result.display.technique.after, receipt.request.mechanics) || !result.display.technique.before) throw new Error('Quest upgrade receipt requires its immutable matching before/after mechanics.');
+                const before = result.display.technique.before;
+                const p = promised.prepared;
+                if (p.mode === 'managed-step') {
+                    if (!same(receipt.request.improvement, p.improvement) || !before.balance || before.balance.policy.digest !== p.policyDigest || before.balance.schemaVersion !== p.recipeSchemaVersion || Rewards.recipeFingerprint(before) !== p.recipeFingerprint) throw new Error('Quest upgrade receipt differs from its authorized saved policy/step/component.');
+                    const expected = Technique.normalizeRevision(BalancePolicy.compilePersonalImprovement({ learned: { mechanics: before }, proposal: p.improvement }));
+                    if (!same(expected, receipt.request.mechanics)) throw new Error('Quest upgrade receipt mechanics do not represent exactly one additional promised step.');
+                } else if (Rewards.fingerprint(before) !== p.baseFingerprint || !same(Rewards.customRevision(before, p.customChange), receipt.request.mechanics)) throw new Error('Quest custom upgrade receipt does not match its exact base and verifiable beneficial change.');
+            }
+
+        }
+        if (receipt.kind === 'learn') {
+            Technique.assertKeys(receipt.request, ['kind', 'actorId', 'techniqueId', 'disciplineId', 'definitionRevision', 'questReward'], 'receipt.request');
+            if (receipt.request.disciplineId !== undefined) Technique.text(receipt.request.disciplineId, 'receipt.request.disciplineId');
+            if (receipt.request.definitionRevision !== undefined) definitions.get(receipt.techniqueId).getRevision(Technique.number(receipt.request.definitionRevision, 'receipt.request.definitionRevision', { integer: true, minimum: 1 }));
+        }
         if (receipt.kind === 'improve') {
+            Technique.assertKeys(receipt.request, ['kind', 'actorId', 'techniqueId', 'mechanics', 'evidenceIds', 'provenance', 'improvement', 'rebalance', 'personalReset', 'questReward'], 'receipt.request');
             Technique.normalizeRevision(receipt.request.mechanics);
             Technique.normalizeProvenance(receipt.request.provenance);
             if (receipt.request.personalReset !== undefined) {
@@ -358,9 +391,10 @@ class TechniqueService {
                 if (!same({ ...receipt.request.mechanics, revision: reset.targetDefinitionRevision }, definitions.get(receipt.techniqueId).getRevision(reset.targetDefinitionRevision))) throw new Error('Receipt personal reset mechanics differ from the selected catalogue revision.');
             }
             if (receipt.request.improvement !== undefined) {
-                Technique.assertKeys(receipt.request.improvement, ['stepId', 'reason'], 'receipt.request.improvement');
+                Technique.assertKeys(receipt.request.improvement, ['stepId', 'effectId', 'reason'], 'receipt.request.improvement');
                 Technique.text(receipt.request.improvement.stepId, 'receipt.request.improvement.stepId');
                 if (receipt.request.improvement.reason !== undefined) Technique.text(receipt.request.improvement.reason, 'receipt.request.improvement.reason');
+                if (receipt.request.improvement.effectId !== undefined) Technique.text(receipt.request.improvement.effectId, 'receipt.request.improvement.effectId');
             }
             if (receipt.request.rebalance !== undefined) {
                 if (receipt.request.improvement !== undefined) throw new Error('A receipt cannot combine improvement and rebalance requests.');
@@ -627,7 +661,7 @@ class TechniqueService {
             if (raw.id !== undefined && raw.id !== existing.id) throw new Error(`discipline.id ${raw.id} conflicts with canonical discipline ${existing.id} for title "${raw.name}". Reuse the canonical discipline ID without a new candidateDiscipline; existing draft identities cannot be rewritten.`);
             return clone(existing);
         }
-        const id = raw.id ?? IdGenerator.nextNamed('discipline', raw.name);
+        const id = require('./RewardIdAllocator.js').discipline(raw.name, catalogue, raw.id);
         if (catalogue.has(id)) throw new Error(`discipline.name "${raw.name}" derives occupied ID ${id}, which belongs to "${catalogue.get(id).name}". Reuse the existing canonical discipline if appropriate, or choose a distinct title; its saved ID and references cannot be overwritten.`);
         const value = Technique.normalizeDiscipline({ ...raw, id });
         IdGenerator.register('discipline', value.id);
@@ -753,7 +787,7 @@ class TechniqueService {
                         for (const [grantIndex, rawOption] of (Array.isArray(techniqueEntries) ? techniqueEntries : []).entries()) {
                             if (statusIssues.full) break;
                             try {
-                                Technique.assertKeys(rawOption, ['id', 'techniqueId', 'definitionRevision', 'candidate', 'candidateDiscipline', 'provenance'], `ability status ${statusId} techniqueEntries[${grantIndex}]`);
+                                Technique.assertKeys(rawOption, ['id', 'techniqueId', 'disciplineId', 'definitionRevision', 'candidate', 'candidateDiscipline', 'provenance'], `ability status ${statusId} techniqueEntries[${grantIndex}]`);
                                 const option = clone(rawOption);
                                 let proposedDiscipline = null;
                                 if (option.candidateDiscipline) {
@@ -764,7 +798,7 @@ class TechniqueService {
                                 }
                                 if (option.candidate) {
                                     this.#assertCandidateAuthoring(option.candidate);
-                                    option.candidate.id ??= IdGenerator.next('technique', option.candidate.name);
+                                    option.candidate.id ??= require('./RewardIdAllocator.js').allocate('technique', 'technique');
                                     if (proposedDiscipline && option.candidate.disciplineId !== undefined && option.candidate.disciplineId !== proposedDiscipline.id) throw new Error('Technique candidate and proposed discipline IDs disagree. Reuse an existing candidate.disciplineId without candidateDiscipline, or omit disciplineId when proposing its sibling candidateDiscipline.');
                                     option.candidate.disciplineId ??= proposedDiscipline?.id;
                                     option.candidate.provenance ??= { kind: 'generation', reason: `Attached to ${ability.name}` };
@@ -783,7 +817,9 @@ class TechniqueService {
                                     definition = this.#findEquivalentIn(definitions, candidate) ?? candidate;
                                 }
                                 if (!definition) throw new Error(`Unknown attached technique ${option.techniqueId ?? option.candidate?.id}. Use an existing catalogue techniqueId, or provide a complete new candidate instead of the reference.`);
-                                if (!disciplines.has(definition.disciplineId) && proposedDiscipline?.id !== definition.disciplineId) throw new Error(`Missing discipline ${definition.disciplineId} for attached technique. ${this.availableDisciplineIds(disciplines)} A new candidate needs an existing catalogue disciplineId or sibling candidateDiscipline; an existing definition with a missing discipline needs catalogue repair.`);
+                                const chosenId = option.disciplineId ?? proposedDiscipline?.id ?? definition.disciplineId;
+                                if (!disciplines.has(chosenId) && proposedDiscipline?.id !== chosenId) throw new Error(`Missing discipline ${chosenId} for attached technique. ${this.availableDisciplineIds(disciplines)} A new candidate needs an existing catalogue disciplineId or sibling candidateDiscipline; an existing definition with a missing discipline needs catalogue repair.`);
+                                if (!definition.disciplineIds.includes(chosenId)) definition = new Technique({ ...definition.toJSON(), disciplineIds: [...definition.disciplineIds, chosenId] });
                                 option.techniqueId = definition.id;
                                 const revision = definition.getRevision(option.definitionRevision);
                                 option.definitionRevision = revision.revision;
@@ -796,12 +832,14 @@ class TechniqueService {
                                 candidateDefinitions.set(definition.id, definition);
                                 checks.capture(() => this.#validateRequirementReferences([...revision.acquisitionRequirements, ...revision.useRequirements], candidateDisciplines, candidateDefinitions));
                                 checks.throwIfAny();
-                                const grant = { id: option.id ?? `status_grant:${statusId}:${grantIndex}`, sourceStatusId: statusId, techniqueId: definition.id, definitionRevision: revision.revision, ...(option.provenance ? { provenance: Technique.normalizeProvenance(option.provenance) } : {}) };
+                                const grant = { id: option.id ?? `status_grant:${statusId}:${grantIndex}`, sourceStatusId: statusId, techniqueId: definition.id,
+                                    ...(option.disciplineId ? { disciplineId: chosenId } : {}), definitionRevision: revision.revision,
+                                    ...(option.provenance ? { provenance: Technique.normalizeProvenance(option.provenance) } : {}) };
                                 option.id = grant.id;
                                 grants.push(grant);
                                 canonicalEntries.push(option);
                                 if (proposedDiscipline) disciplines.set(proposedDiscipline.id, proposedDiscipline);
-                                if (!definitions.has(definition.id)) definitions.set(definition.id, definition);
+                                definitions.set(definition.id, definition);
                             } catch (cause) {
                                 statusIssues.add(withValidationContext(cause, `techniqueEntries[${grantIndex}]`));
                             }
@@ -918,13 +956,15 @@ class TechniqueService {
         for (const effect of effects) for (const grant of Technique.normalizeStatusGrants(effect.techniqueGrants ?? [], effect.id)) {
             if (ids.has(grant.id)) throw new Error(`Duplicate active status technique grant ${grant.id}.`);
             ids.add(grant.id);
-            this.#requireDefinition(grant.techniqueId).getRevision(grant.definitionRevision);
+            const definition = this.#requireDefinition(grant.techniqueId);
+            definition.getRevision(grant.definitionRevision);
+            if (grant.disciplineId && !definition.disciplineIds.includes(grant.disciplineId)) throw new Error(`Status grant ${grant.id} discipline ${grant.disciplineId} is not associated with technique ${definition.id}. Repair the grant or technique membership.`);
         }
         return true;
     }
 
     static #findEquivalentIn(definitions, candidate) {
-        const matches = [...definitions.values()].filter(value => value.disciplineId === candidate.disciplineId
+        const matches = [...definitions.values()].filter(value => value.disciplineIds.includes(candidate.disciplineId)
             && value.semanticKey === candidate.semanticKey);
         if (matches.length > 1) throw new Error(`Technique semantic identity ${candidate.disciplineId}:${candidate.semanticKey} matches multiple saved definitions (${matches.map(value => value.id).join(', ')}). Reference the intended exact techniqueId instead of proposing a candidate with this semantic identity.`);
         return matches[0] ?? null;
@@ -1019,8 +1059,10 @@ class TechniqueService {
                 if (grant.sourceStatusId !== status.id) throw new Error(`Status grant ${grant.id} has an invalid source status.`);
                 const definition = this.#requireDefinition(grant.techniqueId);
                 definition.getRevision(grant.definitionRevision);
-                const discipline = this.#disciplines.get(definition.disciplineId);
-                if (!discipline) throw new Error(`Unknown discipline ${definition.disciplineId}. ${this.availableDisciplineIds()}`);
+                const disciplineId = grant.disciplineId ?? definition.disciplineId;
+                if (!definition.disciplineIds.includes(disciplineId)) throw new Error(`Status grant ${grant.id} names discipline ${disciplineId}, which is not associated with technique ${definition.id}. Repair the grant or technique membership.`);
+                const discipline = this.#disciplines.get(disciplineId);
+                if (!discipline) throw new Error(`Unknown discipline ${disciplineId}. ${this.availableDisciplineIds()}`);
                 if (!access.has(discipline.id)) access.set(discipline.id, {
                     id: discipline.id, name: discipline.name, description: discipline.description,
                     sourceKind: 'ability_status', sourceId: `status:${actor.id}:${grant.id}`,
@@ -1207,7 +1249,7 @@ class TechniqueService {
             let selectedSourceId = null;
             let blockers = [];
             try { selectedSourceId = this.#chooseSource(sources).sourceId; blockers = sources.find(source => source.sourceId === selectedSourceId).blockers; } catch (error) { blockers = [error.message]; }
-            return { techniqueId, ...this.getIcon(techniqueId), name: definition.name, description: definition.description, shortDescription: definition.shortDescription, disciplineId: definition.disciplineId, disciplineName: discipline.name, learned: sources.some(source => source.sourceKind === 'learned'), ...(balanceImprovements ? { balanceImprovements } : {}), sources, selectedSourceId, available: selectedSourceId !== null && blockers.length === 0, blockers };
+            return { techniqueId, ...this.getIcon(techniqueId), name: definition.name, description: definition.description, shortDescription: definition.shortDescription, disciplineId: definition.disciplineId, disciplineIds: [...definition.disciplineIds], disciplineName: discipline.name, learned: sources.some(source => source.sourceKind === 'learned'), ...(balanceImprovements ? { balanceImprovements } : {}), sources, selectedSourceId, available: selectedSourceId !== null && blockers.length === 0, blockers };
         }).filter(entry => includeBlocked || entry.available);
     }
 
@@ -1227,13 +1269,13 @@ class TechniqueService {
         return accessible;
     }
 
-    static getPromptContext(actors) {
+    static getPromptContext(actors, { includeSummonActors = true } = {}) {
         const Utility = require('./TechniqueUtilityEffects.js');
-        return actorList(actors).filter(Boolean).map(actor => ({ actorId: actor.id, actorName: actor.name, chargeItems: actor.getInventoryItems().filter(item => item.chargePool && !item.hiddenFromPlayer).map(item => ({ itemId: item.id, name: item.name, chargePool: item.chargePool, equipped: actor.hasEquippedThing(item.id) })), weaponItems: Object.values(actor.getGear()).filter(slot => slot.slotType === 'weapon' && slot.item && !slot.item.hiddenFromPlayer).map(slot => ({ itemId: slot.item.id, name: slot.item.name, level: slot.item.level, rarity: slot.item.rarity, chargePool: slot.item.chargePool })), utilityContext: Utility.getPromptContext(actor), formulaVariables: TechniqueFormulaVariables.catalog(actor), balanceAuthoring: BalancePolicy.getAuthoringContext({ actor }), disciplineAccess: this.getEffectiveDisciplineAccess(actor), techniques: this.getAvailable(actor, { includeBlocked: true }) }));
+        return actorList(actors).filter(Boolean).map(actor => ({ actorId: actor.id, actorName: actor.name, chargeItems: actor.getInventoryItems().filter(item => item.chargePool && !item.hiddenFromPlayer).map(item => ({ itemId: item.id, name: item.name, chargePool: item.chargePool, equipped: actor.hasEquippedThing(item.id) })), weaponItems: Object.values(actor.getGear()).filter(slot => slot.slotType === 'weapon' && slot.item && !slot.item.hiddenFromPlayer).map(slot => ({ itemId: slot.item.id, name: slot.item.name, level: slot.item.level, rarity: slot.item.rarity, chargePool: slot.item.chargePool })), utilityContext: Utility.getPromptContext(actor, { includeSummonActors }), formulaVariables: TechniqueFormulaVariables.catalog(actor), balanceAuthoring: BalancePolicy.getAuthoringContext({ actor }), disciplineAccess: this.getEffectiveDisciplineAccess(actor), techniques: this.getAvailable(actor, { includeBlocked: true }) }));
     }
 
-    static getCompactPromptContext(actors) {
-        return require('./TechniquePromptContext.js').compactTechniquePromptContext(this.getPromptContext(actors));
+    static getCompactPromptContext(actors, options) {
+        return require('./TechniquePromptContext.js').compactTechniquePromptContext(this.getPromptContext(actors, { includeSummonActors: !options?.startingTechniqueSources }), options);
     }
 
     static #assertAcquisition(actor, definition, revision, provenance, discipline = this.#disciplines.get(definition.disciplineId), catalogs = {}, { startingAcquisition = false, establishDisciplineAccess = false } = {}) {
@@ -1286,39 +1328,178 @@ class TechniqueService {
         return clone(receipt);
     }
 
-    static learn({ operationId, actor, techniqueId, definitionRevision, provenance, candidate, candidateDiscipline, origin = 'automatic', establishDisciplineAccess = false }) {
+    /** Materialize an offer without installing definitions or changing actor state. */
+    static prepareQuestLearning({ actor, techniqueId, disciplineId, definitionRevision, candidate, candidateDiscipline, disciplines = this.#disciplines, definitions = this.#definitions }) {
+        this.#assertActor(actor);
+        const disciplineMap = disciplines instanceof Map ? new Map(disciplines) : new Map(disciplines.map(value => [value.id, value]));
+        const definitionMap = new Map([...(definitions instanceof Map ? definitions : definitions.map(value => [value.id, value]))].map(([id, value]) => [id, value instanceof Technique ? value : new Technique(value)]));
+        ({ candidate, candidateDiscipline } = this.#resolveCandidateDiscipline(candidate, candidateDiscipline, disciplineMap));
+        let definition = techniqueId ? definitionMap.get(techniqueId) : null;
+        if (candidate) {
+            this.#assertCandidateAuthoring(candidate);
+            if (candidate.id) require('./RewardIdAllocator.js').reserve(candidate.id, 'technique');
+            const materialized = new Technique(BalancePolicy.materializeDefinition({ ...candidate, id: candidate.id || require('./RewardIdAllocator.js').allocate('technique', 'technique') }, { actor, origin: 'automatic' }));
+            const equivalent = this.#findEquivalentIn(definitionMap, materialized);
+            const byId = definitionMap.get(materialized.id);
+            if (byId && !same(byId.toJSON({ includePresentation: false }), materialized.toJSON({ includePresentation: false }))) throw new Error(`candidate.id ${materialized.id} conflicts with installed mechanics; reference the existing exact techniqueId or prepare a distinct candidate.`);
+            if (techniqueId && techniqueId !== (definition ?? equivalent ?? materialized).id) throw new Error('candidate and techniqueId select different targets; choose exactly one canonical target.');
+            definition = definition ?? equivalent ?? materialized;
+        }
+        if (!definition) throw new Error(`technique-learn.targetId ${techniqueId || '(missing)'} does not resolve; select a catalogue technique or supply a detached candidate.`);
+        const chosenId = disciplineId ?? candidateDiscipline?.id ?? candidate?.disciplineId ?? definition.disciplineId;
+        const discipline = disciplineMap.get(chosenId) ?? candidateDiscipline;
+        if (!discipline || discipline.id !== chosenId) throw new Error(`technique-learn references missing discipline ${chosenId}; select an existing parent or declare candidateDiscipline.`);
+        if (!definition.disciplineIds.includes(chosenId)) definition = new Technique({ ...definition.toJSON(), disciplineIds: [...definition.disciplineIds, chosenId] });
+        const revision = definition.getRevision(definitionRevision);
+        const catalogs = { disciplines: new Map([...disciplineMap, [discipline.id, discipline]]), definitions: new Map([...definitionMap, [definition.id, definition]]) };
+        this.#validateQuestMechanics(actor, revision, catalogs);
+        return { definition: definition.toJSON(), discipline: clone(discipline), revision, ...(!this.#definitions.has(definition.id) ? { candidate: definition.toJSON() } : {}), ...(!this.#disciplines.has(discipline.id) ? { candidateDiscipline: clone(discipline) } : {}) };
+    }
+
+    static #validateQuestMechanics(actor, revision, catalogs = {}) {
+        const disciplines = catalogs.disciplines ?? this.#disciplines;
+        const definitions = catalogs.definitions ?? this.#definitions;
+        this.#validateRequirementReferences([...revision.acquisitionRequirements, ...revision.useRequirements], disciplines, definitions);
+        Technique.validateRevisionAmounts(revision, actor, 'quest reward mechanics');
+        this.#costs(actor, revision.costs, 'quest reward costs', { requireAffordable: false });
+        this.#costs(actor, revision.failureCosts ?? [], 'quest reward failure costs', { requireAffordable: false });
+        for (const effect of revision.effects) for (const grant of effect.status?.techniqueGrants ?? []) {
+            const target = definitions.get(grant.techniqueId);
+            if (!target) throw new Error(`quest reward effects reference missing technique ${grant.techniqueId}; choose an installed exact technique ID.`);
+            target.getRevision(grant.definitionRevision);
+        }
+    }
+
+    /** Fresh eligibility only. Quest adapter checks immutable receipts before invoking this. */
+    static validateQuestReward({ actor, entry }) {
+        this.#assertActor(actor);
+        const Rewards = require('./QuestTechniqueRewards.js');
+        const normalized = Rewards.normalize(entry);
+        const p = normalized.prepared;
+        let definition = this.#definitions.get(normalized.targetId);
+        const candidate = p.candidate ? new Technique(p.candidate) : null;
+        if (candidate && definition && !same(candidate.toJSON({ includePresentation: false }), definition.toJSON({ includePresentation: false }))) throw new Error(`Quest reward ${entry.id}: prepared.candidate conflicts with catalogue identity ${entry.targetId}; reconcile the promised definition explicitly.`);
+        if (!definition && candidate) {
+            const equivalent = this.#findEquivalent(candidate);
+            if (equivalent && equivalent.id !== candidate.id) throw new Error(`Quest reward ${entry.id}: promised candidate ${candidate.id} now conflicts with semantic identity ${equivalent.id}; review the pending reward.`);
+            definition = candidate;
+        }
+        if (!definition || (entry.type === 'technique-upgrade' && definition.disciplineId !== p.disciplineId)) throw new Error(`Quest reward ${entry.id}: target ${entry.targetId} or its pinned discipline is missing/changed; restore the promised canonical target.`);
+        let discipline = this.#disciplines.get(p.disciplineId);
+        if (p.candidateDiscipline && discipline && !same(discipline, p.candidateDiscipline)) throw new Error(`Quest reward ${entry.id}: prepared.candidateDiscipline conflicts with installed ${p.disciplineId}; review this promise.`);
+        discipline ??= p.candidateDiscipline;
+        if (!discipline) throw new Error(`Quest reward ${entry.id}: discipline ${p.disciplineId} is missing; restore the promised discipline.`);
+        const catalogs = { disciplines: new Map([...this.#disciplines, [discipline.id, discipline]]), definitions: new Map([...this.#definitions, [definition.id, definition]]) };
+        this.#validateRequirementReferences(discipline.accessRequirements, catalogs.disciplines, catalogs.definitions);
+        let revision, learned;
+        if (entry.type === 'technique-learn') {
+            revision = definition.getRevision(p.definitionRevision);
+            if (Rewards.fingerprint(revision) !== p.mechanicsFingerprint) throw new Error(`Quest reward ${entry.id}: pinned mechanics changed; restore the original revision or explicitly reprepare the unapplied reward.`);
+            learned = actor.techniques.find(row => row.techniqueId === entry.targetId) ?? null;
+        } else {
+            ({ revision, learned } = Rewards.resolveUpgrade(actor, normalized));
+            for (const receipt of this.#receipts.values()) if (receipt.kind === 'improve' && receipt.actorId === actor.id && receipt.techniqueId === entry.targetId && (receipt.request.personalReset || receipt.request.rebalance) && receipt.request.mechanics.revision > p.personalRevision) throw new Error(`Quest reward ${entry.id}: target was reset/rebalanced after preparation; review and reprepare the pending upgrade.`);
+        }
+        this.#validateQuestMechanics(actor, revision, catalogs);
+        // Acquisition requirements are intentionally not evaluated. Use-time gates remain in mechanics.
+        return { entry: normalized, definition, discipline, revision, learned, catalogs };
+    }
+
+    /** Server-only quest transaction. The canonical completed quest is the authorization. */
+    static applyQuestReward({ actor, quest, entry }) {
+        this.#assertActor(actor);
+        if (require('./Globals.js').currentPlayer !== actor) throw new Error('Technique quest rewards require the canonical current player.');
+        if (!quest || typeof actor.getQuestById !== 'function' || actor.getQuestById(quest.id) !== quest || !quest.completed) throw new Error('Technique quest reward requires the canonical player-owned completed quest.');
+        const Rewards = require('./QuestTechniqueRewards.js');
+        const normalized = Rewards.normalize(entry);
+        const persisted = quest.rewardBenefits.find(value => value.id === normalized.id);
+        if (!persisted || Rewards.requestFingerprint(persisted) !== Rewards.requestFingerprint(normalized)) throw new Error(`Quest reward ${normalized.id} does not match the persisted authorized promise.`);
+        const replay = Rewards.getReceipt(normalized, { player: actor, quest, techniqueService: this });
+        if (replay) return replay;
+        // A living recipient may receive knowledge while unable to execute a technique.
+        if (actor.isDead || actor.health <= 0) throw new Error(`Quest reward ${entry.id} requires a living player; restore the recipient before retrying.`);
+        const plan = this.validateQuestReward({ actor, entry: normalized });
+        const operationId = Rewards.operationId(quest, normalized, actor);
+        const source = Technique.normalizeProvenance({ kind: 'story', sourceId: quest.id, reason: `Completion of quest "${quest.name}" grants ${normalized.label}.`, worldMinute: worldMinute(), operationId });
+        const beforeEntries = actor.techniques;
+        const beforeAccess = actor.disciplineAccess;
+        const entries = clone(beforeEntries);
+        const alreadyLearned = Boolean(plan.learned);
+        let learned = entries.find(value => value.techniqueId === entry.targetId);
+        let before = null;
+        if (entry.type === 'technique-learn') {
+            if (!learned) { learned = this.#learnedEntry(actor, plan.definition, plan.revision, source); entries.push(learned); }
+        } else {
+            before = clone(learned.mechanics);
+            learned.revisionHistory.push(before);
+            learned.personalRevision = plan.revision.revision;
+            learned.mechanics = clone(plan.revision);
+        }
+        const grant = this.#learningDisciplineGrant(actor, plan.definition, plan.discipline, source, operationId);
+        const changed = entry.type === 'technique-upgrade' || !alreadyLearned;
+        const outcome = !changed && !grant ? 'already-satisfied' : 'applied';
+        const summary = entry.type === 'technique-upgrade' ? `Upgraded ${plan.definition.name}${normalized.prepared.improvement ? ` (${normalized.prepared.improvement.stepId})` : ''}` : alreadyLearned ? `Already learned ${plan.definition.name}${grant ? `; ${plan.discipline.name} discipline access granted` : ''}` : `Learned ${plan.definition.name}; ${plan.discipline.name} discipline access established`;
+        const result = require('./QuestRewardResults.js').normalize({ version: 1, benefitId: entry.id, type: entry.type, questId: quest.id, actorId: actor.id, requestFingerprint: Rewards.requestFingerprint(normalized), operation: { domain: 'technique', operationId }, outcome, display: { label: normalized.label, summary, domainOutcome: entry.type === 'technique-upgrade' ? 'improved' : alreadyLearned ? 'already-learned' : 'learned', technique: { id: entry.targetId, name: plan.definition.name, disciplineId: plan.discipline.id, disciplineName: plan.discipline.name, disciplineAccessAdded: Boolean(grant), alreadyLearned, catalogueInstalled: !this.#definitions.has(entry.targetId), ...(before ? { before } : {}), after: clone(learned.mechanics), ...(normalized.prepared.improvement ? { improvement: normalized.prepared.improvement } : {}) }, refresh: { techniques: true, catalogue: !this.#definitions.has(entry.targetId), actorIds: [actor.id] } } });
+        const questReward = { questId: quest.id, benefitId: entry.id, requestFingerprint: result.requestFingerprint, rewardType: entry.type, promise: { type: normalized.type, targetId: normalized.targetId, prepared: clone(normalized.prepared) } };
+        const kind = entry.type === 'technique-learn' ? 'learn' : 'improve';
+        const request = { kind, actorId: actor.id, techniqueId: entry.targetId, questReward, ...(kind === 'learn' ? { definitionRevision: normalized.prepared.definitionRevision } : { mechanics: clone(plan.revision), evidenceIds: [], provenance: source, ...(normalized.prepared.improvement ? { improvement: clone(normalized.prepared.improvement) } : {}) }) };
+        const receipt = { operationId, kind, actorId: actor.id, techniqueId: entry.targetId, committed: true, worldMinute: worldMinute(), request, display: this.#displaySnapshot(actor, plan.definition), techniqueChanges: changed ? [{ kind: kind === 'learn' ? 'learned' : 'improved', actorId: actor.id, techniqueId: entry.targetId, definitionRevision: learned.definitionRevision, personalRevision: learned.personalRevision, provenance: source }] : [], ...(kind === 'improve' ? { evidenceIds: [] } : {}), questRewardResult: result };
+        this.#normalizeReceipt(receipt, plan.catalogs.definitions);
+        // Prepare all potentially throwing validation before any state write. Rollback covers all actor writes.
+        try {
+            if (grant) actor.setDisciplineAccess([...beforeAccess, grant]);
+            if (changed) actor.setTechniques(entries);
+        } catch (cause) {
+            const failures = [];
+            try { actor.setTechniques(beforeEntries); } catch (rollback) { failures.push(rollback); }
+            try { actor.setDisciplineAccess(beforeAccess); } catch (rollback) { failures.push(rollback); }
+            if (failures.length) throw new AggregateError([cause, ...failures], `Quest reward ${entry.id} rollback failed; do not retry until the character is repaired.`, { cause });
+            throw cause;
+        }
+        if (!this.#disciplines.has(plan.discipline.id)) this.#disciplines.set(plan.discipline.id, clone(plan.discipline));
+        if (!this.#definitions.has(plan.definition.id)) this.#definitions.set(plan.definition.id, plan.definition);
+        else if (entry.type === 'technique-learn' && !plan.definition.disciplineIds.includes(plan.discipline.id)) this.#definitions.set(plan.definition.id,
+            new Technique({ ...plan.definition.toJSON(), disciplineIds: [...plan.definition.disciplineIds, plan.discipline.id] }));
+        this.#receipts.set(operationId, receipt);
+        // Quest completion owns announcements; independent learning observers are not invoked here.
+        return clone(receipt);
+    }
+
+    static learn({ operationId, actor, techniqueId, disciplineId, definitionRevision, provenance, candidate, candidateDiscipline, origin = 'automatic', establishDisciplineAccess = false }) {
         this.#assertActor(actor);
         techniqueId ??= candidate?.id;
-        const request = { kind: 'learn', actorId: actor.id, techniqueId, ...(definitionRevision !== undefined ? { definitionRevision } : {}) };
+        const request = { kind: 'learn', actorId: actor.id, techniqueId, ...(disciplineId ? { disciplineId } : {}), ...(definitionRevision !== undefined ? { definitionRevision } : {}) };
         const replay = this.#checkOperation(operationId, request);
         if (replay) return replay;
         if (typeof establishDisciplineAccess !== 'boolean') throw new TypeError('Learning establishDisciplineAccess must be a trusted boolean.');
         ({ candidate, candidateDiscipline } = this.#resolveCandidateDiscipline(candidate, candidateDiscipline));
         const known = this.#definitions.get(techniqueId) ?? (candidate && this.#findEquivalent(candidate));
         const staged = candidate && !known ? new Technique(BalancePolicy.materializeDefinition(candidate, { actor, origin })) : null;
-        const definition = known ?? (staged && (this.#findEquivalent(staged) ?? staged));
+        let definition = known ?? (staged && (this.#findEquivalent(staged) ?? staged));
         if (!definition) throw new Error(`Unknown technique ${techniqueId}.`);
         const stagedDiscipline = candidateDiscipline;
-        if (stagedDiscipline && stagedDiscipline.id !== definition.disciplineId) throw new Error('Candidate discipline does not match the teaching candidate.');
-        const discipline = this.#disciplines.get(definition.disciplineId) ?? stagedDiscipline;
-        if (!discipline) throw new Error(`Unknown discipline ${definition.disciplineId}. ${this.availableDisciplineIds()}`);
+        const chosenId = disciplineId ?? stagedDiscipline?.id ?? candidate?.disciplineId ?? (!establishDisciplineAccess
+            ? definition.disciplineIds.find(id => { const value = this.#disciplines.get(id); return value && !this.#disciplineErrors(actor, value).length; }) : null) ?? definition.disciplineId;
+        const discipline = this.#disciplines.get(chosenId) ?? stagedDiscipline;
+        if (!discipline || discipline.id !== chosenId) throw new Error(`Unknown discipline ${chosenId}. ${this.availableDisciplineIds()}`);
         if (stagedDiscipline && this.#disciplines.has(stagedDiscipline.id) && !same(stagedDiscipline, discipline)) throw new Error('Teaching cannot overwrite an existing discipline.');
+        if (!definition.disciplineIds.includes(chosenId)) definition = new Technique({ ...definition.toJSON(), disciplineIds: [...definition.disciplineIds, chosenId] });
         const revision = definition.getRevision(definitionRevision);
         const source = Technique.normalizeProvenance(provenance);
         this.#assertAcquisition(actor, definition, revision, source, discipline, {}, { establishDisciplineAccess });
         const existing = actor.techniques.find(entry => entry.techniqueId === definition.id);
         const entry = existing ?? this.#learnedEntry(actor, definition, revision, source);
-        const disciplineGrant = !existing && establishDisciplineAccess
+        const disciplineGrant = establishDisciplineAccess
             ? this.#learningDisciplineGrant(actor, definition, discipline, source, operationId) : null;
         const receipt = { operationId, kind: 'learn', actorId: actor.id, techniqueId: definition.id, worldMinute: worldMinute(), committed: true, request, display: this.#displaySnapshot(actor, definition), techniqueChanges: existing ? [] : [{ kind: 'learned', actorId: actor.id, techniqueId: definition.id, definitionRevision: entry.definitionRevision, personalRevision: entry.personalRevision }] };
         if (!this.#disciplines.has(discipline.id)) IdGenerator.register('discipline', discipline.id);
         if (!this.#definitions.has(definition.id)) IdGenerator.register('technique', definition.id);
-        if (!existing) {
+        if (!existing || disciplineGrant) {
             const previous = actor.techniques;
             const previousAccess = actor.disciplineAccess;
             try {
                 if (disciplineGrant) actor.setDisciplineAccess([...previousAccess, disciplineGrant]);
-                actor.setTechniques([...previous, entry]);
+                if (!existing) actor.setTechniques([...previous, entry]);
             } catch (cause) {
                 const failures = [];
                 try { actor.setTechniques(previous); } catch (rollback) { failures.push(rollback); }
@@ -1330,7 +1511,7 @@ class TechniqueService {
         // All validation and potentially throwing actor writes complete
         // before installing the staged world records and immutable receipt.
         if (!this.#disciplines.has(discipline.id)) this.#disciplines.set(discipline.id, discipline);
-        if (!this.#definitions.has(definition.id)) this.#definitions.set(definition.id, definition);
+        this.#definitions.set(definition.id, definition);
         this.#receipts.set(operationId, receipt);
         return this.#publishReceipt(receipt);
     }
@@ -1362,10 +1543,13 @@ class TechniqueService {
                 if (definition && candidate && !same(definition.toJSON({ includePresentation: false }), candidate.toJSON({ includePresentation: false }))) throw new Error('Initial generation cannot overwrite a catalogue definition.');
                 if (!definition && candidate) definition = this.#findEquivalentIn(definitions, candidate) ?? candidate;
                 if (!definition) throw new Error(`Unknown initial technique ${requestedId}.`);
-                const discipline = disciplines.get(definition.disciplineId) ?? proposed;
-                if (!discipline || discipline.id !== definition.disciplineId) throw new Error(`Missing initial discipline ${definition.disciplineId}. ${this.availableDisciplineIds(disciplines)}`);
+                const chosenDisciplineId = options.disciplineId ?? proposed?.id ?? rawCandidate?.disciplineId ?? definition.disciplineId;
+                const discipline = disciplines.get(chosenDisciplineId) ?? proposed;
+                if (!discipline || discipline.id !== chosenDisciplineId) throw new Error(`Missing initial discipline ${chosenDisciplineId}. ${this.availableDisciplineIds(disciplines)}`);
                 if (proposed && !same(proposed, discipline)) throw new Error('Initial generation cannot overwrite a discipline.');
-                if (ids.has(definition.id)) throw new Error(`Duplicate initial technique ${definition.id} for ${actor.name}.`);
+                if (!definition.disciplineIds.includes(chosenDisciplineId)) {
+                    definition = new Technique({ ...definition.toJSON(), disciplineIds: [...definition.disciplineIds, chosenDisciplineId] });
+                }
                 ids.add(definition.id);
                 const revision = definition.getRevision(options.definitionRevision);
                 const provenance = Technique.normalizeProvenance(options.provenance);
@@ -1396,8 +1580,7 @@ class TechniqueService {
                 const entry = existing ?? this.#learnedEntry(actor, definition, revision, provenance);
                 if (!existing) entries.push(entry);
                 const learnId = `${operationId}:learn:${definition.id}`;
-                if (receipts.has(learnId)) throw new Error(`Initial learning operation ${learnId} is already committed without completion.`);
-                receipts.set(learnId, { operationId: learnId, kind: 'learn', actorId: actor.id, techniqueId: definition.id, worldMinute: worldMinute(), committed: true, display: this.#displaySnapshot(actor, definition), request: { kind: 'learn', actorId: actor.id, techniqueId: definition.id }, techniqueChanges: existing ? [] : [{ kind: 'learned', actorId: actor.id, techniqueId: definition.id, definitionRevision: entry.definitionRevision, personalRevision: entry.personalRevision }] });
+                if (!receipts.has(learnId)) receipts.set(learnId, { operationId: learnId, kind: 'learn', actorId: actor.id, techniqueId: definition.id, worldMinute: worldMinute(), committed: true, display: this.#displaySnapshot(actor, definition), request: { kind: 'learn', actorId: actor.id, techniqueId: definition.id }, techniqueChanges: existing ? [] : [{ kind: 'learned', actorId: actor.id, techniqueId: definition.id, definitionRevision: entry.definitionRevision, personalRevision: entry.personalRevision }] });
             }
             const request = { kind: 'initialization', actorId: actor.id, techniqueId: 'starting-techniques', techniqueIds: [...ids] };
             receipts.set(operationId, { operationId, kind: 'initialization', actorId: actor.id, techniqueId: 'starting-techniques', worldMinute: worldMinute(), committed: true, request });
@@ -1408,6 +1591,13 @@ class TechniqueService {
         const signature = actor => ({ ...this.#actorMechanics(actor), class: actor.class, race: actor.race, abilities: actor.getAbilities().map(({ imageId, imagePrompt, ...ability }) => ability), access: actor.disciplineAccess, techniques: actor.techniques });
         this.#preparedLearning.set(prepared, { epoch: this.#epoch, policyDigest: BalancePolicy.digest(BalancePolicy.resolvePolicy()), catalog: this.toJSON({ includePresentation: false }), disciplines, definitions, receipts, updates, signatures: updates.map(update => clone(signature(update.actor))), signature });
         return prepared;
+    }
+
+    /** Read detached canonical identities for later authoring without installing the batch. */
+    static getPreparedLearningCatalogue(prepared) {
+        const plan = this.#preparedLearning.get(prepared);
+        if (!plan) throw new Error('Initial learning catalogue requires an authentic prepared batch.');
+        return { disciplines: [...plan.disciplines.values()].map(clone), definitions: [...plan.definitions.values()].map(definition => definition.toJSON()) };
     }
 
     static commitLearningBatch(prepared) {
@@ -1724,7 +1914,7 @@ class TechniqueService {
     }
 
     static #request(options) {
-        return { kind: 'use', actorId: options.actor.id, techniqueId: options.techniqueId ?? options.candidate?.id, turnId: options.turnId, sourceId: options.sourceId ?? null, targetIds: options.targetIds ?? null, ...(options.intent !== undefined ? { intent: Technique.text(options.intent, 'technique intent') } : {}), ...(options.expectedDefinitionRevision !== undefined ? { expectedDefinitionRevision: options.expectedDefinitionRevision } : {}), ...(options.expectedPersonalRevision !== undefined ? { expectedPersonalRevision: options.expectedPersonalRevision } : {}), ...(options.weaponItemId !== undefined ? { weaponItemId: Technique.text(options.weaponItemId, 'weaponItemId') } : {}), ...(options.utilitySelections !== undefined ? { utilitySelections: clone(options.utilitySelections) } : {}) };
+        return { kind: 'use', actorId: options.actor.id, techniqueId: options.techniqueId ?? options.candidate?.id, ...(options.disciplineId !== undefined ? { disciplineId: Technique.text(options.disciplineId, 'disciplineId') } : {}), turnId: options.turnId, sourceId: options.sourceId ?? null, targetIds: options.targetIds ?? null, ...(options.intent !== undefined ? { intent: Technique.text(options.intent, 'technique intent') } : {}), ...(options.expectedDefinitionRevision !== undefined ? { expectedDefinitionRevision: options.expectedDefinitionRevision } : {}), ...(options.expectedPersonalRevision !== undefined ? { expectedPersonalRevision: options.expectedPersonalRevision } : {}), ...(options.weaponItemId !== undefined ? { weaponItemId: Technique.text(options.weaponItemId, 'weaponItemId') } : {}), ...(options.utilitySelections !== undefined ? { utilitySelections: clone(options.utilitySelections) } : {}) };
     }
 
     static #preflight(options) {
@@ -1739,10 +1929,14 @@ class TechniqueService {
         let definition = known ?? this.#definitions.get(options.techniqueId ?? candidate?.id);
         if (!definition && candidate) definition = this.#findEquivalent(candidate) ?? candidate;
         if (!definition) throw new Error(`Unknown technique ${options.techniqueId}.`);
-        if (candidateDiscipline && candidateDiscipline.id !== definition.disciplineId) throw new Error('Candidate discipline identity does not match candidate technique.');
-        const discipline = this.#disciplines.get(definition.disciplineId) ?? candidateDiscipline;
-        if (!discipline) throw new Error(`Unknown discipline ${definition.disciplineId}. ${this.availableDisciplineIds()}`);
+        const chosenId = options.disciplineId ?? candidateDiscipline?.id ?? rawCandidate?.disciplineId ?? (options.acquisition && !options.acquisition.establishDisciplineAccess
+            ? definition.disciplineIds.find(id => { const value = this.#disciplines.get(id); return value && !this.#disciplineErrors(actor, value).length; }) : null) ?? definition.disciplineId;
+        const discipline = this.#disciplines.get(chosenId) ?? candidateDiscipline;
+        if (!discipline || discipline.id !== chosenId) throw new Error(`Unknown discipline ${chosenId}. ${this.availableDisciplineIds()}`);
         if (candidateDiscipline && this.#disciplines.has(candidateDiscipline.id) && !same(candidateDiscipline, this.#disciplines.get(candidateDiscipline.id))) throw new Error('Candidate cannot overwrite an existing discipline.');
+        const associatedDefinition = options.disciplineId && !definition.disciplineIds.includes(chosenId)
+            ? new Technique({ ...definition.toJSON(), disciplineIds: [...definition.disciplineIds, chosenId] }) : null;
+        definition = associatedDefinition ?? definition;
         let source;
         let learned = null;
         let disciplineGrant = null;
@@ -1790,7 +1984,7 @@ class TechniqueService {
         // Keep staged world changes isolated until synchronous commit.
         candidate = this.#definitions.has(definition.id) ? null : definition;
         candidateDiscipline = this.#disciplines.has(discipline.id) ? null : discipline;
-        return { actor, definition, source, learned, disciplineGrant, candidate, candidateDiscipline, costs, failureCosts, targets, effects, weapon, utilityPlans, partyTeleportGroupIds, ...(candidate ? { authoringPolicyDigest: BalancePolicy.digest(BalancePolicy.resolvePolicy()) } : {}) };
+        return { actor, definition, source, learned, disciplineGrant, candidate, candidateDiscipline, associatedDefinition, costs, failureCosts, targets, effects, weapon, utilityPlans, partyTeleportGroupIds, ...(candidate ? { authoringPolicyDigest: BalancePolicy.digest(BalancePolicy.resolvePolicy()) } : {}) };
     }
 
     static preview(options) {
@@ -1885,7 +2079,7 @@ class TechniqueService {
 
     static #preparationSignature(preflight) {
         const chargeItems = [...new Set([...preflight.costs, ...preflight.failureCosts].filter(cost => cost.resource === 'charge').map(cost => cost.itemId))].map(itemId => ({ itemId, pool: require('./ItemChargeService.js').assertOwned(preflight.actor, itemId).chargePool, equipped: preflight.actor.hasEquippedThing(itemId) }));
-        return { chargeItems, weapon: preflight.weapon?.snapshot ?? null, utilityPlans: preflight.utilityPlans, partyTeleportGroupIds: preflight.partyTeleportGroupIds, authoringPolicyDigest: preflight.authoringPolicyDigest ?? null, source: preflight.source, actor: this.#actorMechanics(preflight.actor), disciplineAccess: preflight.actor.disciplineAccess, learned: preflight.learned, disciplineGrant: preflight.disciplineGrant, candidate: preflight.candidate?.toJSON({ includePresentation: false }), candidateDiscipline: preflight.candidateDiscipline, costs: preflight.costs, failureCosts: preflight.failureCosts, effects: preflight.effects, targets: preflight.targets.map(target => this.#actorMechanics(target)) };
+        return { chargeItems, weapon: preflight.weapon?.snapshot ?? null, utilityPlans: preflight.utilityPlans, partyTeleportGroupIds: preflight.partyTeleportGroupIds, authoringPolicyDigest: preflight.authoringPolicyDigest ?? null, source: preflight.source, actor: this.#actorMechanics(preflight.actor), disciplineAccess: preflight.actor.disciplineAccess, learned: preflight.learned, disciplineGrant: preflight.disciplineGrant, candidate: preflight.candidate?.toJSON({ includePresentation: false }), candidateDiscipline: preflight.candidateDiscipline, associatedDefinition: preflight.associatedDefinition?.toJSON({ includePresentation: false }), costs: preflight.costs, failureCosts: preflight.failureCosts, effects: preflight.effects, targets: preflight.targets.map(target => this.#actorMechanics(target)) };
     }
 
     static #actorMechanics(actor) {
@@ -1913,6 +2107,7 @@ class TechniqueService {
         const actor = fresh.actor;
         const affected = [...new Set([actor, ...fresh.targets])];
         const snapshots = affected.map(target => ({ target, health: target.health, needBars: target.getNeedBars({ scope: 'stored' }), statuses: target.getIntrinsicStatusEffects(), techniques: target.techniques, disciplineAccess: target.disciplineAccess }));
+        const previousDefinition = this.#definitions.get(fresh.definition.id);
         const costs = prepared.success ? fresh.costs : fresh.failureCosts;
         const itemSnapshots = costs.filter(cost => cost.resource === 'charge').map(cost => {
             const item = require('./ItemChargeService.js').assertOwned(actor, cost.itemId);
@@ -1923,6 +2118,7 @@ class TechniqueService {
         try {
             if (fresh.candidateDiscipline) this.#disciplines.set(fresh.candidateDiscipline.id, fresh.candidateDiscipline);
             if (fresh.candidate) this.#definitions.set(fresh.candidate.id, fresh.candidate);
+            if (fresh.associatedDefinition) this.#definitions.set(fresh.associatedDefinition.id, fresh.associatedDefinition);
             if (fresh.disciplineGrant) actor.setDisciplineAccess([...actor.disciplineAccess, fresh.disciplineGrant]);
             if (fresh.learned) {
                 actor.setTechniques([...actor.techniques, fresh.learned]);
@@ -2004,6 +2200,7 @@ class TechniqueService {
                 } catch (rollbackError) { rollbackErrors.push(rollbackError); }
             }
             if (fresh.candidate) this.#definitions.delete(fresh.candidate.id);
+            if (fresh.associatedDefinition) this.#definitions.set(previousDefinition.id, previousDefinition);
             if (fresh.candidateDiscipline) this.#disciplines.delete(fresh.candidateDiscipline.id);
             if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Technique commit failed and rollback was incomplete; do not retry this action.');
             throw error;

@@ -20,12 +20,13 @@
 | `pressure` | `{ playerFacingText, trackerIds, scheduledEventIds }` (ids of the hidden deadline tracker and deadline events this main quest created). |
 | `status` | `active`, `completed`, `abandoned`. At most one record is `active`; constructing a second throws. |
 | `mode`, `previousMainQuestId` | `new` or `sequel`, and the earlier main quest a sequel continues. |
+| `followHeroJourney` | Boolean chosen at start, default `false` when omitted by an older save. A selected record has exactly twelve ordered stage slots, one for each [Hero’s Journey beat](MainQuestHeroJourney.md); future replans keep that total. |
 | `turnsSinceProgress` | Completed player-action turns since the last stage change; drives prompt prominence and the check interval. |
 | `outcomeLog` | `[{ stageId, summary, worldMinute }]`. |
 
 Mutators: `setStageDetail`, `replanFutureStages(stages)` (keeps stages up to and including the current one, renumbers the rest as pending), `replaceEndings`, `addLockedFacts`, `bindRole`, `recordOutcome`, `touch`.
 
-`toPlayerView()` is the client-safe projection: title, premise, goal, status, current stage objective, completed stage outcomes, pressure text and reached ending. It omits the hidden truth, future stages, endings and stage count.
+`toPlayerView()` is the client-safe projection: title, premise, goal, `followHeroJourney`, status, current stage objective, completed stage outcomes, pressure text and reached ending. It omits the hidden truth, future stages, endings and stage count.
 
 ## Offer state and persistence
 

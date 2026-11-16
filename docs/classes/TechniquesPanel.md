@@ -20,7 +20,11 @@ discipline and mechanics. It does not offer a uniqueness scope; every catalogue
 definition can be learned by multiple eligible actors. Existing saved IDs and
 personal revisions remain unchanged.
 
-Cards group identities under disciplines. A card retains its explicit source
+Cards group each identity under every associated discipline from its `disciplineIds`.
+The same technique ID, learned revision and upgrade history back every displayed
+membership. Changing the executable source in one discipline's card updates its
+other cards in the same panel. The sidebar also lists the technique under every
+associated discipline. A card retains its explicit source
 choice, defaults to the server-selected source, and requires a choice for
 ambiguous equipment grants. Costs, failure costs, blockers, target rules,
 checks and requirements describe the selected version. The learned revision

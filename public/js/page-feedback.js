@@ -59,7 +59,11 @@
         }
         showError(error, options) {
             if (error?.promptFailure) return window.AIRPG_PROMPT_WINDOWS.showFailure(error.promptFailure);
-            const message = typeof error === 'string' ? error : error?.stack || error?.error || error?.message || String(error);
+            const description = error?.error || error?.message;
+            let message = typeof error === 'string' ? error : error?.stack || description || String(error);
+            if (typeof error?.stack === 'string' && typeof description === 'string' && description && !error.stack.includes(description)) {
+                message = `${description}\n\n${error.stack}`;
+            }
             return this.dialog('Operation stopped', message, options);
         }
         async promptAction(id, action, clientId = null) {

@@ -96,3 +96,23 @@ test('quests carry main quest link fields as a pair', () => {
     assert.throws(() => new Quest({ name: 'Half', originLocationLevel: 1, relativeLevel: 0, stageId: 'stage_1' }), /both questLineId and stageId/);
     Quest.clear();
 });
+
+test('Hero’s Journey choice survives save hydration; legacy omission remains false', () => {
+    const stages = Array.from({ length: 12 }, (_, i) => ({ title: `Stage ${i + 1}`, outline: 'outline', exitCondition: 'outcome' }));
+    const quest = new MainQuest(record({ followHeroJourney: true, stages }));
+    const payload = JSON.parse(JSON.stringify(MainQuest.serializeAll()));
+    MainQuest.loadAll(payload);
+    const restored = MainQuest.getById(quest.id);
+    assert.equal(restored.followHeroJourney, true);
+    assert.equal(restored.toJSON().followHeroJourney, true);
+    assert.equal(restored.toPlayerView().followHeroJourney, true);
+    assert.throws(() => restored.replanFutureStages(stages.slice(1, 11)), /exactly 11 future stages/);
+    restored.replanFutureStages(stages.slice(1));
+    assert.equal(restored.stages.length, 12);
+    MainQuest.clear();
+    const legacy = new MainQuest(record());
+    const old = JSON.parse(JSON.stringify(MainQuest.serializeAll()));
+    delete old.mainQuests[legacy.id].followHeroJourney;
+    MainQuest.loadAll(old);
+    assert.equal(MainQuest.getById(legacy.id).followHeroJourney, false);
+});

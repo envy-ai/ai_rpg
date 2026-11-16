@@ -415,7 +415,7 @@ class Technique {
         const statusId = text(sourceStatusId, 'status grant sourceStatusId');
         const ids = new Set();
         return entries.map((entry, index) => {
-            keys(entry, ['id', 'sourceStatusId', 'techniqueId', 'definitionRevision', 'provenance'], `status techniqueGrants[${index}]`);
+            keys(entry, ['id', 'sourceStatusId', 'techniqueId', 'disciplineId', 'definitionRevision', 'provenance'], `status techniqueGrants[${index}]`);
             const id = entry.id === undefined ? `status_grant:${statusId}:${index}` : text(entry.id, 'status grant.id');
             if (ids.has(id)) throw new Error(`Duplicate status technique grant ${id}.`);
             ids.add(id);
@@ -423,6 +423,7 @@ class Technique {
             return {
                 id, sourceStatusId: statusId,
                 techniqueId: text(entry.techniqueId, 'status grant.techniqueId'),
+                ...(entry.disciplineId === undefined ? {} : { disciplineId: text(entry.disciplineId, 'status grant.disciplineId') }),
                 definitionRevision: number(entry.definitionRevision, 'status grant.definitionRevision', { integer: true, minimum: 1 }),
                 ...(entry.provenance === undefined ? {} : { provenance: Technique.normalizeProvenance(entry.provenance) })
             };
@@ -432,8 +433,14 @@ class Technique {
     constructor(value) {
         object(value, 'technique');
         const issues = new ValidationIssueCollector();
-        issues.capture(() => keys(value, ['id', 'disciplineId', 'name', 'description', 'shortDescription', 'semanticKey', 'aliases', 'unique', 'provenance', 'revisions'], 'technique'));
+        issues.capture(() => keys(value, ['id', 'disciplineId', 'disciplineIds', 'name', 'description', 'shortDescription', 'semanticKey', 'aliases', 'unique', 'provenance', 'revisions'], 'technique'));
         for (const field of ['id', 'disciplineId', 'name', 'description', 'semanticKey']) this[field] = issues.capture(() => text(value[field], `technique.${field}`));
+        this.disciplineIds = issues.capture(() => {
+            const ids = list(value.disciplineIds ?? [value.disciplineId], 'technique.disciplineIds').map((id, index) => text(id, `technique.disciplineIds[${index}]`));
+            if (ids[0] !== this.disciplineId) throw new Error('technique.disciplineIds must begin with its legacy disciplineId. Put the home discipline first and retain it when adding memberships.');
+            if (new Set(ids).size !== ids.length) throw new Error('technique.disciplineIds contains a duplicate. List each discipline once.');
+            return ids;
+        });
         this.shortDescription = issues.capture(() => Technique.normalizeShortDescription(value.shortDescription));
         this.aliases = issues.capture(() => list(value.aliases ?? [], 'technique.aliases').map(alias => text(alias, 'technique alias')));
         issues.capture(() => {
@@ -464,9 +471,9 @@ class Technique {
         return value.trim();
     }
 
-    toJSON({ includePresentation = true } = {}) { return clone({ id: this.id, disciplineId: this.disciplineId, name: this.name, description: this.description, ...(includePresentation ? { shortDescription: this.shortDescription, ...(this.unique === undefined ? {} : { unique: this.unique }) } : {}), semanticKey: this.semanticKey, aliases: this.aliases, provenance: this.provenance, revisions: this.revisions }); }
+    toJSON({ includePresentation = true } = {}) { return clone({ id: this.id, disciplineId: this.disciplineId, disciplineIds: this.disciplineIds, name: this.name, description: this.description, ...(includePresentation ? { shortDescription: this.shortDescription, ...(this.unique === undefined ? {} : { unique: this.unique }) } : {}), semanticKey: this.semanticKey, aliases: this.aliases, provenance: this.provenance, revisions: this.revisions }); }
     static fromJSON(value) { return new Technique(value); }
-    static create(value) { return new Technique({ ...value, id: value.id ?? IdGenerator.next('technique', value.name) }); }
+    static create(value) { return new Technique({ ...value, id: value.id ?? require('./RewardIdAllocator.js').allocate('technique', 'technique') }); }
 }
 
 module.exports = Technique;

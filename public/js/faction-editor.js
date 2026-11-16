@@ -116,7 +116,7 @@
   function clearAssetRows(container) { rowGroup(container, 'assets').clear(); }
   function clearTierRows(container) { rowGroup(container, 'tiers').clear(); }
 
-  const FAVOR_EFFECT_TYPES = ['none', 'reveal-route', 'grant-item', 'grant-currency', 'fast-travel', 'restore-needs'];
+  const FAVOR_EFFECT_TYPES = ['none', 'reveal-route', 'grant-item', 'grant-currency', 'fast-travel', 'restore-needs', 'heal', 'refill-item'];
   const FAVOR_EFFECT_PARAM_HINTS = {
     'none': '',
     'reveal-route': '{}',
@@ -146,19 +146,23 @@
     return created;
   }
 
-  function appendFavorRow(container, favor = {}) {
+  function appendFavorRow(container, favor = {}, { providerKind = 'faction' } = {}) {
     const doc = container.ownerDocument;
     const row = doc.createElement('div');
     row.className = 'faction-favor-row';
     const name = nativeField('Favor name', 'faction-favor-name', favor.name || '');
     const shortDescription = nativeField('Short description', 'faction-favor-short-description', favor.shortDescription || '');
     const description = nativeField('Description', 'faction-favor-description', favor.description || '', 'textarea');
+    const availability = selectField('Access', 'faction-favor-availability', [{ value: 'reputation', label: 'Reputation tier' }, { value: 'quest-grant', label: 'Quest access only' }], favor.availability?.kind || (providerKind === 'individual' ? 'quest-grant' : 'reputation'));
     const minThreshold = nativeField('Required tier threshold', 'faction-favor-threshold',
-      Number.isFinite(Number(favor.minThreshold)) ? favor.minThreshold : '', 'number');
+      favor.availability?.minThreshold ?? favor.minThreshold ?? '', 'number');
+    availability.field.hidden = providerKind === 'individual';
+    const syncAvailability = () => { minThreshold.field.hidden = availability.input.value !== 'reputation'; minThreshold.input.disabled = minThreshold.field.hidden; };
+    availability.input.addEventListener('change', syncAvailability); syncAvailability();
     const cooldown = nativeField('Cooldown (e.g. 3 days)', 'faction-favor-cooldown', formatCooldownMinutes(favor.cooldownMinutes) || favor.cooldown || '');
     const presence = selectField('Where usable', 'faction-favor-presence', [
       { value: 'anywhere', label: 'Anywhere' },
-      { value: 'faction-presence', label: 'Where the faction has a presence' }
+      { value: providerKind === 'individual' ? 'provider-presence' : 'faction-presence', label: providerKind === 'individual' ? 'Where the provider is present' : 'Where the faction has a presence' }
     ], favor.presence || 'anywhere');
     const requiresTarget = selectField('Needs a target', 'faction-favor-requires-target', [
       { value: 'false', label: 'No' },
@@ -166,32 +170,47 @@
     ], favor.requiresTarget ? 'true' : 'false');
     const targetPrompt = nativeField('Target hint', 'faction-favor-target-prompt', favor.targetPrompt || '');
     const effectType = selectField('Guaranteed effect', 'faction-favor-effect-type',
-      FAVOR_EFFECT_TYPES.map(type => ({ value: type, label: type })), favor.effect?.type || 'none');
+      FAVOR_EFFECT_TYPES.filter(type => providerKind !== 'individual' || !['reveal-route', 'fast-travel'].includes(type)).map(type => ({ value: type, label: type })), favor.effect?.type || 'none');
     const effectParams = nativeField('Effect details (JSON)', 'faction-favor-effect-params',
       favor.effect ? JSON.stringify(favor.effect.params || {}) : '', 'textarea',
       FAVOR_EFFECT_PARAM_HINTS[favor.effect?.type || 'none'] || '');
-    effectType.input.addEventListener('change', () => {
-      effectParams.input.placeholder = FAVOR_EFFECT_PARAM_HINTS[effectType.input.value] || '';
-    });
+    const magnitude = selectField('Healing magnitude', 'faction-favor-heal-magnitude', ['small', 'medium', 'large', 'all'].map(value => ({ value, label: value })), favor.effect?.params?.magnitude || 'medium');
+    const refillMode = selectField('Refill mode', 'faction-favor-refill-mode', [{ value: 'full', label: 'Full existing capacity' }, { value: 'amount', label: 'Add a specific amount' }], favor.effect?.params?.mode || 'full');
+    const refillAmount = nativeField('Units added', 'faction-favor-refill-amount', favor.effect?.params?.amount ?? '', 'number');
+    refillAmount.input.step = 'any';
+    const syncEffect = () => {
+      const type = effectType.input.value;
+      effectParams.input.placeholder = FAVOR_EFFECT_PARAM_HINTS[type] || '';
+      effectParams.field.hidden = ['none', 'heal', 'refill-item'].includes(type);
+      magnitude.field.hidden = type !== 'heal';
+      refillMode.field.hidden = type !== 'refill-item';
+      refillAmount.field.hidden = type !== 'refill-item' || refillMode.input.value !== 'amount';
+      if (type === 'refill-item') { requiresTarget.input.value = 'true'; targetPrompt.input.value = targetPrompt.input.value || 'Choose an owned charged item'; }
+    };
+    effectType.input.addEventListener('change', syncEffect);
+    refillMode.input.addEventListener('change', syncEffect); syncEffect();
     const remove = doc.createElement('button');
     remove.type = 'button';
     remove.className = 'btn btn-link btn-sm';
     remove.textContent = 'Remove';
-    row.append(name.field, shortDescription.field, description.field, minThreshold.field, cooldown.field,
-      presence.field, requiresTarget.field, targetPrompt.field, effectType.field, effectParams.field, remove);
+    row.append(name.field, shortDescription.field, description.field, availability.field, minThreshold.field, cooldown.field,
+      presence.field, requiresTarget.field, targetPrompt.field, effectType.field, effectParams.field, magnitude.field, refillMode.field, refillAmount.field, remove);
     const favorId = typeof favor.id === 'string' ? favor.id : '';
     rowGroup(container, 'favors').add(row, () => ({
       id: favorId,
       name: name.input.value.trim(),
       shortDescription: shortDescription.input.value.trim(),
       description: description.input.value.trim(),
+      availabilityKind: availability.input.value,
+      providerKind,
       minThresholdRaw: minThreshold.input.value.trim(),
       cooldown: cooldown.input.value.trim(),
       presence: presence.input.value,
       requiresTarget: requiresTarget.input.value === 'true',
       targetPrompt: targetPrompt.input.value.trim(),
       effectType: effectType.input.value,
-      effectParamsRaw: effectParams.input.value.trim()
+      effectParamsRaw: effectParams.input.value.trim(),
+      magnitude: magnitude.input.value, refillMode: refillMode.input.value, refillAmount: refillAmount.input.value.trim()
     }), { removeButton: remove });
     return row;
   }
@@ -209,11 +228,19 @@
       let effect = null;
       if (row.effectType && row.effectType !== 'none') {
         let params = {};
-        if (row.effectParamsRaw) {
+        if (row.effectParamsRaw && !['heal', 'refill-item'].includes(row.effectType)) {
           try {
             params = JSON.parse(row.effectParamsRaw);
           } catch (error) {
             throw new Error(`${label} effect details must be valid JSON, for example ${FAVOR_EFFECT_PARAM_HINTS[row.effectType] || '{}'}.`);
+          }
+        }
+        if (row.effectType === 'heal') params = { magnitude: row.magnitude };
+        if (row.effectType === 'refill-item') {
+          params = { mode: row.refillMode };
+          if (row.refillMode === 'amount') {
+            if (row.refillAmount === '' || !Number.isFinite(Number(row.refillAmount)) || Number(row.refillAmount) <= 0) throw new Error(`${label}.effect.params.amount must be positive; supply units added or choose full refill.`);
+            params.amount = Number(row.refillAmount);
           }
         }
         effect = { type: row.effectType, params };
@@ -222,7 +249,7 @@
         name: row.name,
         shortDescription: row.shortDescription,
         description: row.description,
-        minThreshold: row.minThresholdRaw === '' ? null : Number(row.minThresholdRaw),
+        ...(row.providerKind === 'individual' ? {} : { availability: row.availabilityKind === 'quest-grant' ? { kind: 'quest-grant' } : { kind: 'reputation', minThreshold: row.minThresholdRaw === '' ? null : Number(row.minThresholdRaw) } }),
         cooldown: row.cooldown,
         presence: row.presence,
         requiresTarget: row.requiresTarget,

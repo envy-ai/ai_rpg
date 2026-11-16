@@ -1301,7 +1301,7 @@ class Utils {
       throw new Error('Scene summaries are unavailable for serialization.');
     }
     serialized.sceneSummaries = sceneSummaries.serialize();
-
+    Object.assign(serialized, require('./RewardStatePersistence.js').capture());
 
     return serialized;
   }
@@ -1333,6 +1333,7 @@ class Utils {
       throw new Error('writeSerializedGameState requires serialized data');
     }
 
+    const rewardFiles = require('./RewardStatePersistence.js').sideFiles(serialized);
     await fs.promises.mkdir(saveDir, { recursive: true });
 
     const ensureFile = (filename, data) => {
@@ -1366,6 +1367,7 @@ class Utils {
       ensureFile('chatSummaries.json', serialized.chatSummaries || {}),
       ensureFile('sceneSummaries.json', serialized.sceneSummaries || {})
     ];
+    for (const [filename, payload] of rewardFiles) writes.push(ensureFile(filename, payload));
 
     if (serialized.setting) {
       writes.push(ensureFile('setting.json', serialized.setting));
@@ -1406,15 +1408,22 @@ class Utils {
       }
     };
 
+    const readRewardContainer = (filename, missingDefault) => {
+      const filePath = path.join(saveDir, filename);
+      if (!fs.existsSync(filePath)) return missingDefault;
+      try { return JSON.parse(fs.readFileSync(filePath, 'utf8')); }
+      catch (cause) { throw new Error(`Failed to read reward-bearing save file ${filePath}: ${cause.message}`, { cause }); }
+    };
+
     const serialized = {
-      gameWorld: readJson('gameWorld.json', {}),
+      gameWorld: readRewardContainer('gameWorld.json', {}),
       chatHistory: readJson('chatHistory.json', []),
       generatedImages: readJson('images.json', {}),
       things: readJson('things.json', {}),
       itemCatalogue: fs.existsSync(path.join(saveDir, 'itemCatalogue.json'))
         ? JSON.parse(fs.readFileSync(path.join(saveDir, 'itemCatalogue.json'), 'utf8')) : undefined,
-      players: readJson('allPlayers.json', {}),
-      factions: readJson('factions.json', {}),
+      players: readRewardContainer('allPlayers.json', {}),
+      factions: readRewardContainer('factions.json', {}),
       mysteryBoxes: readJson('mysteryBoxes.json', {}),
       mysteryThreads: readJson('mysteryThreads.json', {}),
       scheduledEvents: readJson('scheduledEvents.json', {}),
@@ -1423,6 +1432,7 @@ class Utils {
       itemCharges: fs.existsSync(path.join(saveDir, 'itemCharges.json'))
         ? JSON.parse(fs.readFileSync(path.join(saveDir, 'itemCharges.json'), 'utf8'))
         : undefined,
+      ...require('./RewardStatePersistence.js').read(saveDir),
       techniques: fs.existsSync(path.join(saveDir, 'techniques.json'))
         ? JSON.parse(fs.readFileSync(path.join(saveDir, 'techniques.json'), 'utf8'))
         : undefined,
@@ -1434,8 +1444,8 @@ class Utils {
       setting: readJson('setting.json', null),
       chatSummaries: readJson('chatSummaries.json', {}),
       sceneSummaries: readJson('sceneSummaries.json', {}),
-      pendingRegionStubs: readJson('pendingRegionStubs.json', {}),
-      pendingQuestConfirmations: readJson('pendingQuestConfirmations.json', []),
+      pendingRegionStubs: readRewardContainer('pendingRegionStubs.json', {}),
+      pendingQuestConfirmations: readRewardContainer('pendingQuestConfirmations.json', []),
       worldTime: readJson('worldTime.json', null),
       calendarDefinition: readJson('calendarDefinition.json', null),
       gameConfigOverrideYaml: readText('gameConfigOverride.yaml', '')
@@ -1820,12 +1830,17 @@ class Utils {
     for (const discipline of array(serialized.techniques?.disciplines)) IdGenerator.register('discipline', discipline?.id);
     for (const definition of array(serialized.techniques?.definitions)) IdGenerator.register('technique', definition?.id);
     for (const template of array(serialized.techniqueSummons?.templates)) IdGenerator.register('summonTemplate', template?.id);
+    require('./RewardStatePersistence.js').reserve(serialized);
   }
 
   static hydrateGameState(serialized, context = {}) {
     if (!serialized || typeof serialized !== 'object') {
       throw new Error('hydrateGameState requires serialized data');
     }
+    const RewardStatePersistence = require('./RewardStatePersistence.js');
+    const validatedRewardState = RewardStatePersistence.validate(serialized);
+    const largeRewardService = context.questLargeItemRewardService || Globals.questLargeItemRewardService;
+    if (!largeRewardService && Object.values(serialized.players || {}).some(actor => actor?.quests?.some(quest => quest?.rewardLargeItems?.length || Object.keys(quest?.largeItemDeliveries || {}).length))) throw new Error('Large quest reward hydration requires the canonical questLargeItemRewardService to rebuild delivery identities.');
 
     // Validate the complete incoming technique graph before changing the live
     // world. Only genuinely missing legacy state initializes empty.
@@ -1860,6 +1875,7 @@ class Utils {
     IdGenerator.seedCounters(serialized.metadata?.idCounters || {});
     IdGenerator.seedNamedCounters(serialized.metadata?.idNameCounters === undefined ? {} : serialized.metadata.idNameCounters);
     this.#reserveSerializedDomainIds(serialized);
+    RewardStatePersistence.clear();
     TechniqueService.hydrate(serialized.techniques);
     TechniqueUtilityEffects.reset();
     if (typeof Globals.setPlotAnalysis === 'function') {
@@ -1984,6 +2000,7 @@ class Utils {
     if (typeof Faction?.clear === 'function') {
       Faction.clear();
     }
+    RewardStatePersistence.installReservations(validatedRewardState);
     const factionsData = serialized.factions || {};
     for (const [id, payload] of Object.entries(factionsData)) {
       try {
@@ -1993,6 +2010,7 @@ class Utils {
         }
       } catch (error) {
         if (context.preserveRuntimeSnapshot) throw error;
+        if (Array.isArray(payload?.favors) && payload.favors.length) throw error;
         console.warn('Skipping invalid faction entry:', error.message);
       }
     }
@@ -2029,14 +2047,15 @@ class Utils {
     const thingsData = serialized.things || {};
     for (const [id, payload] of Object.entries(thingsData)) {
       try {
-        const thing = Thing.fromJSON(payload);
+        const thing = Thing.fromJSON(payload, { preserveItemValue: context.preserveRuntimeSnapshot === true });
         things.set(id, thing);
       } catch (error) {
         if (context.preserveRuntimeSnapshot) throw error;
-        if (['techniqueGrants', 'chargePool', 'ammoType'].some(field => Object.prototype.hasOwnProperty.call(payload ?? {}, field))) throw error;
+        if (payload?.metadata?.itemValueAnchor !== undefined || ['techniqueGrants', 'chargePool', 'ammoType'].some(field => Object.prototype.hasOwnProperty.call(payload ?? {}, field))) throw error;
         console.warn('Skipping invalid thing entry:', error.message);
       }
     }
+    if (!context.preserveRuntimeSnapshot) ItemCatalogue.initializeValueAnchors(things);
 
     if (players?.clear) {
       players.clear();
@@ -2060,6 +2079,8 @@ class Utils {
         players.set(id, player);
       } catch (error) {
         if (context.preserveRuntimeSnapshot) throw error;
+        if (['factionFavorGrants', 'individualFavorGrants'].some(field => Object.prototype.hasOwnProperty.call(payload ?? {}, field))
+          || payload?.quests?.some?.(quest => ['rewardBenefitResults', 'rewardLargeItems', 'largeItemDeliveries'].some(field => Object.prototype.hasOwnProperty.call(quest ?? {}, field)))) throw error;
         if (error.code === 'NEED_BAR_STATE_INVALID' || Object.prototype.hasOwnProperty.call(payload ?? {}, 'needBars')) throw error;
         if (Object.prototype.hasOwnProperty.call(payload ?? {}, 'techniques')
           || Object.prototype.hasOwnProperty.call(payload ?? {}, 'disciplineAccess')
@@ -2135,6 +2156,7 @@ class Utils {
         id: locationData.id,
         regionId: locationData.regionId ?? null,
         controllingFactionId: locationData.controllingFactionId ?? null,
+        characterOwnership: locationData.characterOwnership,
         vehicleInfo: locationData.vehicleInfo ?? null,
         checkRegionId: false,
         name: locationData.name ?? null,
@@ -2280,10 +2302,13 @@ class Utils {
         continue;
       }
       try {
-        const region = Region.fromJSON(regionData);
+        const region = Region.fromJSON(Object.prototype.hasOwnProperty.call(validatedRewardState.regionOwnership, id)
+          ? { ...regionData, characterOwnership: validatedRewardState.regionOwnership[id] }
+          : regionData);
         regions.set(id, region);
       } catch (error) {
         if (context.preserveRuntimeSnapshot) throw error;
+        if (Object.prototype.hasOwnProperty.call(regionData, 'characterOwnership')) throw error;
         console.warn(`Failed to load region ${id}:`, error.message);
       }
     }
@@ -2310,10 +2335,13 @@ class Utils {
     }
 
     TechniqueUtilityEffects.hydrate(serialized.techniqueSummons);
+    const rewardReconciliation = RewardStatePersistence.hydrate(validatedRewardState, { factions, players });
+    if (largeRewardService) largeRewardService.rebuildIndex(players.values());
 
     return {
       metadata: serialized.metadata || {},
       setting: serialized.setting || null,
+      rewardReconciliation,
       // Player Health warnings are populated only after locations and other
       // maximum-Health sources are restored and finalization succeeds.
       loadWarnings: []
@@ -2384,12 +2412,21 @@ class Utils {
         throw new Error('Cannot rebuild pending region stub without a region id.');
       }
       if (regions instanceof Map && regions.has(normalizedRegionId)) {
+        const pending = pendingRegionStubs.get(normalizedRegionId);
+        if (Object.prototype.hasOwnProperty.call(pending || {}, 'characterOwnership')) {
+          require('./CharacterOwnershipState.js').mergePending(regions.get(normalizedRegionId).characterOwnership, pending.characterOwnership);
+        }
         pendingRegionStubs.delete(normalizedRegionId);
         return;
       }
 
       const existing = pendingRegionStubs.get(normalizedRegionId) || { id: normalizedRegionId };
       const merged = { ...existing };
+      if (Object.prototype.hasOwnProperty.call(draft, 'characterOwnership')) {
+        merged.characterOwnership = Object.prototype.hasOwnProperty.call(existing, 'characterOwnership')
+          ? require('./CharacterOwnershipState.js').mergePending(existing.characterOwnership, draft.characterOwnership)
+          : require('./CharacterOwnershipState.js').normalize(draft.characterOwnership);
+      }
 
       const nameCandidate = prefer(existing.name, draft.name);
       merged.name = normalize(nameCandidate) || normalizedRegionId;
@@ -2413,6 +2450,8 @@ class Utils {
     if (regions instanceof Map) {
       for (const regionId of pendingRegionStubs.keys()) {
         if (regions.has(regionId)) {
+          const pending = pendingRegionStubs.get(regionId);
+          if (Object.prototype.hasOwnProperty.call(pending || {}, 'characterOwnership')) require('./CharacterOwnershipState.js').mergePending(regions.get(regionId).characterOwnership, pending.characterOwnership);
           pendingRegionStubs.delete(regionId);
         }
       }
@@ -2632,6 +2671,11 @@ class Utils {
 
     const mergeInto = (base, incoming) => {
       const merged = { ...base };
+      if (Object.prototype.hasOwnProperty.call(incoming, 'characterOwnership')) {
+        merged.characterOwnership = Object.prototype.hasOwnProperty.call(base, 'characterOwnership')
+          ? require('./CharacterOwnershipState.js').mergePending(base.characterOwnership, incoming.characterOwnership)
+          : require('./CharacterOwnershipState.js').normalize(incoming.characterOwnership);
+      }
       const pickString = (primary, fallback) => {
         const primaryTrimmed = typeof primary === 'string' ? primary.trim() : '';
         if (primaryTrimmed) {
@@ -2747,6 +2791,9 @@ class Utils {
       }
 
       entries.sort((a, b) => {
+        const hasOwnershipHistory = entry => entry?.characterOwnership && (entry.characterOwnership.ownerCharacterId !== null || Object.keys(entry.characterOwnership.operations || {}).length > 0);
+        const aOwned = Boolean(hasOwnershipHistory(a)), bOwned = Boolean(hasOwnershipHistory(b));
+        if (aOwned !== bOwned) return aOwned ? -1 : 1;
         const aEntranceId = normalizeOptional(a.entranceStubId);
         const bEntranceId = normalizeOptional(b.entranceStubId);
         const aEntranceCount = aEntranceId ? (entranceRefCounts.get(aEntranceId) || 0) : -1;

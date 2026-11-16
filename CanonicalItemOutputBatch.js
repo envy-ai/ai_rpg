@@ -30,7 +30,7 @@ class CanonicalItemOutputBatch {
             const portable = entry.itemOrScenery === 'item';
             if (!portable && entry.itemOrScenery !== 'scenery') throw new Error(`outputs[${index}].itemOrScenery must be item or scenery.`);
             const resolved = portable ? await session.resolve({ name: entry.name, count: entry.count,
-                rarity: entry.rarity, relativeLevel: entry.relativeLevel ?? 0, level: entry.level,
+                rarity: entry.rarity, relativeLevel: entry.relativeLevel ?? 0, absoluteLevel: entry.level,
                 itemOrScenery: 'item' }) : entry;
             if (!resolved) throw new Error(`outputs[${index}] ${entry.name} has no canonical portable family; resolve the design before consuming inputs or registering outputs.`);
             session.assertCurrent();

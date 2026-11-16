@@ -2,6 +2,7 @@
 
 const Technique = require('./Technique.js');
 const TechniqueService = require('./TechniqueService.js');
+const RewardIds = require('./RewardIdAllocator.js');
 const Utils = require('./Utils.js');
 const LLMClient = require('./LLMClient.js');
 const { parseTechniqueDisciplineGroupXml, getTechniqueXmlInstructions } = require('./TechniqueXml.js');
@@ -53,9 +54,7 @@ function reserveTechniqueDisciplineIdentity(name, reservation) {
     const nameKey = generator.normalizeName(name);
     if (reservation.disciplineNameKey && reservation.disciplineNameKey !== nameKey) throw new Error('A recognized new discipline cannot change its title identity during correction. Correct the original parent or reference its canonical ID.');
     reservation.disciplineNameKey ??= nameKey;
-    const existing = TechniqueService.getDisciplines().filter(value => generator.normalizeName(value.name) === nameKey);
-    if (existing.length > 1) throw new Error(`Discipline title ${name} matches multiple canonical IDs: ${existing.map(value => value.id).join(', ')}. Reference one existing ID.`);
-    reservation.disciplineId ??= existing[0]?.id ?? generator.nextNamed('discipline', name);
+    reservation.disciplineId = RewardIds.discipline(name, TechniqueService.getDisciplines(), reservation.disciplineId || null);
 }
 function reserveAutomaticTechniqueDiscipline(raw, reservation) {
     assertNoAuthoringPlaceholders(raw, 'discipline');
@@ -128,7 +127,7 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
             const name = scalar(candidates[0], 'name');
             if (name) {
                 assertNoAuthoringPlaceholders(name, 'candidate.name');
-                candidateDefaults.techniqueId = require('./IdGenerator.js').next('technique', name);
+                candidateDefaults.techniqueId = RewardIds.allocate('technique', 'technique');
             }
         }
         if (candidateDefaults.techniqueId) {
@@ -183,6 +182,7 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
     if (!targetIds.length || new Set(targetIds).size !== targetIds.length) throw new Error('Technique targets must contain one or more distinct actor IDs.');
     let candidate;
     let candidateDiscipline;
+    let chosenDisciplineId;
     const disciplineNode = field(node, 'discipline');
     if (disciplineNode) {
         if (techniqueId) throw new Error('discipline and outer techniqueId are alternatives. Put exactly one child technique in the discipline group, or reference the known techniqueId alone.');
@@ -194,9 +194,10 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
         const entry = group.techniques[0];
         if (entry.definitionRevision !== undefined) throw new Error('discipline.techniques[0].definitionRevision is only for attachment catalogue pins. Omit it in a first-use operation; ordinary source selection supplies the revision.');
         candidateDiscipline = entry.candidateDiscipline;
+        chosenDisciplineId = group.disciplineId;
         if (entry.candidate) {
             const raw = { ...entry.candidate };
-            raw.id = candidateDefaults?.techniqueId ?? require('./IdGenerator.js').next('technique', raw.name);
+            raw.id = candidateDefaults?.techniqueId ?? RewardIds.allocate('technique', 'technique');
             raw.disciplineId = group.disciplineId;
             raw.provenance = candidateDefaults?.provenance ?? { kind: 'discovery', reason: intent };
             candidate = parseAutomaticTechniqueCandidate(raw);
@@ -209,7 +210,7 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
     if (candidate && techniqueId && candidate.id !== techniqueId) throw new Error('candidate.id must match techniqueId.');
     if (operationId && (candidate || candidateDiscipline || discoveryIntent || kind === 'discover')) throw new Error('A committed operation reference cannot contain discovery or candidate mechanics.');
 
-    return { actor, intent, ...(operationId ? { operationId } : {}), ...(newAttemptText ? { newAttempt: true } : {}), techniqueId: techniqueId || candidate.id, ...(sourceId ? { sourceId } : {}), ...(weaponItemId ? { weaponItemId } : {}), ...(utilitySelectionsNode ? { utilitySelections } : {}), targetIds, ...(kind === 'discover' || discoveryIntent || candidate ? { acquisition: { provenance: { kind: 'discovery', reason: discoveryIntent || intent }, establishDisciplineAccess: true } } : {}), ...(candidate ? { candidate } : {}), ...(candidateDiscipline ? { candidateDiscipline } : {}) };
+    return { actor, intent, ...(operationId ? { operationId } : {}), ...(newAttemptText ? { newAttempt: true } : {}), techniqueId: techniqueId || candidate.id, ...(chosenDisciplineId ? { disciplineId: chosenDisciplineId } : {}), ...(sourceId ? { sourceId } : {}), ...(weaponItemId ? { weaponItemId } : {}), ...(utilitySelectionsNode ? { utilitySelections } : {}), targetIds, ...(kind === 'discover' || discoveryIntent || candidate ? { acquisition: { provenance: { kind: 'discovery', reason: discoveryIntent || intent }, establishDisciplineAccess: true } } : {}), ...(candidate ? { candidate } : {}), ...(candidateDiscipline ? { candidateDiscipline } : {}) };
 }
 function parseTechniqueIntent(response, options = {}) {
     const xml = extractTinyBrainXmlResponse(response, 'techniqueIntent');
@@ -315,7 +316,7 @@ async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, 
         setting: { genre: baseContext.setting?.genre, description: baseContext.setting?.description },
         techniqueContext: facts,
         catalog: { disciplines: buildTechniqueCatalogueOutlineGroups({
-            definitions: TechniqueService.getDefinitions().filter(definition => !definition.provenance?.private && facts.some(context => context.disciplineAccess.some(discipline => discipline.id === definition.disciplineId))),
+            definitions: TechniqueService.getDefinitions().filter(definition => !definition.provenance?.private && facts.some(context => context.disciplineAccess.some(discipline => definition.disciplineIds.includes(discipline.id)))),
             disciplines: TechniqueService.getDisciplines().filter(discipline => facts.some(context => context.disciplineAccess.some(access => access.id === discipline.id)))
         }).filter(group => group.techniques.length) }
     };

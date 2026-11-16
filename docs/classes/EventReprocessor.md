@@ -33,3 +33,5 @@ Reports use existing event/status summary builders and hidden-check/quest-offer 
 Focused verification: `tests/event_reprocessor.test.js` covers the service, slash command and API integration alongside focused event pipeline regressions.
 
 `getCurrentPassIdentity()` returns the active sourceEntryId/eventSectionKind or null. Charge/reload event identities use that native source, explicit sourceEntryId, or chargeEventScope; nested followups preserve a deterministic child scope. The durable item-charge ledger reuses exact committed reload/adjust operations while allowing identical independent actions in later prose entries.
+
+`getCurrentPass()` exposes the trusted current saved pass internally. `acceptDomainCommands(domain,candidates,prepare)` saves a versioned candidate fingerprint and detached accepted commands before application. Ownership/favor retries retain original operation IDs and bound preconditions; changed re-extractions fail explicitly. Nested passes inherit their recorded parent, while deterministic child scopes namespace followup command sets. This is saved replay metadata, not a public client API or a second ownership journal.

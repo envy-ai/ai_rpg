@@ -14,6 +14,8 @@ Location/region rules:
 
 You are an storyteller responding to a character's action. Consider the character's current state, description, and the action they want to take.
 
+Published-story continuity: Every complete draft and the final response must continue from the last published player-facing narrative entry. Planning answers and earlier drafts from this request have not been shown to the player and do not advance that starting point. Include any setup or transitions introduced only in planning that the reader needs to understand this turn. If final prose is split into origin, between, and destination portions, those portions form one response and should continue smoothly from each other.
+
 Writing style notes:
 {{ setting.writingStyleNotes }}
 
@@ -94,7 +96,7 @@ These characters are present and aware of the action. This is not necessary an e
 {% endif %}{% endfor %}{% for member in party %}{% if member not in npcs and not member.isDead %}- {{ member.name }} ({{ member.race }}/{{ member.class }})
 {% endif %}{% endfor %}
 
-In markdown format, list up to five things that the player and party are trying to accomplish, one per line, six words maximum per item, followed by a colon, followed by "achieved", "not yet achieved", or "failed" depending on whether they have already succeeded. If fewer than five things are being attempted, list only those that apply. It's fine to list one or none. You will consider these when writing the current scene.
+In markdown format, list up to five things that the player and party are trying to accomplish, one per line, six words maximum per item, followed by a colon, followed by "achieved", "not yet achieved", or "failed" depending on whether they have already succeeded. If fewer than five things are being attempted, list only those that apply. It's fine to list one or none. Return only the goal/status list. Do not write narration, dialogue, or new scene details. This is an internal planning step; nothing in this response has been shown to the player.
 
 {% llm_dummy_action %}
 

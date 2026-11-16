@@ -51,12 +51,14 @@
         card.setAttribute('aria-label', `${entry.members[0].name}, ${entry.members.reduce((n, item) => n + count(item), 0)} items. Expand variants.`);
         const levels = new Set(entry.members.map(item => item.level));
         icon.dataset.imageGroupCount = String(entry.members.reduce((n, item) => n + count(item), 0));
-        levelBadge(icon, levels.size === 1 ? entry.members[0].level : null);
+        const numericLevels = [...levels].filter(Number.isSafeInteger);
+        const levelLabel = numericLevels.length === levels.size ? (levels.size === 1 ? numericLevels[0] : `${Math.min(...numericLevels)}-${Math.max(...numericLevels)}`) : null;
+        levelBadge(icon, levelLabel);
         const rarities = [...new Set(entry.members.map(item => String(item.rarity || '').toLowerCase()))].sort((a, b) => bridge.rarityRank(a) - bridge.rarityRank(b));
         const bands = rarities.map((rarity, index) => `${bridge.rarityColor(rarity)} ${100 * index / rarities.length}% ${100 * (index + 1) / rarities.length}%`);
         icon.classList.add('thing-family-parent__image');
         icon.style.setProperty('--thing-family-rarity-bands', `linear-gradient(to bottom, ${bands.join(',')})`);
-        card.querySelector('.thing-table-row__level')?.replaceChildren(document.createTextNode(levels.size === 1 ? String(entry.members[0].level) : '—'));
+        card.querySelector('.thing-table-row__level')?.replaceChildren(document.createTextNode(levels.size === 1 ? String(entry.members[0].level) : (levelLabel ?? '—')));
         card.querySelector('.thing-table-row__value')?.replaceChildren(document.createTextNode('—'));
         card.querySelector('.thing-table-row__equipment-label')?.replaceChildren();
         return built;
@@ -82,7 +84,8 @@
     }
     function prepareDrag(entry) {
         const snapshot = { ...entry, holder: { ...entry.holder }, members: entry.members.map(item => ({ ...item, count: count(item) })) };
-        snapshot.freshness = bridge.freshness(snapshot).then(value => ({ value }), error => ({ error }));
+        // Crafting consumes the exact family snapshot without starting a transfer preview.
+        snapshot.freshness = null;
         return snapshot;
     }
     function wireParent(built, entry, toggle, signal, { summary = true } = {}) {
@@ -152,6 +155,18 @@
         const children = node('div', `${options.grid.className} thing-family-expansion__children`);
         children.removeAttribute('id');
         root.append(topHost, children);
+        const appendActions = () => {
+        const actions = bridge.familyActions?.(entry) || [];
+        if (actions.length) {
+            const actionHost = node('div', 'thing-family-expansion__actions');
+            for (const action of actions) {
+                const button = node('button', 'btn btn-secondary', action.label); button.type = 'button';
+                button.addEventListener('click', event => { event.stopPropagation(); close('family-action'); trigger.focus(); Promise.resolve().then(action.run).catch(report); }, { signal: lifetime.signal });
+                actionHost.append(button);
+            }
+            children.prepend(actionHost);
+        }
+        };
         const target = portalTarget(trigger);
         target.append(root);
         // Copy native size variables inherited from the original collection.
@@ -162,6 +177,7 @@
             classNames: { table: 'thing-table', body: 'thing-table__body' }
         });
         childView.render({ items: entry.members, mode: options.viewMode, showHeaders: false, renderItem: item => options.buildNative(item) });
+        appendActions();
         const ownerObserver = new MutationObserver(() => {
             if (!trigger.getClientRects().length && active?.trigger === trigger) popup.close({ reason: 'owner-hidden' });
         });
@@ -236,10 +252,12 @@
     async function drop(event, snapshot = dragged) {
         if (!snapshot) return;
         event.preventDefault(); event.stopImmediatePropagation();
+        if (await bridge.assignFamilyDrop?.(event.target, snapshot)) { close('crafting-selection'); return; }
         const target = bridge.destination(event.target, snapshot);
         if (!target) throw new Error('This target accepts one item. Expand the group and select a child.');
         if (target.barterSide) { await bridge.stageBarter(snapshot, target.barterSide); close('drop-success'); return; }
         if (sameHolder(snapshot.holder, target)) throw new Error('These items are already in that holder.');
+        if (!snapshot.freshness) snapshot.freshness = bridge.freshness(snapshot).then(value => ({ value }), error => ({ error }));
         const freshness = await snapshot.freshness;
         if (freshness.error) throw freshness.error;
         const response = await fetch('/api/things/bulk-transfer', {
@@ -264,6 +282,7 @@
     window.AIRPG_ITEM_FAMILY_COLLECTIONS = {
         enabled, initialize(adapter) { bridge = adapter; }, group, renderEntry, levelBadge, close,
         transferSucceeded() { if (active?.draggingChild) close('drop-success'); },
+        holder(item, panelKey) { return bridge.holder(item, panelKey); },
         get active() { return active; }
     };
 })();

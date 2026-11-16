@@ -1,5 +1,13 @@
 # CanonicalItemFamilyService
 
+Materialization clears inherited price anchors before selecting the target
+family rarity's `valueAnchors` entry and deriving its price at `absoluteLevel`.
+Missing old anchors may initialize on detached actual-level candidates; native
+commits publish them. `initializeValueAnchor:false` preserves an unanchored flat
+value during structural comparisons and unchanged legacy validation. Canonical
+checks validate exact anchor provenance as well as present value. See
+[ItemValueService](ItemValueService.md).
+
 `materialize({family,rarity,absoluteLevel,instance,scaleBonuses})` derives one
 portable Thing record from the saved intrinsic rarity variant. It scales raw
 attribute bonuses through the native rule and retains compatible ordinary

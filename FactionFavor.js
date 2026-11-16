@@ -19,7 +19,7 @@ const optionalText = (value, label) => {
 };
 
 const parseBoolean = (value, label) => {
-    if (value === undefined || value === null || value === '') return false;
+    if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return false;
     if (typeof value === 'boolean') return value;
     if (typeof value === 'string') {
         const lowered = value.trim().toLowerCase();
@@ -79,11 +79,28 @@ function normalizeFavor(raw, { tiers = [], factionName = 'faction', index = 0, r
     const shortDescription = requireText(raw.shortDescription, `${named}.shortDescription`);
     const description = requireText(raw.description, `${named}.description`);
 
-    const minThreshold = Number(raw.minThreshold);
-    const positiveThresholds = tiers.map(tier => Number(tier.threshold)).filter(value => Number.isFinite(value) && value > 0);
-    if (!Number.isFinite(minThreshold) || !positiveThresholds.includes(minThreshold)) {
-        const valid = positiveThresholds.length ? positiveThresholds.join(', ') : 'none (the faction has no reputation tier above 0)';
-        throw new Error(`${named}.minThreshold ${raw.minThreshold} does not match a reputation tier above 0. Valid thresholds: ${valid}.`);
+    const populated = value => value !== undefined && value !== null && !(typeof value === 'string' && !value.trim());
+    let availability;
+    if (raw.availability !== undefined) {
+        if (!raw.availability || typeof raw.availability !== 'object' || Array.isArray(raw.availability)) throw new Error(`${named}.availability must be an object with kind reputation or quest-grant.`);
+        for (const key of Object.keys(raw.availability)) if (!['kind', 'minThreshold'].includes(key)) throw new Error(`${named}.availability.${key} is unknown; use kind and reputation-only minThreshold.`);
+        const kind = raw.availability.kind;
+        if (!['reputation', 'quest-grant'].includes(kind)) throw new Error(`${named}.availability.kind must be reputation or quest-grant.`);
+        if (kind === 'quest-grant') {
+            if (populated(raw.minThreshold) || populated(raw.availability.minThreshold)) throw new Error(`${named}.availability quest-grant forbids minThreshold; omit both threshold declarations.`);
+            availability = { kind };
+        } else {
+            const threshold = raw.availability.minThreshold;
+            if (!populated(threshold)) throw new Error(`${named}.availability.minThreshold is required for reputation; select a positive reputation tier.`);
+            if (populated(raw.minThreshold) && Number(raw.minThreshold) !== Number(threshold)) throw new Error(`${named}.minThreshold conflicts with availability.minThreshold; provide one matching reputation threshold.`);
+            availability = { kind, minThreshold: Number(threshold) };
+        }
+    } else {
+        availability = { kind: 'reputation', minThreshold: populated(raw.minThreshold) ? Number(raw.minThreshold) : NaN };
+    }
+    if (availability.kind === 'reputation') {
+        const positiveThresholds = tiers.map(tier => Number(tier.threshold)).filter(value => Number.isFinite(value) && value > 0);
+        if (!Number.isFinite(availability.minThreshold) || !positiveThresholds.includes(availability.minThreshold)) throw new Error(`${named}.availability.minThreshold does not match a reputation tier above 0. Valid thresholds: ${positiveThresholds.join(', ') || 'none (the faction has no positive tier)'}.`);
     }
 
     const cooldownMinutes = parseCooldownMinutes(raw, named);
@@ -101,6 +118,7 @@ function normalizeFavor(raw, { tiers = [], factionName = 'faction', index = 0, r
     }
 
     const effect = FactionFavorEffectRegistry.normalize(raw.effect, `${named}.effect`);
+    if (effect?.type === 'refill-item' && !requiresTarget) throw new Error(`${named}.requiresTarget must be true for refill-item; provide targetPrompt so the beneficiary selects an exact owned item.`);
     if (effect?.type === 'grant-item' && effect.params.contentsSource === 'target' && !requiresTarget) {
         throw new Error(`${named}.requiresTarget must be true when effect.params.contentsSource is "target". Set requiresTarget to true and supply targetPrompt, or omit contentsSource for a fixed item.`);
     }
@@ -112,7 +130,8 @@ function normalizeFavor(raw, { tiers = [], factionName = 'faction', index = 0, r
     if (id && register) {
         IdGenerator.register('favor', id);
     } else if (!id && register) {
-        id = IdGenerator.next('favor', name);
+        id = IdGenerator.nextSequential('favor');
+        IdGenerator.register('favor', id);
     }
 
     return {
@@ -120,7 +139,7 @@ function normalizeFavor(raw, { tiers = [], factionName = 'faction', index = 0, r
         name,
         shortDescription,
         description,
-        minThreshold,
+        availability,
         cooldownMinutes,
         requiresTarget,
         targetPrompt: requiresTarget ? targetPrompt : '',
@@ -154,6 +173,7 @@ function normalizeFavorList(value, { tiers = [], factionName = 'faction', regist
 function cloneFavor(favor) {
     return {
         ...favor,
+        availability: { ...favor.availability },
         effect: favor.effect ? { type: favor.effect.type, params: JSON.parse(JSON.stringify(favor.effect.params || {})) } : null
     };
 }
@@ -162,5 +182,9 @@ module.exports = {
     PRESENCE_VALUES,
     normalizeFavor,
     normalizeFavorList,
-    cloneFavor
+    cloneFavor,
+    parseCooldownMinutes,
+    parseBoolean,
+    requireText,
+    optionalText
 };

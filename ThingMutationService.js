@@ -215,7 +215,25 @@ class ThingMutationService {
         }
         this.validateCandidate(prepared.candidate, { operation: `${operation}-commit`, existingThing });
         const before = cloneJsonish(prepared.before || existingThing.toJSON());
+        const familyId = prepared.candidate.metadata?.itemFamilyId;
+        const anchor = prepared.candidate.metadata?.itemValueAnchor;
+        if (familyId && anchor) {
+            // Preflight the exact family contract before touching the live item.
+            const family = ItemCatalogue.getFamilyById(familyId);
+            const expected = family?.valueAnchors?.[prepared.candidate.rarity];
+            if (expected && (expected.basePrice !== anchor.basePrice || expected.baseLevel !== anchor.baseLevel)) throw new Error('thing.metadata.itemValueAnchor conflicts with its saved canonical family; preserve the original price anchor.');
+            if (!family?.rarities.includes(prepared.candidate.rarity)) throw new Error('thing.metadata.itemFamilyId has no matching rarity for its price anchor.');
+            const normalized = require('./utils/item-value-formula.js').normalizeItemValueAnchor(anchor);
+            if (!expected) {
+                const observed = require('./ItemValueService.js').observedAnchor({ level: prepared.candidate.level,
+                    metadata: { value: family.variants.find(variant => variant.rarity === prepared.candidate.rarity)?.value } });
+                if (!observed || observed.basePrice !== normalized.basePrice || observed.baseLevel !== normalized.baseLevel) {
+                    throw new Error('thing.metadata.itemValueAnchor must use the original variant value at this first materialized level; preserve its observed price and level.');
+                }
+            }
+        }
         existingThing.replaceStateFrom(prepared.candidate, { preserveCreatedAt: true });
+        if (familyId && anchor) ItemCatalogue.publishValueAnchor(familyId, existingThing.rarity, anchor);
         const after = cloneJsonish(existingThing.toJSON());
         return {
             thing: existingThing,

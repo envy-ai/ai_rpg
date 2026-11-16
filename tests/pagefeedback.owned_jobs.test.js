@@ -72,3 +72,18 @@ test('trackJob keeps default and named owners coherent when the same job belongs
     assert.equal(controller.jobs.size, 0);
     assert.equal(controller.jobScopes.size, 0);
 });
+
+test('error dialog preserves message and stack across browser stack formats', () => {
+    const controller = loadControllerWithoutMountingDocument();
+    const calls = [];
+    controller.dialog = (...args) => calls.push(args);
+    const options = { returnFocus: 'control' };
+    controller.showError({ message: 'Selection changed', stack: 'validate@game.js:10:4\napply@game.js:20:2' }, options);
+    assert.match(calls[0][1], /Selection changed/);
+    assert.match(calls[0][1], /validate@game\.js:10:4/);
+    assert.equal(calls[0][2], options);
+    controller.showError({ message: 'Selection changed', stack: 'Error: Selection changed\n    at validate (game.js:10:4)' });
+    assert.equal(calls[1][1], 'Error: Selection changed\n    at validate (game.js:10:4)');
+    controller.showError('plain failure');
+    assert.equal(calls[2][1], 'plain failure');
+});

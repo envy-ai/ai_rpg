@@ -32,7 +32,10 @@ const { assessTechniqueDamageEffectiveness } = require('./TechniqueDamageEffecti
 const { resolveDamageEffectivenessMultiplier: sharedDamageEffectivenessMultiplier } = require('./DamageEffectiveness.js');
 const { getCurrencyLabel } = require('./public/js/currency-utils.js');
 const ItemSummaryPresentation = require('./public/js/item-summary-presentation.js');
+const RewardEventPresentation = require('./RewardEventPresentation.js');
 const Utils = require('./Utils.js');
+const RewardGameplayRuntime = require('./RewardGameplayRuntime.js');
+const { gameplayMutationGate } = require('./GameplayMutationGate.js');
 const { XMLSerializer } = require('@xmldom/xmldom');
 const Location = require('./Location.js');
 const Region = require('./Region.js');
@@ -91,9 +94,12 @@ const Quest = require('./Quest.js');
 const { questRewardBenefitRegistry } = require('./QuestRewardBenefitRegistry.js');
 const Faction = require('./Faction.js');
 const FactionFavorService = require('./FactionFavorService.js');
+const FavorRuntime = require('./FavorRuntime.js');
+const FavorApi = require('./FavorApi.js');
+const IndividualFavor = require('./IndividualFavor.js');
 const FactionFavorEffectRegistry = require('./FactionFavorEffectRegistry.js');
 const { normalizeFavorList } = require('./FactionFavor.js');
-const { parseFavorsFromFactionNode } = require('./FactionFavorXml.js');
+const { parseFavorsFromFactionNode, parseFavorNode } = require('./FactionFavorXml.js');
 const { runFactionHousekeeping } = require('./FactionHousekeepingService.js');
 const MysteryBox = require('./MysteryBox.js');
 const MysteryThread = require('./MysteryThread.js');
@@ -780,6 +786,8 @@ function clearNewGameRuntimeRegistries() {
     callRequiredClear('Tracker', Tracker);
     callRequiredClear('MainQuest', MainQuest);
     TechniqueService.reset();
+    require('./RewardStatePersistence.js').clear();
+    Globals.questLargeItemRewardService?.rebuildIndex([]);
 }
 
 function clearRequiredCollection(label, collection) {
@@ -2527,9 +2535,39 @@ module.exports = function registerApiRoutes(scope) {
         const getContextRuntimeGeneration = () => scope.getRuntimeGenerationId?.();
         scope.resetTurnContextWorkErrors = () => { turnContextErrors.length = 0; };
         scope.isGameplayBusy = () => gameLoadInProgress
-            || activeChatTurnPromises.size > 0
+            || activeChatTurnPromises.size > (scope.getRewardGameplayContext?.() ? 1 : 0)
             || activePlayerMoveLocks.size > 0
             || turnContextTasks.size > 0;
+
+        const rewardGameplayRuntime = new RewardGameplayRuntime({
+            getPlayer: () => currentPlayer,
+            getNativeGeneration: getContextRuntimeGeneration,
+            isDecisionBusy: () => scope.isGameplayBusy(),
+            assertRequestAllowed: (request, { allowPending }) => {
+                if (gameLoadInProgress) throw Object.assign(new Error('A runtime replacement is in progress.'), { code: 'GAME_LOAD_IN_PROGRESS', status: 409 });
+                if (currentPlayer && !allowPending) {
+                    if (typeof scope.assertNoPendingLargeItemDelivery !== 'function') throw new Error('The large-item gameplay guard has not been installed.');
+                    scope.assertNoPendingLargeItemDelivery(request);
+                }
+            },
+            onAdmitted: request => trackActiveChatTurn(request?.body?.requestId || null)
+        });
+        const withRewardGameplayOperation = require('./RewardGameplayHttp.js').create({
+            runtime: rewardGameplayRuntime,
+            getPlayer: () => currentPlayer,
+            getNativeGeneration: getContextRuntimeGeneration,
+            waitForContextWork: () => scope.waitForTurnContextWork(),
+            reconcile: () => scope.reconcileLargeItemDeliveryChat()
+        });
+        scope.withRewardGameplayOperation = withRewardGameplayOperation;
+        scope.runRewardGameplayOperation = (work, options = {}) => rewardGameplayRuntime.run(work, options);
+        scope.getRewardGameplayContext = () => rewardGameplayRuntime.current();
+        scope.getRewardGameplayLease = () => rewardGameplayRuntime.current()?.lease || null;
+        scope.assertRewardGameplayCurrent = () => rewardGameplayRuntime.assertCurrent();
+        Globals.getRewardGameplayContext = scope.getRewardGameplayContext;
+        Globals.assertRewardGameplayCurrent = scope.assertRewardGameplayCurrent;
+        let rewardReplacementToken = null;
+        let rewardReplacementInvalidated = false;
 
         function acquireRuntimeReplacement() {
             if (gameLoadInProgress) {
@@ -2537,8 +2575,15 @@ module.exports = function registerApiRoutes(scope) {
                 error.code = 'GAME_LOAD_IN_PROGRESS';
                 throw error;
             }
+            rewardReplacementToken = gameplayMutationGate.beginReplacement({ invalidate: false });
+            rewardReplacementInvalidated = false;
             gameLoadInProgress = true;
             return () => {
+                gameplayMutationGate.endReplacement(rewardReplacementToken, {
+                    success: !rewardReplacementInvalidated || Globals.gameLoaded === true
+                });
+                rewardReplacementToken = null;
+                rewardReplacementInvalidated = false;
                 gameLoadInProgress = false;
                 scheduleQueuedFactionFavorBackfill();
             };
@@ -2549,7 +2594,11 @@ module.exports = function registerApiRoutes(scope) {
             playerInputCancellationCode = 'game_load_started',
             preserveQuestConfirmations = false
         } = {}) {
-            return abortRuntimeWorkBeforeGameLoad({
+            if (!rewardReplacementToken) throw new Error('Runtime cancellation requires the canonical replacement lease.');
+            rewardReplacementInvalidated = true;
+            let cancellation;
+            return gameplayMutationGate.drainReplacement(rewardReplacementToken, { cancel: async () => {
+                cancellation = await abortRuntimeWorkBeforeGameLoad({
                 reason,
                 runtimeResetReason,
                 advanceRuntimeGeneration,
@@ -2569,7 +2618,8 @@ module.exports = function registerApiRoutes(scope) {
                 ),
                 rejectQuestConfirmations: cancellationReason => preserveQuestConfirmations ? 0 : questConfirmationManager.rejectAll(cancellationReason),
                 clearPlayerMoveLocks: () => activePlayerMoveLocks.clear()
-            });
+                });
+            }}).then(() => cancellation);
         }
 
         function recordTurnContextError(error, generation = getContextRuntimeGeneration()) {
@@ -2591,6 +2641,7 @@ module.exports = function registerApiRoutes(scope) {
         }
 
         function withTurnPromptAudit(route, handler) {
+            const execute = route === '/api/new-game' ? handler : withRewardGameplayOperation(handler);
             return (req, res, next) => {
                 const currentLocation = () => {
                     const id = currentPlayer?.currentLocation;
@@ -2605,8 +2656,8 @@ module.exports = function registerApiRoutes(scope) {
                     ? EventReprocessor.runTurn({
                         getHistory: () => chatHistory,
                         playerId: currentPlayer?.id || null
-                    }, () => handler(req, res, next))
-                    : handler(req, res, next));
+                    }, () => execute(req, res, next))
+                    : execute(req, res, next));
             };
         }
 
@@ -2666,10 +2717,9 @@ module.exports = function registerApiRoutes(scope) {
         // Observe actual handler settlement, including disconnected clients. These
         // operations join the same busy/load-drain barrier as ordinary chat turns.
         function withGameplayRequestSettlement(handler) {
-            return async (req, res, next) => {
+            return withRewardGameplayOperation(async (req, res, next) => {
                 const runtimeGenerationId = getContextRuntimeGeneration();
                 const requestPlayer = currentPlayer;
-                const releaseOperation = trackActiveChatTurn();
                 try {
                     await handler(req, res);
                 } catch (error) {
@@ -2681,11 +2731,9 @@ module.exports = function registerApiRoutes(scope) {
                         });
                     } catch (error) {
                         next(error);
-                    } finally {
-                        releaseOperation();
                     }
                 }
-            };
+            }, { allowPending: true, decision: true });
         }
 
         async function waitForActiveChatTurnDrain({ timeoutMs = 30000, onPoll = null } = {}) {
@@ -4072,6 +4120,8 @@ module.exports = function registerApiRoutes(scope) {
                 needBarChanges: eventResult.needBarChanges || [],
                 dispositionChanges: eventResult.dispositionChanges || [],
                 factionReputationChanges: eventResult.factionReputationChanges || [],
+                ownershipChanges: eventResult.ownershipChanges || [],
+                individualFavorChanges: eventResult.individualFavorChanges || [],
                 timeProgress: eventResult.timeProgress || null
             });
             const statusBundle = buildStatusSummaryBundle({ events });
@@ -4881,10 +4931,13 @@ module.exports = function registerApiRoutes(scope) {
             }
         }
 
-        async function applyGeneratedBarterStock(npc, generatedStock = []) {
+        async function applyGeneratedBarterStock(npc, generatedStock = [], { itemLevel = npc.level } = {}) {
             const stockEntries = Array.isArray(generatedStock) ? generatedStock : [];
             if (!stockEntries.length) {
                 return [];
+            }
+            if (!Number.isSafeInteger(itemLevel) || itemLevel < 1 || npc.level !== itemLevel) {
+                throw new Error('barter.newStock.level changed or is invalid; reprice stock at the merchant\'s current positive absolute level before generating it.');
             }
             const location = resolveNpcLocationForBarter(npc);
             const region = location && typeof findRegionByLocationId === 'function'
@@ -4909,7 +4962,8 @@ module.exports = function registerApiRoutes(scope) {
                     throwOnError: true,
                     inventoryGeneration: {
                         mode: 'barterStock',
-                        requestedItems: batch
+                        requiredOwnerLevel: itemLevel,
+                        requestedItems: batch.map(entry => ({ ...entry, relativeLevel: 0 }))
                     }
                 });
                 if (!Array.isArray(batchItems) || batchItems.length !== batch.length) {
@@ -4930,9 +4984,6 @@ module.exports = function registerApiRoutes(scope) {
                     thing.count = source.count;
                 }
                 const metadata = thing.metadata || {};
-                metadata.value = Number.isInteger(source.value) && source.value >= 0
-                    ? source.value
-                    : getThingStandardValue(thing);
                 metadata.barterGenerated = true;
                 metadata.barterReason = source.reason || '';
                 thing.metadata = metadata;
@@ -4965,6 +5016,7 @@ module.exports = function registerApiRoutes(scope) {
             const currencyMultiplier = refreshMerchantCurrency
                 ? evaluateBarterCurrencyMultiplier(config, npc.level)
                 : null;
+            const stockItemLevel = npc.level;
             const barterConfig = getBarterRuntimeConfig();
             const baseContext = await prepareBasePromptContext({ locationOverride: resolveNpcLocationForBarter(npc) });
             const playerItems = getStandaloneInventoryItems(currentPlayer.getInventoryItems())
@@ -4992,7 +5044,8 @@ module.exports = function registerApiRoutes(scope) {
                     config: {
                         generatedStockMin: allowGeneratedStock ? barterConfig.generatedStockMin : 0,
                         generatedStockMax: allowGeneratedStock ? barterConfig.generatedStockMax : 0,
-                        refreshingStock: Boolean(refreshMerchantCurrency)
+                        refreshingStock: Boolean(refreshMerchantCurrency),
+                        itemValueScaling: true, stockItemLevel: String(stockItemLevel)
                     },
                     playerItems,
                     npcInventoryItems,
@@ -5088,7 +5141,7 @@ module.exports = function registerApiRoutes(scope) {
                 }
                 npc.setCurrency(scaleBarterCurrency(parsed.merchantCurrency, currencyMultiplier));
             }
-            const generatedOffers = await applyGeneratedBarterStock(npc, parsed.newStock);
+            const generatedOffers = await applyGeneratedBarterStock(npc, parsed.newStock, { itemLevel: stockItemLevel });
             for (const offer of generatedOffers) {
                 parsed.merchantOffers.set(offer.itemId, offer);
             }
@@ -9760,6 +9813,8 @@ module.exports = function registerApiRoutes(scope) {
                     needBarChanges: null,
                     dispositionChanges: eventResult.dispositionChanges || null,
                     factionReputationChanges: eventResult.factionReputationChanges || null,
+                    ownershipChanges: eventResult.ownershipChanges || null,
+                    individualFavorChanges: eventResult.individualFavorChanges || null,
                     timeProgress: eventResult.timeProgress || null,
                     timestamp: summaryParentEntry?.timestamp || new Date().toISOString(),
                     parentId: summaryParentEntry?.id || null,
@@ -13078,16 +13133,19 @@ module.exports = function registerApiRoutes(scope) {
 
             Array.from(resultNode?.getElementsByTagName('item') || []).forEach((itemNode, index) => {
                 const fallbackItem = fallbackItems[index] || fallbackItems[0] || null;
-                appendMissingDirectXmlChildren(itemNode, fallbackItem);
+                appendMissingDirectXmlChildren(itemNode, fallbackItem, { excludedTags: new Set(['sourcegroupid']) });
             });
         }
 
-        function mergeMissingCraftResultFields(resultNode, fallbackResultNode) {
+        function mergeMissingCraftResultFields(resultNode, fallbackResultNode, { inheritItemFields = true } = {}) {
             if (!resultNode || !fallbackResultNode) {
                 return;
             }
 
-            const resultAlreadyIncludesItem = resultNode.getElementsByTagName('item').length > 0;
+            const resultAlreadyIncludesItem = inheritItemFields
+                ? resultNode.getElementsByTagName('item').length > 0
+                : getXmlElementChildren(resultNode).some(child => getXmlNodeNameKey(child) === 'item'
+                    || (CRAFT_RESULT_OUTPUT_WRAPPERS.has(getXmlNodeNameKey(child)) && child.getElementsByTagName('item').length > 0));
             appendMissingDirectXmlChildren(resultNode, fallbackResultNode, {
                 excludedTags: CRAFT_RESULT_BASE_FIELD_EXCLUDES,
                 skipMissingChild: (fallbackChild) => {
@@ -13095,10 +13153,10 @@ module.exports = function registerApiRoutes(scope) {
                     return resultAlreadyIncludesItem && CRAFT_RESULT_OUTPUT_WRAPPERS.has(tagNameKey);
                 }
             });
-            mergeMissingCraftItemFields(resultNode, fallbackResultNode);
+            if (inheritItemFields) mergeMissingCraftItemFields(resultNode, fallbackResultNode);
         }
 
-        async function parseCraftingResultsResponse(xmlContent, { baseOutcomeXml = null, outputKind = null } = {}) {
+        async function parseCraftingResultsResponse(xmlContent, { baseOutcomeXml = null, outputKind = null, salvageSourceGroups = null } = {}) {
             const results = new Map();
             if (!xmlContent || typeof xmlContent !== 'string') {
                 return results;
@@ -13131,7 +13189,8 @@ module.exports = function registerApiRoutes(scope) {
                     }
                     mergeMissingCraftResultFields(
                         resultNode,
-                        resolveCraftResultFallbackNode(level, fallbackIndex)
+                        resolveCraftResultFallbackNode(level, fallbackIndex),
+                        { inheritItemFields: !salvageSourceGroups }
                     );
                     const includeOther = level === 'critical_success' || level === 'critical_failure';
 
@@ -13199,9 +13258,22 @@ module.exports = function registerApiRoutes(scope) {
                         if (kind === 'item') {
                             const rosterNode = itemNode.cloneNode(true);
                             for (const child of getLocationModificationElementChildren(rosterNode)) if (child.nodeName === 'itemOrScenery') rosterNode.removeChild(child);
+                            let sourceGroup = null;
+                            if (salvageSourceGroups) {
+                                const field = `itemsRecovered.item[${recoveredItems.length}].sourceGroupId`;
+                                const groupNodes = getLocationModificationElementChildren(rosterNode).filter(child => child.nodeName === 'sourceGroupId');
+                                const sourceGroupId = groupNodes[0]?.textContent?.trim();
+                                if (!sourceGroupId) throw new Error(`${field} is required.`);
+                                if (groupNodes.length !== 1 || groupNodes[0].attributes?.length || getLocationModificationElementChildren(groupNodes[0]).length) {
+                                    throw new Error(`${field} must contain one plain-text group ID. Use one of: ${salvageSourceGroups.map(group => group.id).join(', ')}.`);
+                                }
+                                sourceGroup = salvageSourceGroups.find(group => group.id === sourceGroupId);
+                                if (!sourceGroup) throw new Error(`${field} '${sourceGroupId}' is not a selected source group. Use one of: ${salvageSourceGroups.map(group => group.id).join(', ')}.`);
+                                rosterNode.removeChild(groupNodes[0]);
+                            }
                             const portable = parseItemBatchPlan(`<itemsPlan>${serializeXmlNode(rosterNode)}</itemsPlan>`, { rarityDefinitions: Thing.getAllRarityDefinitions() });
                             assertCanonicalItemNamesAllowed(portable, 'craft.outputs.name');
-                            recoveredItems.push(...portable);
+                            recoveredItems.push(...portable.map(entry => sourceGroup ? { ...entry, level: sourceGroup.level } : entry));
                             return;
                         }
                         const fullNode = itemNode.cloneNode(true);
@@ -13686,6 +13758,8 @@ module.exports = function registerApiRoutes(scope) {
             targetName = null,
             inputItems = [],
             selectedInputQuantities = false,
+            selectedSalvageBatch = false,
+            salvageSourceGroups = null,
             validateResults = null
         } = {}) {
             if (!baseOutcomeXml || typeof baseOutcomeXml !== 'string' || !baseOutcomeXml.trim()) {
@@ -13699,7 +13773,7 @@ module.exports = function registerApiRoutes(scope) {
                 process: 'craft-success-degree-v3.schema.xml',
                 repair: 'craft-success-degree-v3.schema.xml',
                 upgrade: 'craft-success-degree-v3.schema.xml',
-                salvage: 'salvage-success-degree-v3.schema.xml',
+                salvage: selectedSalvageBatch ? 'salvage-batch-success-degree-v3.schema.xml' : 'salvage-success-degree-v3.schema.xml',
                 harvest: 'harvest-success-degree-v3.schema.xml'
             };
             if (!Object.hasOwn(schemaByMode, mode)) {
@@ -13717,7 +13791,9 @@ module.exports = function registerApiRoutes(scope) {
                 craftTargetType,
                 targetName,
                 inputItems,
-                selectedInputQuantities
+                selectedInputQuantities,
+                selectedSalvageBatch,
+                salvageSourceGroups
             });
 
             const parsedTemplate = parseXMLTemplate(renderedTemplate);
@@ -13758,7 +13834,7 @@ module.exports = function registerApiRoutes(scope) {
                         throw new Error('Craft success-degree returned no response.');
                     }
 
-                    const results = await parseCraftingResultsResponse(response, { baseOutcomeXml, outputKind: craftTargetType || 'item' });
+                    const results = await parseCraftingResultsResponse(response, { baseOutcomeXml, outputKind: craftTargetType || 'item', salvageSourceGroups });
                     if (!results.size) {
                         throw new Error('Craft success-degree response did not include any results.');
                     }
@@ -13773,7 +13849,9 @@ module.exports = function registerApiRoutes(scope) {
                 },
                 buildRetryInstruction: error => [
                     `The previous craft success-degree XML could not be accepted: ${error?.message || error}`,
-                    selectedInputQuantities
+                    selectedSalvageBatch
+                        ? 'Keep sourceGroupId on each recovered output and use only the listed source groups. Leave itemsConsumed empty, or include every selected source exactly once with its full selected quantity.'
+                        : selectedInputQuantities
                         ? 'Correct itemsConsumed using nested item records with one exact selected thingId and positive quantity no greater than that source selection. Omit unconsumed inputs and do not repeat IDs.'
                         : 'Correct the structured response. <itemsConsumed> may name each selected Thing at most once; stack counts do not authorize duplicate names.',
                     'Generate a fresh complete <response>...</response> block from the original base outcome and this correction; do not continue the rejected partial XML.'
@@ -14673,12 +14751,30 @@ module.exports = function registerApiRoutes(scope) {
             return composeItemSummary([`${actorName} ${verb} `, ...contextParts, ':\n\n', ...bullets(items)]);
         }
 
+        function buildSalvageSourceGroups({ slotItems, fallbackLevel }) {
+            const groups = new Map();
+            for (const { thing, quantity } of slotItems) {
+                const level = Number.isFinite(thing.level) ? thing.level : fallbackLevel;
+                const rarity = String(thing.rarity || '').trim().toLowerCase();
+                const key = JSON.stringify([rarity, level]);
+                let group = groups.get(key);
+                if (!group) {
+                    group = { id: `salvage_group_${groups.size + 1}`, rarity, level, quantity: 0, inputs: [] };
+                    groups.set(key, group);
+                }
+                group.quantity += quantity;
+                if (!Number.isSafeInteger(group.quantity)) throw new Error(`salvageSourceGroups.${group.id}.quantity exceeds the safe whole-number range. Select fewer units in this rarity/level group.`);
+                group.inputs.push({ thingId: thing.id, name: thing.name, description: thing.description, quantity });
+            }
+            return [...groups.values()];
+        }
+
         function resolveCraftConsumption({ slotItems, consumedItems, consumedNames = [], mode = 'craft', resultLevel = null }) {
             if (!Array.isArray(slotItems) || !Array.isArray(consumedItems)) {
                 throw new TypeError('resolveCraftConsumption requires slotItems and consumedItems arrays.');
             }
             if (consumedNames.length) {
-                throw new Error('itemsConsumed.itemName is not valid for craft/process. Use item records containing an exact selected thingId and a positive quantity, or an empty itemsConsumed wrapper when nothing is consumed.');
+                throw new Error('itemsConsumed.itemName is not valid for craft/process or selected salvage batches. Use item records containing an exact selected thingId and a positive quantity, or an empty itemsConsumed wrapper. For salvage, the server consumes every selected unit even when the wrapper is empty.');
             }
             const selections = new Map();
             for (const [index, slot] of slotItems.entries()) {
@@ -14702,11 +14798,19 @@ module.exports = function registerApiRoutes(scope) {
                 seen.add(item.thingId);
                 consumedThings.push(slot.thing);
             }
-            if (mode === 'process' && ['barely_succeeded', 'success', 'major_success', 'critical_success'].includes(resultLevel)) {
+            if (mode === 'salvage' && consumedItems.length === 0) {
+                return {
+                    consumedThings: [...selections.values()].map(slot => slot.thing),
+                    consumedItems: [...selections].map(([thingId, slot]) => ({ thingId, quantity: slot.quantity })),
+                    unmatchedConsumedNames: []
+                };
+            }
+            if (mode === 'salvage' || (mode === 'process' && ['barely_succeeded', 'success', 'major_success', 'critical_success'].includes(resultLevel))) {
                 const consumedQuantities = new Map(consumedItems.map(item => [item.thingId, item.quantity]));
                 for (const [thingId, slot] of selections) {
                     if (consumedQuantities.get(thingId) !== slot.quantity) {
-                        throw new Error(`itemsConsumed.item[thingId='${thingId}'].quantity must equal the full selected quantity ${slot.quantity} for a successful process result (${resultLevel}). Include this source with quantity ${slot.quantity}; reward higher success with more output instead of leaving selected units unprocessed. Never consume unselected stock.`);
+                        const operation = mode === 'salvage' ? 'a salvage result at every degree' : `a successful process result (${resultLevel})`;
+                        throw new Error(`itemsConsumed.item[thingId='${thingId}'].quantity must equal the full selected quantity ${slot.quantity} for ${operation}. Include this source with quantity ${slot.quantity}${mode === 'salvage' ? ', or omit all consumption records because the server already knows the full salvage selection' : ''}; reward higher success with more output instead of leaving selected units unprocessed. Never consume unselected stock.`);
                     }
                 }
             }
@@ -16524,6 +16628,8 @@ module.exports = function registerApiRoutes(scope) {
             needBarChanges = [],
             dispositionChanges = [],
             factionReputationChanges = [],
+            ownershipChanges = [],
+            individualFavorChanges = [],
             timeProgress = null,
             movementSummary = null
         } = {}) {
@@ -17533,6 +17639,10 @@ module.exports = function registerApiRoutes(scope) {
                 shouldRefresh = true;
             }
 
+            const rewardRows = RewardEventPresentation.summaryRows({ ownershipChanges, individualFavorChanges });
+            rewardRows.forEach(add);
+            if (rewardRows.length) shouldRefresh = true;
+
             const advancedMinutes = Number(timeProgress?.advancedMinutes);
             if (Number.isFinite(advancedMinutes) && advancedMinutes > 0) {
                 const durationText = Utils.formatMinutesAsNaturalDuration(Math.round(advancedMinutes));
@@ -17654,6 +17764,8 @@ module.exports = function registerApiRoutes(scope) {
             needBarChanges = null,
             dispositionChanges = null,
             factionReputationChanges = null,
+            ownershipChanges = null,
+            individualFavorChanges = null,
             timeProgress = null,
             movementSummary = null,
             timestamp = null,
@@ -17672,6 +17784,8 @@ module.exports = function registerApiRoutes(scope) {
                 needBarChanges,
                 dispositionChanges,
                 factionReputationChanges,
+                ownershipChanges,
+                individualFavorChanges,
                 timeProgress,
                 movementSummary
             });
@@ -17906,6 +18020,8 @@ module.exports = function registerApiRoutes(scope) {
             needBarChanges = null,
             dispositionChanges = null,
             factionReputationChanges = null,
+            ownershipChanges = null,
+            individualFavorChanges = null,
             timeProgress = null,
             movementSummary = null,
             plausibility = null,
@@ -17922,6 +18038,8 @@ module.exports = function registerApiRoutes(scope) {
                 needBarChanges,
                 dispositionChanges,
                 factionReputationChanges,
+                ownershipChanges,
+                individualFavorChanges,
                 timeProgress,
                 movementSummary,
                 timestamp,
@@ -18238,15 +18356,17 @@ module.exports = function registerApiRoutes(scope) {
                         factionReputationChanges: Array.isArray(result.factionReputationChanges)
                             ? result.factionReputationChanges.slice()
                             : [],
+                        ownershipChanges: RewardEventPresentation.safeOwnershipChanges(result.ownershipChanges),
+                        individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(result.individualFavorChanges),
                         npcUpdates: result.npcUpdates ? mergeNpcUpdates(null, result.npcUpdates) : null,
-                        locationRefreshRequested: Boolean(result.locationRefreshRequested),
+                        locationRefreshRequested: Boolean(result.locationRefreshRequested || result.ownershipChanges?.length || result.individualFavorChanges?.length),
                         questObjectivesCompleted: Array.isArray(result.questObjectivesCompleted)
                             ? result.questObjectivesCompleted.slice()
                             : [],
                         questRewards: Array.isArray(result.questRewards) ? result.questRewards.slice() : [],
                         questsAwarded: Array.isArray(result.questsAwarded) ? result.questsAwarded.slice() : [],
                         pendingQuestOffers: Array.isArray(result.pendingQuestOffers) ? result.pendingQuestOffers.slice() : [],
-                        followupResults: Array.isArray(result.followupResults) ? result.followupResults.slice() : [],
+                        followupResults: Array.isArray(result.followupResults) ? result.followupResults.map(RewardEventPresentation.publicEventResult) : [],
                         postProcessingErrors: Array.isArray(result.postProcessingErrors) ? result.postProcessingErrors.slice() : [],
                         timeProgress: result.timeProgress && typeof result.timeProgress === 'object'
                             ? { ...result.timeProgress }
@@ -18267,6 +18387,7 @@ module.exports = function registerApiRoutes(scope) {
                 merged.needBarChanges = mergeEventArrays(merged.needBarChanges, result.needBarChanges);
                 merged.dispositionChanges = mergeEventArrays(merged.dispositionChanges, result.dispositionChanges);
                 merged.factionReputationChanges = mergeEventArrays(merged.factionReputationChanges, result.factionReputationChanges);
+                RewardEventPresentation.copyChanges(merged, result);
                 merged.questObjectivesCompleted = mergeEventArrays(merged.questObjectivesCompleted, result.questObjectivesCompleted);
                 merged.questRewards = mergeEventArrays(merged.questRewards, result.questRewards);
                 merged.questsAwarded = mergeEventArrays(merged.questsAwarded, result.questsAwarded);
@@ -21538,6 +21659,7 @@ module.exports = function registerApiRoutes(scope) {
                 if (Array.isArray(eventChecks?.factionReputationChanges) && eventChecks.factionReputationChanges.length) {
                     summary.factionReputationChanges = eventChecks.factionReputationChanges;
                 }
+                RewardEventPresentation.copyChanges(summary, eventChecks);
 
                 if (originEventResult || destinationEventResult) {
                         if (originEventResult) {
@@ -21551,6 +21673,8 @@ module.exports = function registerApiRoutes(scope) {
                                 needBarChanges: originEventResult.needBarChanges || [],
                                 dispositionChanges: originEventResult.dispositionChanges || [],
                                 factionReputationChanges: originEventResult.factionReputationChanges || [],
+                                ownershipChanges: originEventResult.ownershipChanges || [],
+                                individualFavorChanges: originEventResult.individualFavorChanges || [],
                                 timeProgress: originEventResult.timeProgress || null,
                                 timestamp: summary.timestamp,
                                 parentId: randomEventEntry?.id || null,
@@ -21568,6 +21692,8 @@ module.exports = function registerApiRoutes(scope) {
                                 needBarChanges: destinationEventResult.needBarChanges || [],
                                 dispositionChanges: destinationEventResult.dispositionChanges || [],
                                 factionReputationChanges: destinationEventResult.factionReputationChanges || [],
+                                ownershipChanges: destinationEventResult.ownershipChanges || [],
+                                individualFavorChanges: destinationEventResult.individualFavorChanges || [],
                                 timeProgress: destinationEventResult.timeProgress || null,
                                 timestamp: summary.timestamp,
                                 parentId: randomEventEntry?.id || null,
@@ -21584,6 +21710,8 @@ module.exports = function registerApiRoutes(scope) {
                         needBarChanges: summary.needBarChanges,
                         dispositionChanges: summary.dispositionChanges,
                         factionReputationChanges: summary.factionReputationChanges,
+                        ownershipChanges: summary.ownershipChanges,
+                        individualFavorChanges: summary.individualFavorChanges,
                         timeProgress: eventChecks?.timeProgress || null,
                         timestamp: summary.timestamp,
                         parentId: randomEventEntry?.id || null,
@@ -26908,6 +27036,7 @@ module.exports = function registerApiRoutes(scope) {
                     if (Array.isArray(npcEventResult?.factionReputationChanges) && npcEventResult.factionReputationChanges.length) {
                         npcTurnResult.factionReputationChanges = npcEventResult.factionReputationChanges;
                     }
+                    RewardEventPresentation.copyChanges(npcTurnResult, npcEventResult);
                     if (npcEventResult?.npcUpdates) {
                         npcTurnResult.npcUpdates = npcEventResult.npcUpdates;
                     }
@@ -26929,6 +27058,8 @@ module.exports = function registerApiRoutes(scope) {
                         needBarChanges: npcTurnResult.needBarChanges,
                         dispositionChanges: npcTurnResult.dispositionChanges,
                         factionReputationChanges: npcTurnResult.factionReputationChanges,
+                        ownershipChanges: npcTurnResult.ownershipChanges,
+                        individualFavorChanges: npcTurnResult.individualFavorChanges,
                         timestamp: npcTurnTimestamp,
                         parentId: npcTurnEntry?.id || null,
                         locationId: npcTurnLocationId
@@ -27130,6 +27261,8 @@ module.exports = function registerApiRoutes(scope) {
             }
         }
 
+        require('./QuestRewardApi.js').register(scope, { withMutation: withRewardGameplayOperation });
+
         app.post('/api/chat/user-input-response', (req, res) => {
             try {
                 const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -27291,9 +27424,17 @@ module.exports = function registerApiRoutes(scope) {
         }
 
         TechniqueService.setReceiptObserver(recordTechniqueReceipt);
-        registerTechniqueApiRoutes(app, { getCurrentPlayer: () => currentPlayer, getActors: () => players, effectiveTechniqueLocation });
+        // Preserve the native route handlers while sharing their mutation
+        // boundary with reward preparation, activation and snapshot capture.
+        const rewardMutationRoutes = ({ allowPending }) => Object.fromEntries(
+            ['get', 'post', 'put', 'delete'].map(method => [method, (path, handler) => app[method](path,
+                method === 'get' || path.endsWith('/preview') || path.endsWith('/use-preview')
+                    ? handler : withRewardGameplayOperation(handler, { allowPending }))]));
+        registerTechniqueApiRoutes(rewardMutationRoutes({ allowPending: false }), { getCurrentPlayer: () => currentPlayer, getActors: () => players, effectiveTechniqueLocation });
         registerItemCatalogueApiRoutes(app);
-        registerItemBulkTransferApiRoutes(app, { getEpoch: getContextRuntimeGeneration });
+        registerItemBulkTransferApiRoutes({
+            post: (path, handler) => app.post(path, path.endsWith('/preview') ? handler : withRewardGameplayOperation(handler))
+        }, { getEpoch: getContextRuntimeGeneration });
         registerItemFamilyMigrationApiRoutes(app, {
             getEpoch: getContextRuntimeGeneration, promptEnv, parseXMLTemplate, prepareBasePromptContext,
             scaleBonuses: scaleAttributeBonusesForItem,
@@ -27313,7 +27454,7 @@ module.exports = function registerApiRoutes(scope) {
                 scaleBonuses: scaleAttributeBonusesForItem, thingMutationService
             })
         });
-        registerItemChargeApiRoutes(app, { getCurrentPlayer: () => currentPlayer });
+        registerItemChargeApiRoutes(rewardMutationRoutes({ allowPending: false }), { getCurrentPlayer: () => currentPlayer });
 
         const resolveAbilityAttachmentActor = actorId => {
             const actor = players.get(actorId);
@@ -27463,15 +27604,13 @@ module.exports = function registerApiRoutes(scope) {
 
         // Chat API endpoint
         app.post('/api/chat', withTurnPromptAudit('/api/chat', async (req, res) => {
-            const submittedRequestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
-            const requestInFlight = submittedRequestId && activeChatRequestIds.has(submittedRequestId);
-            if (submittedRequestId && (requestInFlight || chatHistory.some(entry =>
-                typeof entry?.id === 'string' && entry.id.trim() === submittedRequestId))) {
-                const guidance = requestInFlight
-                    ? 'is already in progress. Wait for that request to finish; do not submit it again.'
-                    : 'has already been used. Reload the page to obtain fresh request IDs, then submit the action again.';
-                const error = new Error(`Chat request ID "${submittedRequestId}" ${guidance}`);
-                return res.status(409).json({ error: error.message, code: 'CHAT_REQUEST_ID_REUSED', stack: error.stack });
+            try {
+                require('./RewardGameplayHttp.js').assertFreshChatRequest({
+                    request: req, admittedRequest: rewardGameplayRuntime.current()?.request,
+                    activeRequestIds: activeChatRequestIds, history: chatHistory
+                });
+            } catch (error) {
+                return res.status(error.status).json({ error: error.message, code: error.code, stack: error.stack });
             }
             const submittedMessages = req.body?.messages;
             const submittedContent = Array.isArray(submittedMessages)
@@ -27496,10 +27635,22 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
             }
-            const releaseActiveChatTurn = trackActiveChatTurn(submittedRequestId);
+            // Admission already tracks this turn until its handler settles.
+            const releaseActiveChatTurn = () => {};
             const requestRuntimeGenerationId = getContextRuntimeGeneration();
             let turnCompletionNotified = false;
             const respondDirect = (statusCode, payload) => {
+                if (currentPlayer) {
+                    rewardGameplayRuntime.assertCurrent();
+                    const deliveries = scope.reconcileLargeItemDeliveryChat();
+                    if (payload && Object.prototype.hasOwnProperty.call(payload, 'messages')) {
+                        const entries = payload.messages;
+                        const entryIds = new Set(entries.map(entry => entry.id));
+                        const deliveryIds = new Set(deliveries.filter(delivery => delivery.status === 'pending').map(delivery => delivery.chatEntryId));
+                        payload.messages = filterHiddenNotesForAdventureEntries([...entries,
+                            ...chatHistory.filter(entry => deliveryIds.has(entry.id) && !entryIds.has(entry.id))]);
+                    }
+                }
                 if (!turnCompletionNotified) {
                     turnCompletionNotified = true;
                     modExtensionRegistry?.runTurnCompletionContributors?.({
@@ -28337,6 +28488,8 @@ module.exports = function registerApiRoutes(scope) {
                 delete payload.needBarChanges;
                 delete payload.dispositionChanges;
                 delete payload.factionReputationChanges;
+                delete payload.ownershipChanges;
+                delete payload.individualFavorChanges;
 
                 if (Array.isArray(payload.npcTurns)) {
                     payload.npcTurns.forEach(turn => stripStreamedEventArtifacts(turn));
@@ -28362,11 +28515,29 @@ module.exports = function registerApiRoutes(scope) {
 
                 if (favorActivationRequest) {
                     try {
+                        const sourceRequestId = stream.requestId;
+                        if (!sourceRequestId) throw new Error('Favor activation requires its canonical accepted chat request ID.');
+                        const requestFingerprint = require('./IndividualFavorGrants.js').fingerprint({ playerId: currentPlayer.id, request: favorActivationRequest });
+                        let operationEntry = chatHistory.find(entry => entry?.metadata?.favorActivationOperation?.requestId === sourceRequestId
+                            && entry.metadata.favorActivationOperation.playerId === currentPlayer.id);
+                        if (operationEntry && operationEntry.metadata.favorActivationOperation.requestFingerprint !== requestFingerprint) {
+                            throw new Error('This accepted favor action has different provider, favor or target terms; retain its exact request or start a new action.');
+                        }
+                        if (!operationEntry) operationEntry = pushChatEntry({
+                            role: 'system', type: 'favor-activation-operation', content: '',
+                            metadata: { hiddenFromClient: true, excludeFromBaseContextHistory: true,
+                                favorActivationOperation: { requestId: sourceRequestId, playerId: currentPlayer.id,
+                                    operationId: require('./RewardIdAllocator.js').allocate('favor_activation'),
+                                    requestFingerprint, request: favorActivationRequest } }
+                        }, null, currentPlayer.currentLocation);
                         favorActivationResult = await activateFactionFavorForTurn({
                             request: favorActivationRequest,
                             travel: rawTravelFlag === true,
-                            travelMetadata
+                            travelMetadata,
+                            operationId: operationEntry.metadata.favorActivationOperation.operationId
                         });
+                        scope.assertRewardGameplayCurrent();
+                        operationEntry.metadata.favorActivationOperation.result = favorActivationResult.metadata;
                     } catch (favorError) {
                         const statusCode = favorError?.code === 'FAVOR_UNAVAILABLE'
                             ? 409
@@ -29540,6 +29711,7 @@ module.exports = function registerApiRoutes(scope) {
                         if (Array.isArray(forcedEventResult.factionReputationChanges) && forcedEventResult.factionReputationChanges.length) {
                             responseData.factionReputationChanges = forcedEventResult.factionReputationChanges;
                         }
+                        RewardEventPresentation.copyChanges(responseData, forcedEventResult);
                         if (forcedEventResult.npcUpdates) {
                             responseData.npcUpdates = forcedEventResult.npcUpdates;
                         }
@@ -29581,6 +29753,8 @@ module.exports = function registerApiRoutes(scope) {
                         needBarChanges: responseData.needBarChanges,
                         dispositionChanges: responseData.dispositionChanges,
                         factionReputationChanges: responseData.factionReputationChanges,
+                        ownershipChanges: responseData.ownershipChanges,
+                        individualFavorChanges: responseData.individualFavorChanges,
                         timeProgress: forcedEventResult?.timeProgress || null,
                         timestamp: forcedEventEntry?.timestamp || new Date().toISOString(),
                         parentId: forcedEventEntry?.id || null,
@@ -31125,6 +31299,7 @@ module.exports = function registerApiRoutes(scope) {
                         if (Array.isArray(eventResult.factionReputationChanges) && eventResult.factionReputationChanges.length) {
                             responseData.factionReputationChanges = eventResult.factionReputationChanges;
                         }
+                        RewardEventPresentation.copyChanges(responseData, eventResult);
                         if (eventResult.npcUpdates) {
                             responseData.npcUpdates = eventResult.npcUpdates;
                         }
@@ -31212,6 +31387,8 @@ module.exports = function registerApiRoutes(scope) {
                                     needBarChanges: [],
                                     dispositionChanges: [],
                                     factionReputationChanges: [],
+                                    ownershipChanges: [],
+                                    individualFavorChanges: [],
                                     questCompletionRewards: [],
                                     questCompletionErrors: [],
                                     completedQuestObjectives: [],
@@ -31259,6 +31436,8 @@ module.exports = function registerApiRoutes(scope) {
                                 appendArray('needBarChanges', questProcessingContext.needBarChanges);
                                 appendArray('dispositionChanges', questProcessingContext.dispositionChanges);
                                 appendArray('factionReputationChanges', questProcessingContext.factionReputationChanges);
+                                appendArray('ownershipChanges', RewardEventPresentation.safeOwnershipChanges(questProcessingContext.ownershipChanges));
+                                appendArray('individualFavorChanges', RewardEventPresentation.safeIndividualFavorChanges(questProcessingContext.individualFavorChanges));
                                 appendArray('questCompletionErrors', questProcessingContext.questCompletionErrors);
                                 appendArray('questObjectivesCompleted', questProcessingContext.completedQuestObjectives);
 
@@ -31266,7 +31445,7 @@ module.exports = function registerApiRoutes(scope) {
                                     if (!Array.isArray(responseData.followupEventChecks)) {
                                         responseData.followupEventChecks = [];
                                     }
-                                    responseData.followupEventChecks.push(...questProcessingContext.followupResults);
+                                    responseData.followupEventChecks.push(...questProcessingContext.followupResults.map(RewardEventPresentation.publicEventResult));
                                     if (!eventResult) {
                                         eventResult = { followupResults: [] };
                                     }
@@ -31514,6 +31693,8 @@ module.exports = function registerApiRoutes(scope) {
                                 needBarChanges: originEventResult.needBarChanges || [],
                                 dispositionChanges: originEventResult.dispositionChanges || [],
                                 factionReputationChanges: originEventResult.factionReputationChanges || [],
+                                ownershipChanges: originEventResult.ownershipChanges || [],
+                                individualFavorChanges: originEventResult.individualFavorChanges || [],
                                 timeProgress: originEventResult.timeProgress || null,
                                 plausibility: responseData.plausibility,
                                 timestamp: aiResponseEntry?.timestamp || new Date().toISOString(),
@@ -31533,6 +31714,8 @@ module.exports = function registerApiRoutes(scope) {
                                 needBarChanges: destinationEventResult.needBarChanges || [],
                                 dispositionChanges: destinationEventResult.dispositionChanges || [],
                                 factionReputationChanges: destinationEventResult.factionReputationChanges || [],
+                                ownershipChanges: destinationEventResult.ownershipChanges || [],
+                                individualFavorChanges: destinationEventResult.individualFavorChanges || [],
                                 timeProgress: destinationEventResult.timeProgress || null,
                                 plausibility: null,
                                 timestamp: aiResponseEntry?.timestamp || new Date().toISOString(),
@@ -31561,6 +31744,8 @@ module.exports = function registerApiRoutes(scope) {
                             needBarChanges: responseData.needBarChanges,
                             dispositionChanges: responseData.dispositionChanges,
                             factionReputationChanges: responseData.factionReputationChanges,
+                            ownershipChanges: responseData.ownershipChanges,
+                            individualFavorChanges: responseData.individualFavorChanges,
                             timeProgress: eventResult?.timeProgress || null,
                             plausibility: responseData.plausibility,
                             timestamp: aiResponseEntry?.timestamp || new Date().toISOString(),
@@ -31756,7 +31941,7 @@ module.exports = function registerApiRoutes(scope) {
                     }
 
                     if (Array.isArray(eventResult?.followupResults) && eventResult.followupResults.length) {
-                        responseData.followupEventChecks = eventResult.followupResults;
+                        responseData.followupEventChecks = eventResult.followupResults.map(RewardEventPresentation.publicEventResult);
                     }
 
                     const actionResolutionsForLogging = Array.isArray(responseData.actionResolutions)
@@ -31832,6 +32017,7 @@ module.exports = function registerApiRoutes(scope) {
                     const arrivalProcessingResult = await runWhileYouWereAwayOnArrivalIfNeeded({
                         parentEntryId: aiResponseEntry?.id || null
                     });
+                    RewardEventPresentation.copyChanges(responseData, arrivalProcessingResult?.whileAwayResult?.eventResult);
                     responseData.postProcessingErrors = mergeEventArrays(
                         responseData.postProcessingErrors,
                         arrivalProcessingResult?.whileAwayResult?.eventResult?.postProcessingErrors,
@@ -31977,7 +32163,7 @@ module.exports = function registerApiRoutes(scope) {
                             }
                         }
                         if (npcTurns && npcTurns.length) {
-                            responseData.npcTurns = npcTurns;
+                            responseData.npcTurns = npcTurns.map(RewardEventPresentation.publicEventResult);
                             streamState.npcTurns = npcTurns.length;
 
                             const aggregatedCountdowns = [];
@@ -33184,14 +33370,17 @@ module.exports = function registerApiRoutes(scope) {
         });
 
         // Clear chat history API endpoint (for testing/reset)
-        app.delete('/api/chat/history', (req, res) => {
+        app.delete('/api/chat/history', withRewardGameplayOperation((req, res) => {
+            if (currentPlayer) scope.assertNoPendingLargeItemDelivery(req);
+            if (currentPlayer) scope.detachTerminalLargeItemDeliveryChatEntries(chatHistory.map(entry => entry.id));
             chatHistory = [];
+            scope.markLargeItemDeliveryChatDirty();
             invalidateSceneSummariesForDeletedHistoryEntries('clearing chat history');
             res.json({
                 message: 'Chat history cleared',
                 count: chatHistory.length
             });
-        });
+        }, { allowPending: true }));
 
         const findChatEntryIndexById = (id) => {
             if (!id) {
@@ -33200,7 +33389,7 @@ module.exports = function registerApiRoutes(scope) {
             return chatHistory.findIndex(entry => entry && entry.id === id);
         };
 
-        app.put('/api/chat/message', (req, res) => {
+        app.put('/api/chat/message', withRewardGameplayOperation((req, res) => {
             const { id, timestamp, content } = req.body || {};
 
             if (typeof content !== 'string') {
@@ -33237,6 +33426,9 @@ module.exports = function registerApiRoutes(scope) {
             }
 
             const entry = chatHistory[index];
+            if (entry.type === 'quest-large-item-delivery') {
+                throw Object.assign(new Error('Delivery choice cards are server-owned; use Deliver or Decline to resolve this reward.'), { status: 409 });
+            }
             entry.content = content;
             entry.lastEditedAt = new Date().toISOString();
             Globals.notifySlopHistoryChanged?.();
@@ -33250,9 +33442,9 @@ module.exports = function registerApiRoutes(scope) {
                 success: true,
                 entry
             }));
-        });
+        }, { allowPending: true }));
 
-        app.delete('/api/chat/message', (req, res) => {
+        app.delete('/api/chat/message', withRewardGameplayOperation((req, res) => {
             const { id, timestamp } = req.body || {};
 
             let index = -1;
@@ -33281,6 +33473,25 @@ module.exports = function registerApiRoutes(scope) {
                 });
             }
 
+            const removedTreeIds = new Set([chatHistory[index].id]);
+            let foundDescendant = true;
+            while (foundDescendant) {
+                foundDescendant = false;
+                for (const entry of chatHistory) {
+                    if (entry?.parentId && removedTreeIds.has(entry.parentId)
+                        && !['while-you-were-away', 'while-you-were-away-player'].includes(entry.type)
+                        && !removedTreeIds.has(entry.id)) {
+                        removedTreeIds.add(entry.id);
+                        foundDescendant = true;
+                    }
+                }
+            }
+            const protectedDelivery = (currentPlayer ? scope.questLargeItemRewardService.listPending(currentPlayer) : [])
+                .find(delivery => removedTreeIds.has(delivery.chatEntryId));
+            if (protectedDelivery) {
+                throw Object.assign(new Error('Resolve the pending large-item delivery before deleting its choice card or parent message.'), { status: 409 });
+            }
+            if (currentPlayer) scope.detachTerminalLargeItemDeliveryChatEntries([...removedTreeIds]);
             const [removed] = chatHistory.splice(index, 1);
 
             const orphaned = [];
@@ -33318,6 +33529,7 @@ module.exports = function registerApiRoutes(scope) {
             }
 
             invalidateSceneSummariesForDeletedHistoryEntries('manually deleting a chat item');
+            scope.markLargeItemDeliveryChatDirty();
             Globals.notifySlopHistoryChanged?.();
 
             res.json(filterHiddenNotesForAdventurePayload({
@@ -33325,7 +33537,7 @@ module.exports = function registerApiRoutes(scope) {
                 removed,
                 orphaned
             }));
-        });
+        }, { allowPending: true }));
 
         // Player management API endpoints
 
@@ -33836,7 +34048,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         }));
 
-        app.delete('/api/player/quests/:questId', (req, res) => {
+        app.delete('/api/player/quests/:questId', withRewardGameplayOperation((req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({
                     success: false,
@@ -33854,6 +34066,11 @@ module.exports = function registerApiRoutes(scope) {
             }
 
             const targetQuest = currentPlayer.getQuestById(questId);
+            if (targetQuest && Object.values(targetQuest.largeItemDeliveries || {}).some(record => record.status === 'pending')) {
+                return res.status(409).json({ success: false, code: 'QUEST_LARGE_ITEM_DELIVERY_REQUIRED',
+                    error: 'Resolve the pending large-item deliveries before deleting this quest.',
+                    pending: questLargeItemRewardService.listPending(currentPlayer).filter(record => record.questId === questId) });
+            }
             const activeMainQuest = MainQuest.getActive();
             if (targetQuest?.questLineId && activeMainQuest?.id === targetQuest.questLineId && !targetQuest.completed) {
                 return res.status(409).json({
@@ -33863,7 +34080,10 @@ module.exports = function registerApiRoutes(scope) {
                 });
             }
 
-            if (targetQuest) sealQuestOfferDecisions({ questId });
+            if (targetQuest) {
+                sealQuestOfferDecisions({ questId });
+                scope.forgetQuestLargeItemDeliveries(targetQuest);
+            }
             const removed = currentPlayer.removeQuest(questId);
             if (!removed) {
                 return res.status(404).json({
@@ -33877,7 +34097,7 @@ module.exports = function registerApiRoutes(scope) {
                 message: 'Quest abandoned successfully',
                 player: serializeNpcForClient(currentPlayer)
             });
-        });
+        }));
 
         function parseQuestNpcDispositionRewardsInput(source) {
             if (source === null || source === undefined || source === '') {
@@ -33976,7 +34196,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/quest/edit', (req, res) => {
+        app.post('/api/quest/edit', withRewardGameplayOperation((req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({
                     success: false,
@@ -34002,6 +34222,9 @@ module.exports = function registerApiRoutes(scope) {
             }
 
             try {
+                for (const field of ['rewardBenefitResults', 'largeItemDeliveries', 'appliedRewardBenefitIds']) {
+                    if (Object.hasOwn(payload, field)) throw new Error(`quest.${field} is server-owned; use the canonical reward retry or delivery decision instead of editing it.`);
+                }
                 const updatedName = typeof payload.name === 'string' ? payload.name.trim() : quest.name;
                 if (!updatedName) {
                     throw new Error('Quest name must be a non-empty string.');
@@ -34152,8 +34375,10 @@ module.exports = function registerApiRoutes(scope) {
                 const rewardBenefits = (() => {
                     const hasInput = Object.prototype.hasOwnProperty.call(payload, 'rewardBenefits');
                     const source = hasInput ? payload.rewardBenefits : (quest.rewardBenefits || []);
-                    const normalized = questRewardBenefitRegistry.validateAll(source, {
+                    const mergedSource = scope.resolveQuestRewardBenefitsInput(source, quest);
+                    const normalized = questRewardBenefitRegistry.validateAll(mergedSource, {
                         player: currentPlayer,
+                        quest,
                         findActorById: id => players.get(id) || null,
                         findLocationById: id => gameLocations.get(id) || null
                     });
@@ -34238,6 +34463,10 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
+                const rewardLargeItems = Object.hasOwn(payload, 'rewardLargeItems')
+                    ? Quest.normalizeRewardLargeItems(scope.resolveQuestRewardLargeItemsInput(payload.rewardLargeItems, quest))
+                    : Quest.normalizeRewardLargeItems(quest.rewardLargeItems);
+                require('./QuestRewardStateGuard.js').assertEditable(quest, { rewardBenefits, rewardLargeItems }, { player: currentPlayer });
                 sealQuestOfferDecisions({ questId: quest.id });
                 quest.name = updatedName;
                 quest.description = updatedDescription || '';
@@ -34249,6 +34478,7 @@ module.exports = function registerApiRoutes(scope) {
                 quest.rewardFactionReputation = rewardFactionReputation;
                 quest.rewardNpcDispositions = rewardNpcDispositions;
                 quest.rewardBenefits = rewardBenefits;
+                quest.rewardLargeItems = rewardLargeItems;
                 quest.rewardNotes = rewardNotes;
                 if (updatedObjectives !== null) {
                     quest.objectives = updatedObjectives;
@@ -34259,7 +34489,7 @@ module.exports = function registerApiRoutes(scope) {
 
                 res.json({
                     success: true,
-                    quest: quest.toJSON(),
+                    quest: serializeQuestForClient(quest),
                     player: serializeNpcForClient(currentPlayer)
                 });
             } catch (error) {
@@ -34268,9 +34498,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to update quest.'
                 });
             }
-        });
+        }));
 
-        app.post('/api/quests/:questId/complete', async (req, res) => {
+        app.post('/api/quests/:questId/complete', withRewardGameplayOperation(async (req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({ success: false, error: 'No current player found' });
             }
@@ -34325,6 +34555,8 @@ module.exports = function registerApiRoutes(scope) {
                     needBarChanges: [],
                     dispositionChanges: [],
                     factionStandingChanges: [],
+                    ownershipChanges: [],
+                    individualFavorChanges: [],
                     questCompletionRewards: [],
                     questCompletionErrors: [],
                     questRewardBenefitResults: [],
@@ -34404,6 +34636,8 @@ module.exports = function registerApiRoutes(scope) {
                     locationId
                 });
 
+                scope.reconcileLargeItemDeliveryChat();
+
                 if (clientId) {
                     try {
                         Globals.emitToClient(clientId, 'chat_history_updated', {
@@ -34425,7 +34659,7 @@ module.exports = function registerApiRoutes(scope) {
                         error: firstError?.message || `Quest "${quest.name}" reward processing failed.`,
                         stack: firstError?.stack || null,
                         errors: processingContext.questCompletionErrors,
-                        quest: quest.toJSON(),
+                        quest: serializeQuestForClient(quest),
                         player: serializeNpcForClient(currentPlayer)
                     });
                 }
@@ -34433,7 +34667,7 @@ module.exports = function registerApiRoutes(scope) {
                 return res.json({
                     success: true,
                     objectivesCompleted: true,
-                    quest: quest.toJSON(),
+                    quest: serializeQuestForClient(quest),
                     player: serializeNpcForClient(currentPlayer),
                     completedObjectives: processingContext.completedQuestObjectives,
                     rewards: processingContext.questCompletionRewards,
@@ -34441,7 +34675,9 @@ module.exports = function registerApiRoutes(scope) {
                     experienceAwards: processingContext.experienceAwards,
                     currencyChanges: processingContext.currencyChanges,
                     dispositionChanges: processingContext.dispositionChanges,
-                    factionStandingChanges: processingContext.factionStandingChanges
+                    factionStandingChanges: processingContext.factionStandingChanges,
+                    ownershipChanges: RewardEventPresentation.safeOwnershipChanges(processingContext.ownershipChanges),
+                    individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(processingContext.individualFavorChanges)
                 });
             } catch (error) {
                 console.error(`Failed to mark quest "${quest.name}" complete:`, error);
@@ -34450,13 +34686,13 @@ module.exports = function registerApiRoutes(scope) {
                     objectivesCompleted: quest.completed,
                     error: error?.message || 'Failed to mark quest complete.',
                     stack: typeof error?.stack === 'string' ? error.stack : null,
-                    quest: quest.toJSON(),
+                    quest: serializeQuestForClient(quest),
                     player: serializeNpcForClient(currentPlayer)
                 });
             }
-        });
+        }));
 
-        app.post('/api/quests/:questId/retry-rewards', async (req, res) => {
+        app.post('/api/quests/:questId/retry-rewards', withRewardGameplayOperation(async (req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({ success: false, error: 'No current player found' });
             }
@@ -34510,6 +34746,8 @@ module.exports = function registerApiRoutes(scope) {
                     needBarChanges: [],
                     dispositionChanges: [],
                     factionStandingChanges: [],
+                    ownershipChanges: [],
+                    individualFavorChanges: [],
                     questCompletionRewards: [],
                     questCompletionErrors: [],
                     questRewardBenefitResults: [],
@@ -34533,13 +34771,14 @@ module.exports = function registerApiRoutes(scope) {
                 }], processingContext);
 
                 if (!quest.rewardClaimed || processingContext.questCompletionErrors.length) {
+                    scope.reconcileLargeItemDeliveryChat();
                     const firstError = processingContext.questCompletionErrors[0] || null;
                     return res.status(409).json({
                         success: false,
                         error: firstError?.message || `Quest "${quest.name}" rewards remain pending.`,
                         stack: firstError?.stack || null,
                         errors: processingContext.questCompletionErrors,
-                        quest: quest.toJSON(),
+                        quest: serializeQuestForClient(quest),
                         player: serializeNpcForClient(currentPlayer)
                     });
                 }
@@ -34586,16 +34825,20 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
+                scope.reconcileLargeItemDeliveryChat();
+
                 return res.json({
                     success: true,
-                    quest: quest.toJSON(),
+                    quest: serializeQuestForClient(quest),
                     player: serializeNpcForClient(currentPlayer),
                     rewards: processingContext.questCompletionRewards,
                     benefitResults: processingContext.questRewardBenefitResults,
                     experienceAwards: processingContext.experienceAwards,
                     currencyChanges: processingContext.currencyChanges,
                     dispositionChanges: processingContext.dispositionChanges,
-                    factionStandingChanges: processingContext.factionStandingChanges
+                    factionStandingChanges: processingContext.factionStandingChanges,
+                    ownershipChanges: RewardEventPresentation.safeOwnershipChanges(processingContext.ownershipChanges),
+                    individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(processingContext.individualFavorChanges)
                 });
             } catch (error) {
                 console.error(`Failed to retry rewards for quest "${quest.name}":`, error);
@@ -34605,7 +34848,8 @@ module.exports = function registerApiRoutes(scope) {
                     stack: typeof error?.stack === 'string' ? error.stack : null
                 });
             }
-        });
+        }, { allowPending: request => Boolean(currentPlayer &&
+            questLargeItemRewardService.listPending(currentPlayer).some(delivery => delivery.questId === request.params.questId)) }));
 
         app.get('/api/player/party', (req, res) => {
             try {
@@ -34636,7 +34880,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/player/party', (req, res) => {
+        app.post('/api/player/party', withRewardGameplayOperation((req, res) => {
             try {
                 const { ownerId, memberId } = req.body || {};
 
@@ -34693,9 +34937,9 @@ module.exports = function registerApiRoutes(scope) {
                 console.error('Error adding party member:', error);
                 res.status(500).json({ success: false, error: error.message });
             }
-        });
+        }));
 
-        app.delete('/api/player/party', (req, res) => {
+        app.delete('/api/player/party', withRewardGameplayOperation((req, res) => {
             try {
                 const { ownerId, memberId } = req.body || {};
 
@@ -34726,10 +34970,10 @@ module.exports = function registerApiRoutes(scope) {
                 console.error('Error removing party member:', error);
                 res.status(500).json({ success: false, error: error.message });
             }
-        });
+        }));
 
         // Update player attributes
-        app.put('/api/player/attributes', (req, res) => {
+        app.put('/api/player/attributes', withRewardGameplayOperation((req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({
                     success: false,
@@ -34755,10 +34999,10 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message
                 });
             }
-        });
+        }));
 
         // Modify player health
-        app.put('/api/player/health', (req, res) => {
+        app.put('/api/player/health', withRewardGameplayOperation((req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({
                     success: false,
@@ -34787,10 +35031,10 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message
                 });
             }
-        });
+        }));
 
         // Level up player
-        app.post('/api/player/levelup', async (req, res) => {
+        app.post('/api/player/levelup', withRewardGameplayOperation(async (req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({
                     success: false,
@@ -34817,7 +35061,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message
                 });
             }
-        });
+        }));
 
         app.get('/api/player/needs', (req, res) => {
             if (!currentPlayer) {
@@ -34845,7 +35089,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.put('/api/player/needs', (req, res) => {
+        app.put('/api/player/needs', withRewardGameplayOperation((req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({
                     success: false,
@@ -34901,7 +35145,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to update player needs'
                 });
             }
-        });
+        }));
 
         function buildNpcDispositionSnapshot(actor) {
             if (!actor) {
@@ -35545,7 +35789,7 @@ module.exports = function registerApiRoutes(scope) {
                 return null;
             }
 
-            const locationData = location.toJSON();
+            const locationData = location.getDetails({ includeOwnershipHistory: false });
             const danger = resolveEffectiveLocationDanger(location);
             locationData.regionDangerModifier = danger.regionDangerModifier;
             locationData.effectiveDangerLevel = danger.effectiveDangerLevel;
@@ -35949,7 +36193,13 @@ module.exports = function registerApiRoutes(scope) {
             locationData.npcs = buildNpcProfiles(location);
             locationData.things = buildThingProfiles(location);
 
-            return locationData;
+            const containingRegion = regions.get(location.regionId) || pendingRegionStubs.get(location.regionId) || null;
+            const targetRegionId = location.stubMetadata?.targetRegionId;
+            return require('./CharacterOwnershipPresentation.js').location(locationData, location, {
+                region: containingRegion,
+                targetRegion: targetRegionId ? pendingRegionStubs.get(targetRegionId) || regions.get(targetRegionId) || null : null,
+                findCharacter: id => players.get(id)
+            });
         }
 
         function normalizeFactionIdInput(value, { fieldLabel = 'Faction' } = {}) {
@@ -36091,7 +36341,13 @@ module.exports = function registerApiRoutes(scope) {
                 payload.parentRegionName = regions.get(payload.parentRegionId).name || null;
             }
 
-            return payload;
+            return require('./CharacterOwnershipPresentation.js').region(payload, region, { findCharacter: id => players.get(id) });
+        }
+
+        function assertNoRawOwnershipEdit(body) {
+            for (const field of ['characterOwnership', 'ownerCharacterId', 'regionCharacterOwnership', 'targetRegionCharacterOwnership']) {
+                if (Object.hasOwn(body, field)) throw new Error(`${field} is server-owned; use the checked character-ownership API with the inspected owner and revision.`);
+            }
         }
 
         function buildRegionParentOptions({ excludeId = null } = {}) {
@@ -36151,7 +36407,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.put('/api/regions/:id', (req, res) => {
+        app.put('/api/regions/:id', withRewardGameplayOperation((req, res) => {
             try {
                 const regionIdRaw = req.params.id;
                 const regionId = typeof regionIdRaw === 'string' ? regionIdRaw.trim() : '';
@@ -36171,6 +36427,7 @@ module.exports = function registerApiRoutes(scope) {
                 }
 
                 const body = req.body || {};
+                assertNoRawOwnershipEdit(body);
                 const {
                     name,
                     description,
@@ -36419,7 +36676,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to update region'
                 });
             }
-        });
+        }));
 
         app.post('/api/npcs/generate-aliases', async (req, res) => {
             try {
@@ -36550,7 +36807,7 @@ module.exports = function registerApiRoutes(scope) {
         });
 
         // Update an NPC's core data (experimental editing UI)
-        app.put('/api/npcs/:id', async (req, res) => {
+        app.put('/api/npcs/:id', withRewardGameplayOperation(async (req, res) => {
             try {
                 const npcId = req.params.id;
                 if (!npcId || typeof npcId !== 'string') {
@@ -37036,9 +37293,9 @@ module.exports = function registerApiRoutes(scope) {
                 console.error('Error updating NPC:', error);
                 res.status(500).json({ success: false, error: error.message });
             }
-        });
+        }));
 
-        app.post('/api/npcs/:id/equipment', (req, res) => {
+        app.post('/api/npcs/:id/equipment', withRewardGameplayOperation((req, res) => {
             try {
                 const npcId = req.params.id;
                 if (!npcId || typeof npcId !== 'string') {
@@ -37125,7 +37382,7 @@ module.exports = function registerApiRoutes(scope) {
                 console.error('Error updating character equipment:', error);
                 res.status(500).json({ success: false, error: error.message || 'Failed to update character equipment' });
             }
-        });
+        }));
 
         app.post('/api/npcs/:id/trade/session', async (req, res) => {
             try {
@@ -37158,7 +37415,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/npcs/:id/trade/haggle', async (req, res) => {
+        app.post('/api/npcs/:id/trade/haggle', withRewardGameplayOperation(async (req, res) => {
             const chatEntries = [];
             try {
                 const npc = resolveBarterNpc(req.params.id, { requireWilling: true });
@@ -37272,9 +37529,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to haggle'
                 });
             }
-        });
+        }));
 
-        app.post('/api/npcs/:id/trade/commit', async (req, res) => {
+        app.post('/api/npcs/:id/trade/commit', withRewardGameplayOperation(async (req, res) => {
             try {
                 const npc = resolveBarterNpc(req.params.id, { requireWilling: true });
                 const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -37342,9 +37599,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to complete trade'
                 });
             }
-        });
+        }));
 
-        app.post('/api/npcs/:id/trade/conclude', async (req, res) => {
+        app.post('/api/npcs/:id/trade/conclude', withRewardGameplayOperation(async (req, res) => {
             try {
                 const npc = resolveBarterNpc(req.params.id, { requireWilling: false });
                 const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -37382,7 +37639,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to conclude trade'
                 });
             }
-        });
+        }));
 
         app.get('/api/npcs/:id/needs', (req, res) => {
             try {
@@ -37419,7 +37676,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.put('/api/npcs/:id/needs', (req, res) => {
+        app.put('/api/npcs/:id/needs', withRewardGameplayOperation((req, res) => {
             try {
                 const npcId = req.params.id;
                 if (!npcId || typeof npcId !== 'string') {
@@ -37484,7 +37741,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to update character needs'
                 });
             }
-        });
+        }));
 
         app.get('/api/npcs/:id/dispositions', (req, res) => {
             try {
@@ -37704,7 +37961,7 @@ module.exports = function registerApiRoutes(scope) {
         });
 
         // Set current player
-        app.post('/api/player/set-current', (req, res) => {
+        app.post('/api/player/set-current', withRewardGameplayOperation((req, res) => {
             try {
                 const { playerId } = req.body;
 
@@ -37724,6 +37981,9 @@ module.exports = function registerApiRoutes(scope) {
                 }
 
                 currentPlayer = player;
+                Globals.currentPlayer = player;
+                // This explicit canonical-player transition owns the runtime gate.
+                rewardGameplayRuntime.current().player = player;
 
                 res.json({
                     success: true,
@@ -37737,7 +37997,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message
                 });
             }
-        });
+        }));
 
         // Get attribute definitions
         app.get('/api/attributes', (req, res) => {
@@ -38220,6 +38480,8 @@ module.exports = function registerApiRoutes(scope) {
                     worldTime: fastTravelTimeAdjustment?.worldTime || null,
                     timeProgress: fastTravelTimeAdjustment?.timeProgress || null,
                     removedFromParty,
+                    ownershipChanges: RewardEventPresentation.safeOwnershipChanges(whileYouWereAwayResult?.eventResult?.ownershipChanges),
+                    individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(whileYouWereAwayResult?.eventResult?.individualFavorChanges),
                     arrivalProcessingError,
                     message: `${npc.name || (isNpc ? 'NPC' : 'Player')} teleported successfully.`
                 };
@@ -38246,7 +38508,7 @@ module.exports = function registerApiRoutes(scope) {
         }));
 
         // Delete an NPC entirely
-        app.delete('/api/npcs/:id', (req, res) => {
+        app.delete('/api/npcs/:id', withRewardGameplayOperation((req, res) => {
             try {
                 const npcId = req.params.id;
                 if (!npcId || typeof npcId !== 'string') {
@@ -38278,9 +38540,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to delete NPC'
                 });
             }
-        });
+        }));
 
-        app.post('/api/player/equip', (req, res) => {
+        app.post('/api/player/equip', withRewardGameplayOperation((req, res) => {
             try {
                 if (!currentPlayer) {
                     return res.status(404).json({
@@ -38359,7 +38621,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message
                 });
             }
-        });
+        }));
 
         // Player Stats Configuration Routes
 
@@ -38490,7 +38752,7 @@ module.exports = function registerApiRoutes(scope) {
         });
 
         // Update player stats
-        app.post('/api/player/update-stats', async (req, res) => {
+        app.post('/api/player/update-stats', withRewardGameplayOperation(async (req, res) => {
             try {
                 const body = req.body || {};
                 const {
@@ -38724,9 +38986,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message
                 });
             }
-        });
+        }));
 
-        app.put('/api/player/status', (req, res) => {
+        app.put('/api/player/status', withRewardGameplayOperation((req, res) => {
             if (!currentPlayer) {
                 return res.status(404).json({
                     success: false,
@@ -38767,7 +39029,7 @@ module.exports = function registerApiRoutes(scope) {
                 message: 'Player status effects updated successfully',
                 player: serializeNpcForClient(currentPlayer)
             });
-        });
+        }));
 
         // Create new player from stats form
         app.post('/api/player/create-from-stats', async (req, res) => {
@@ -38883,7 +39145,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/player/skills/:skillName/increase', (req, res) => {
+        app.post('/api/player/skills/:skillName/increase', withRewardGameplayOperation((req, res) => {
             try {
                 if (!currentPlayer) {
                     return res.status(404).json({
@@ -38914,7 +39176,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message
                 });
             }
-        });
+        }));
 
         // Generate player portrait manually
         app.post('/api/players/:id/portrait', async (req, res) => {
@@ -40084,13 +40346,7 @@ module.exports = function registerApiRoutes(scope) {
 
         function getFactionFavorDeps() {
             return {
-                findFavor: (favorId) => {
-                    for (const faction of factions.values()) {
-                        const favor = faction?.getFavor?.(favorId);
-                        if (favor) return { faction, favor };
-                    }
-                    return null;
-                },
+                findFavor: favorId => Faction.findFavor(favorId),
                 getAllFactions: () => Array.from(factions.values()).filter(Boolean),
                 findActorById: id => players.get(id) || null,
                 findLocationById: id => gameLocations.get(id) || Location.get(id) || null,
@@ -40108,46 +40364,34 @@ module.exports = function registerApiRoutes(scope) {
 
         function listFactionFavorsForCurrentPlayer({ includeLocked = true } = {}) {
             if (!currentPlayer) return [];
-            return FactionFavorService.listPlayerFavors({
-                player: currentPlayer,
-                factions: factions.values(),
-                location: getCurrentPlayerLocation(),
-                worldMinute: Globals.getTotalWorldMinutes(),
-                deps: getFactionFavorDeps(),
-                includeLocked
-            });
+            return favorRuntime.list({ includeLocked });
         }
 
         function serializeFavorRowForClient(row) {
-            return {
-                faction: row.faction,
-                favor: row.favor,
-                tierLabel: row.tierLabel,
-                cooldown: row.cooldown,
-                status: row.status,
-                reason: row.reason || null,
-                readyAtWorldMinute: row.readyAtWorldMinute ?? null,
-                readyIn: row.readyIn || null
-            };
+            return FavorRuntime.serializeRow(row);
         }
 
-        async function activateFactionFavorForTurn({ request, travel, travelMetadata: turnTravelMetadata }) {
-            const deps = getFactionFavorDeps();
-            const found = deps.findFavor(request.favorId);
-            if (found?.favor?.effect?.type === 'fast-travel') {
-                const destinationId = turnTravelMetadata?.exit?.destinationId || null;
-                if (travel !== true || turnTravelMetadata?.mode !== 'fast-travel' || destinationId !== request.fastTravelLocationId) {
-                    throw new Error('A fast-travel favor must be sent as a fast-travel turn whose destination matches favorActivation.fastTravelLocationId.');
-                }
-            }
-            return FactionFavorService.activate({
-                request,
-                player: currentPlayer,
-                location: getCurrentPlayerLocation(),
-                worldMinute: Globals.getTotalWorldMinutes(),
-                config: Globals.config,
-                deps,
-                beforeApply: () => sealQuestOfferDecisions()
+        const favorRuntime = FavorRuntime.create({
+            getPlayer: () => currentPlayer,
+            getFactions: () => factions.values(),
+            getLocation: getCurrentPlayerLocation,
+            getWorldMinute: () => Globals.getTotalWorldMinutes(),
+            getConfig: () => Globals.config,
+            getDeps: getFactionFavorDeps,
+            beforeApply: () => sealQuestOfferDecisions(),
+            emit: (event, payload) => Globals.emitToClient(null, event, payload)
+        });
+        scope.favorRuntime = favorRuntime;
+        FavorApi.register(app, {
+            runtime: favorRuntime,
+            includePlayerList: false,
+            runMutation: ({ request, response }, work) => scope.withRewardGameplayOperation(() => work())(request, response, () => {})
+        });
+
+        async function activateFactionFavorForTurn({ request, travel, travelMetadata: turnTravelMetadata, operationId = null }) {
+            return favorRuntime.activateForTurn({
+                request, travel, travelMetadata: turnTravelMetadata, operationId,
+                assertCurrent: () => scope.assertRewardGameplayCurrent()
             });
         }
 
@@ -40159,8 +40403,7 @@ module.exports = function registerApiRoutes(scope) {
                 : null;
             return Array.from(factions.values()).filter(faction => faction
                 && (!wanted || wanted.has(faction.name.toLowerCase()))
-                && faction.favors.length === 0
-                && faction.reputationTiers.some(tier => tier.threshold > 0));
+                && FavorRuntime.needsReputationBackfill(faction));
         }
 
         function queueFactionFavorBackfillIfNeeded() {
@@ -40189,7 +40432,7 @@ module.exports = function registerApiRoutes(scope) {
          * still have none when the response arrives.
          */
         function generateMissingFactionFavors({ factionNames = null, source = 'manual' } = {}) {
-            return runAuditedBackgroundPrompt('faction_favors_backfill', async () => {
+            return scope.runRewardGameplayOperation(() => runAuditedBackgroundPrompt('faction_favors_backfill', async () => {
                 if (!FactionFavorService.resolveConfig(Globals.config).enabled) {
                     throw new Error('Faction favors are disabled (faction_favors.enabled is false).');
                 }
@@ -40207,7 +40450,7 @@ module.exports = function registerApiRoutes(scope) {
                 const baseContext = await prepareBasePromptContext({ locationOverride: getCurrentPlayerLocation() });
                 const rendered = promptEnv.render('base-context.xml.njk', {
                     ...baseContext,
-                    promptType: 'faction-favors-generator',
+                    promptType: 'faction-favors-generator-v2',
                     favorEffectTypes: FactionFavorEffectRegistry.describeAll(),
                     factionsNeedingFavors: targets.map(faction => faction.toJSON())
                 });
@@ -40216,14 +40459,14 @@ module.exports = function registerApiRoutes(scope) {
                     throw new Error('faction-favors-generator base-context prompt is missing its system or generation prompt.');
                 }
                 const targetsByName = new Map(targets.map(faction => [faction.name.toLowerCase(), faction]));
-                const { parsed } = await completeWithValidatedResponse({
+                const { parsed, response: favorGenerationResponse } = await completeWithValidatedResponse({
                     messages: [
                         { role: 'system', content: promptData.systemPrompt },
                         { role: 'user', content: promptData.generationPrompt }
                     ],
                     metadataLabel: 'faction_favors_backfill',
                     expectedXmlRootTag: 'factionFavors',
-                    xmlSchema: 'faction-favors.schema.xml',
+                    xmlSchema: 'faction-favors-v2.schema.xml',
                     runInBackground: true
                 }, response => {
                     const doc = Utils.parseXmlDocumentStrict(response, 'text/xml');
@@ -40249,6 +40492,9 @@ module.exports = function registerApiRoutes(scope) {
                         if (!favors.length) {
                             throw new Error(`Faction "${faction.name}" needs at least one favor.`);
                         }
+                        if (favors.some(favor => !FavorRuntime.isReputationFavor(favor))) {
+                            throw new Error(`Faction "${faction.name}" reputation backfill must contain only reputation availability with a listed positive threshold; quest-grant favors are authored as quest rewards.`);
+                        }
                         result.set(faction.id, favors);
                     }
                     const missing = targets.filter(faction => !result.has(faction.id)).map(faction => faction.name);
@@ -40257,6 +40503,8 @@ module.exports = function registerApiRoutes(scope) {
                     }
                     return result;
                 });
+                LLMClient.logPrompt({ prefix: 'faction_favors_backfill', metadataLabel: 'faction_favors_backfill', systemPrompt: promptData.systemPrompt, generationPrompt: promptData.generationPrompt, response: favorGenerationResponse });
+                scope.assertRewardGameplayCurrent();
                 if (getContextRuntimeGeneration() !== runtimeGeneration) {
                     console.info('Faction favor backfill finished after the game changed; discarding the result.');
                     return { updated: [] };
@@ -40264,16 +40512,20 @@ module.exports = function registerApiRoutes(scope) {
                 const updated = [];
                 for (const [factionId, favors] of parsed.entries()) {
                     const faction = factions.get(factionId);
-                    if (!faction || faction.favors.length) continue;
-                    faction.favors = favors;
-                    updated.push(faction.name);
+                    if (!faction) continue;
+                    const installation = FavorRuntime.appendReputationBackfill(faction, favors, {
+                        assertCurrent: () => {
+                            if (getContextRuntimeGeneration() !== runtimeGeneration || factions.get(factionId) !== faction) throw new Error('The runtime or faction changed before reputation favor installation.');
+                        }
+                    });
+                    if (installation.updated) updated.push(faction.name);
                 }
                 if (updated.length) {
                     console.log(`✨ Generated favors (${source}) for: ${updated.join(', ')}`);
                     Globals.emitToClient(null, 'factions_updated', { reason: 'favors_generated', factions: updated });
                 }
                 return { updated };
-            });
+            }), { allowPending: true });
         }
         scope.generateMissingFactionFavors = generateMissingFactionFavors;
 
@@ -40297,7 +40549,7 @@ module.exports = function registerApiRoutes(scope) {
                 const baseContext = await prepareBasePromptContext({ locationOverride: getCurrentPlayerLocation() });
                 const rendered = promptEnv.render('base-context.xml.njk', {
                     ...baseContext,
-                    promptType: 'faction-favors-generator',
+                    promptType: 'faction-favors-generator-v2',
                     favorEffectTypes: FactionFavorEffectRegistry.describeAll(),
                     factionsNeedingFavors: [faction.toJSON()],
                     favorToRegenerate: original,
@@ -40308,14 +40560,14 @@ module.exports = function registerApiRoutes(scope) {
                     throw new Error('faction-favors-generator base-context prompt is missing its system or generation prompt.');
                 }
                 const otherNames = new Set(faction.favors.filter(favor => favor.id !== favorId).map(favor => favor.name.toLowerCase()));
-                const { parsed } = await completeWithValidatedResponse({
+                const { parsed, response: favorRegenerationResponse } = await completeWithValidatedResponse({
                     messages: [
                         { role: 'system', content: promptData.systemPrompt },
                         { role: 'user', content: promptData.generationPrompt }
                     ],
                     metadataLabel: 'faction_favor_regeneration',
                     expectedXmlRootTag: 'factionFavors',
-                    xmlSchema: 'faction-favors.schema.xml'
+                    xmlSchema: 'faction-favors-v2.schema.xml'
                 }, response => {
                     const doc = Utils.parseXmlDocumentStrict(response, 'text/xml');
                     const root = doc.documentElement;
@@ -40330,15 +40582,14 @@ module.exports = function registerApiRoutes(scope) {
                     if (favors.length !== 1) {
                         throw new Error(`Return exactly one favor; got ${favors.length}.`);
                     }
-                    const [replacement] = favors;
-                    if (replacement.minThreshold !== original.minThreshold) {
-                        throw new Error(`The new favor's minThreshold must be ${original.minThreshold}, the same as the favor it replaces.`);
-                    }
+                    const replacement = FavorRuntime.normalizeRegeneration(original, favors[0], faction);
                     if (otherNames.has(replacement.name.toLowerCase())) {
                         throw new Error(`"${replacement.name}" is already another favor of ${faction.name}. Choose a different favor.`);
                     }
                     return replacement;
                 });
+                LLMClient.logPrompt({ prefix: 'faction_favor_regeneration', metadataLabel: 'faction_favor_regeneration', systemPrompt: promptData.systemPrompt, generationPrompt: promptData.generationPrompt, response: favorRegenerationResponse });
+                scope.assertRewardGameplayCurrent();
                 if (getContextRuntimeGeneration() !== runtimeGeneration || factions.get(factionId) !== faction || !faction.getFavor(favorId)) {
                     throw new Error('The game or faction changed while the favor was being regenerated; nothing was changed.');
                 }
@@ -40353,7 +40604,7 @@ module.exports = function registerApiRoutes(scope) {
             });
         }
 
-        app.post('/api/factions/:id/favors/:favorId/regenerate', async (req, res) => {
+        app.post('/api/factions/:id/favors/:favorId/regenerate', scope.withRewardGameplayOperation(async (req, res) => {
             try {
                 const notes = req.body?.notes;
                 if (notes !== undefined && notes !== null && typeof notes !== 'string') {
@@ -40369,7 +40620,49 @@ module.exports = function registerApiRoutes(scope) {
                 console.error('Failed to regenerate favor:', error);
                 res.status(error?.status || 500).json({ success: false, error: error?.message || 'Failed to regenerate favor.', stack: error?.stack || null });
             }
-        });
+        }));
+
+        app.post('/api/favors/individual/:providerId/:favorId/regenerate', scope.withRewardGameplayOperation(async (req, res) => {
+            try {
+                const notes = req.body?.notes;
+                if (notes !== undefined && notes !== null && typeof notes !== 'string') throw Object.assign(new Error('notes must be a string when provided.'), { status: 400 });
+                const tuple = { providerKind: 'individual', providerId: String(req.params.providerId || '').trim(), favorId: String(req.params.favorId || '').trim() };
+                const { favor: original, provider } = favorRuntime.resolve(tuple);
+                if (!provider || provider.isDead === true || !(provider.health > 0)) throw new Error('Individual favor regeneration requires its exact living provider.');
+                if (!currentPlayer || !config?.ai) throw new Error('Individual favor regeneration requires a loaded game and AI configuration.');
+                const runtimeGeneration = getContextRuntimeGeneration();
+                const baseContext = await prepareBasePromptContext({ locationOverride: getCurrentPlayerLocation() });
+                const promptData = parseXMLTemplate(promptEnv.render('base-context.xml.njk', {
+                    ...baseContext,
+                    promptType: 'individual-favor-regeneration-v2',
+                    favorEffectTypes: FactionFavorEffectRegistry.describeAll().filter(entry => !['reveal-route', 'fast-travel'].includes(entry.type)),
+                    favorProvider: { id: provider.id, name: provider.name, description: provider.description || '' },
+                    individualFavorToRegenerate: original,
+                    individualProviderFavors: IndividualFavor.forProvider(provider.id),
+                    favorRegenerationNotes: notes?.trim() || ''
+                }));
+                if (!promptData?.systemPrompt || !promptData?.generationPrompt) throw new Error('Individual favor regeneration prompt is missing system or generation text.');
+                const { parsed, response } = await completeWithValidatedResponse({
+                    messages: [{ role: 'system', content: promptData.systemPrompt }, { role: 'user', content: promptData.generationPrompt }],
+                    metadataLabel: 'individual_favor_regeneration', expectedXmlRootTag: 'favor', xmlSchema: 'individual-favor-v2.schema.xml'
+                }, text => {
+                    const root = Utils.parseXmlDocumentStrict(text, 'text/xml').documentElement;
+                    if (root?.tagName !== 'favor') throw new Error('Individual favor regeneration requires exactly one <favor> root.');
+                    const draft = parseFavorNode(root, { individual: true, path: 'individualFavor' });
+                    const candidate = IndividualFavor.normalize({ ...draft, id: original.id, providerCharacterId: provider.id, providerIdentity: { name: provider.name }, imageId: null, imagePrompt: '' });
+                    if (IndividualFavor.forProvider(provider.id).some(row => row.id !== original.id && row.name.toLowerCase() === candidate.name.toLowerCase())) throw new Error(`Individual provider ${provider.name} already has another favor named ${candidate.name}; use a distinct name.`);
+                    return candidate;
+                });
+                LLMClient.logPrompt({ prefix: 'individual_favor_regeneration', metadataLabel: 'individual_favor_regeneration', systemPrompt: promptData.systemPrompt, generationPrompt: promptData.generationPrompt, response });
+                scope.assertRewardGameplayCurrent();
+                if (getContextRuntimeGeneration() !== runtimeGeneration || getFactionFavorDeps().findActorById(provider.id) !== provider || JSON.stringify(IndividualFavor.get(original.id)) !== JSON.stringify(original)) throw new Error('The runtime, provider or favor changed during regeneration; start regeneration again.');
+                const favor = IndividualFavor.set(parsed);
+                favorRuntime.emitChanged({ reason: 'individual_definition_regenerated', providerKind: 'individual', providerId: provider.id, favorId: favor.id });
+                res.json({ success: true, providerKind: 'individual', providerId: provider.id, favor, previousName: original.name });
+            } catch (error) {
+                res.status(error.status || 500).json({ success: false, error: error.message, stack: error.stack });
+            }
+        }));
 
         // ----- Main quest -------------------------------------------------------
 
@@ -40420,6 +40713,7 @@ module.exports = function registerApiRoutes(scope) {
                     const generation = variables.mainQuestGeneration || null;
                     const sectionContext = {
                         stageCount: generation?.stageCount,
+                        followHeroJourney: generation?.followHeroJourney === true,
                         mode: generation?.mode,
                         mainQuest: mainQuestForSections,
                         resolvers: mainQuestRuntimeResolvers,
@@ -40524,6 +40818,7 @@ module.exports = function registerApiRoutes(scope) {
         }
 
         const mainQuestRuntime = MainQuestService.createMainQuestRuntime({
+            assertCurrent: () => scope.assertRewardGameplayCurrent(),
             getConfig: () => Globals.config,
             getPlayer: () => currentPlayer,
             getWorldMinute: () => Globals.getTotalWorldMinutes(),
@@ -40534,7 +40829,11 @@ module.exports = function registerApiRoutes(scope) {
             getQuestById: id => currentPlayer?.getQuestById?.(id)
                 || (Array.isArray(currentPlayer?.quests) ? currentPlayer.quests.find(quest => quest.id === id) : null)
                 || Quest.getById(id),
-            removePlayerQuest: questId => currentPlayer?.removeQuest(questId),
+            removePlayerQuest: questId => {
+                const quest = currentPlayer?.getQuestById(questId);
+                if (quest) scope.forgetQuestLargeItemDeliveries(quest);
+                return currentPlayer?.removeQuest(questId);
+            },
             scheduleEvent: args => scheduledEventScheduler.scheduleEvent(args),
             ScheduledEvent,
             Tracker,
@@ -40564,7 +40863,7 @@ module.exports = function registerApiRoutes(scope) {
             },
             emitUpdate: reason => {
                 Globals.emitToClient(null, 'main_quest_updated', { reason, state: getMainQuestClientState() });
-                if (['started', 'stage-complete', 'ending-reached', 'abandoned'].includes(reason)) {
+                if (['started', 'stage-complete', 'stage-quest-generated', 'ending-reached', 'abandoned'].includes(reason)) {
                     Globals.emitToClient(null, 'chat_history_updated', { reason: `main_quest_${reason}` });
                 }
             }
@@ -40603,9 +40902,13 @@ module.exports = function registerApiRoutes(scope) {
         function scheduleMainQuestCheckAfterTurn() {
             const decision = mainQuestRuntime.noteCompletedTurn();
             if (!decision) return false;
-            setImmediate(() => {
-                mainQuestRuntime.runCheck(decision).catch(error => reportMainQuestFailure(error, 'check'));
+            // Register the whole continuation before yielding so HTTP settlement
+            // retains its admitted lease through stage-quest creation and prose.
+            const work = new Promise(resolve => setImmediate(resolve)).then(() => {
+                scope.assertRewardGameplayCurrent();
+                return mainQuestRuntime.runCheck(decision);
             });
+            trackTurnContextWork(work).catch(error => reportMainQuestFailure(error, 'check'));
             return true;
         }
 
@@ -40617,7 +40920,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/main-quest/start', (req, res) => {
+        app.post('/api/main-quest/start', withRewardGameplayOperation((req, res) => {
             let request;
             try {
                 request = MainQuestService.normalizeStartRequest(req.body || {});
@@ -40635,32 +40938,36 @@ module.exports = function registerApiRoutes(scope) {
                 return res.status(400).json({ success: false, error: error.message });
             }
             Globals.emitToClient(null, 'main_quest_updated', { reason: 'starting', state: getMainQuestClientState() });
-            setImmediate(() => {
-                mainQuestRuntime.start(request).catch(error => reportMainQuestFailure(error, 'start'));
+            const work = new Promise(resolve => setImmediate(resolve)).then(() => {
+                scope.assertRewardGameplayCurrent();
+                return mainQuestRuntime.start(request);
             });
+            trackTurnContextWork(work).catch(error => reportMainQuestFailure(error, 'start'));
             res.status(202).json({ success: true, started: true });
-        });
+        }));
 
-        app.post('/api/main-quest/decline', async (req, res) => {
+        app.post('/api/main-quest/decline', withRewardGameplayOperation(async (req, res) => {
             try {
                 const offer = await mainQuestRuntime.declineOffer();
                 res.json({ success: true, offer });
             } catch (error) {
                 res.status(500).json({ success: false, error: error.message, stack: error.stack });
             }
-        });
+        }, { allowPending: true }));
 
-        app.post('/api/main-quest/abandon', async (req, res) => {
+        app.post('/api/main-quest/abandon', withRewardGameplayOperation(async (req, res) => {
             try {
+                const pendingDeliveries=questLargeItemRewardService.listPending(currentPlayer);
+                if (pendingDeliveries.length) return res.status(409).json({success:false,code:'QUEST_LARGE_ITEM_DELIVERY_REQUIRED',error:'Resolve pending large-item deliveries before abandoning their main quest.',pending:pendingDeliveries});
                 const abandoned = await mainQuestRuntime.abandon();
                 res.json({ success: true, abandoned: abandoned.toPlayerView(), ...getMainQuestClientState() });
             } catch (error) {
                 const status = /no active main quest/i.test(error.message) ? 409 : 500;
                 res.status(status).json({ success: false, error: error.message, stack: error.stack });
             }
-        });
+        }));
 
-        app.post('/api/main-quest/check', async (req, res) => {
+        app.post('/api/main-quest/check', withRewardGameplayOperation(async (req, res) => {
             try {
                 if (!MainQuest.getActive()) {
                     return res.status(409).json({ success: false, error: 'There is no active main quest to check.' });
@@ -40670,22 +40977,14 @@ module.exports = function registerApiRoutes(scope) {
             } catch (error) {
                 res.status(500).json({ success: false, error: error.message, stack: error.stack });
             }
-        });
+        }));
 
         app.get('/api/player/favors', (req, res) => {
             try {
-                const settings = FactionFavorService.resolveConfig(Globals.config);
                 if (!currentPlayer) {
                     return res.status(404).json({ success: false, error: 'No current player available.' });
                 }
-                res.json({
-                    success: true,
-                    enabled: settings.enabled,
-                    worldMinute: Globals.getTotalWorldMinutes(),
-                    favors: settings.enabled
-                        ? listFactionFavorsForCurrentPlayer({ includeLocked: req.query?.includeLocked === 'true' }).map(serializeFavorRowForClient)
-                        : []
-                });
+                res.json(favorRuntime.listPayload({ includeLocked: req.query?.includeLocked === 'true' }));
             } catch (error) {
                 console.error('Failed to list player favors:', error);
                 res.status(500).json({ success: false, error: error?.message || 'Failed to list player favors.', stack: error?.stack || null });
@@ -40746,7 +41045,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/factions/fill-missing', async (req, res) => {
+        app.post('/api/factions/fill-missing', withRewardGameplayOperation(async (req, res) => {
             try {
                 const incomingFaction = req.body?.faction;
                 if (!incomingFaction || typeof incomingFaction !== 'object') {
@@ -40803,7 +41102,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to auto-fill faction fields.'
                 });
             }
-        });
+        }));
 
         app.post('/api/settings/factions/fill-missing', async (req, res) => {
             try {
@@ -40924,7 +41223,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/factions', async (req, res) => {
+        app.post('/api/factions', withRewardGameplayOperation(async (req, res) => {
             try {
                 const body = req.body || {};
                 let violenceLevel = 1;
@@ -41040,7 +41339,7 @@ module.exports = function registerApiRoutes(scope) {
 
                 factions.set(faction.id, faction);
 
-                if (!faction.favors.length && FactionFavorService.resolveConfig(Globals.config).enabled
+                if (FavorRuntime.needsReputationBackfill(faction) && FactionFavorService.resolveConfig(Globals.config).enabled
                     && faction.reputationTiers.some(tier => tier.threshold > 0)) {
                     setImmediate(() => {
                         generateMissingFactionFavors({ factionNames: [faction.name], source: 'faction_created' }).catch(error => {
@@ -41064,9 +41363,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to create faction.'
                 });
             }
-        });
+        }));
 
-        app.put('/api/factions/:id', (req, res) => {
+        app.put('/api/factions/:id', withRewardGameplayOperation((req, res) => {
             try {
                 const factionId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
                 if (!factionId) {
@@ -41198,9 +41497,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to update faction.'
                 });
             }
-        });
+        }));
 
-        app.delete('/api/factions/:id', (req, res) => {
+        app.delete('/api/factions/:id', withRewardGameplayOperation((req, res) => {
             try {
                 const factionId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
                 if (!factionId) {
@@ -41279,9 +41578,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to delete faction.'
                 });
             }
-        });
+        }));
 
-        app.put('/api/player/factions/:id/standing', (req, res) => {
+        app.put('/api/player/factions/:id/standing', withRewardGameplayOperation((req, res) => {
             try {
                 const factionId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
                 if (!factionId) {
@@ -41333,7 +41632,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to update faction standing.'
                 });
             }
-        });
+        }));
 
         // Get all named locations (summary list)
         app.get('/api/locations', (req, res) => {
@@ -41642,7 +41941,7 @@ module.exports = function registerApiRoutes(scope) {
         });
 
         // Get location by ID
-        app.get('/api/locations/:id', async (req, res) => {
+        app.get('/api/locations/:id', async function inspectOrExpandLocation(req, res) {
             try {
                 const locationId = req.params.id;
                 let location = Location.get(locationId);
@@ -41670,6 +41969,9 @@ module.exports = function registerApiRoutes(scope) {
                     return !['0', 'false', 'no', 'off'].includes(normalized);
                 })();
 
+                if (shouldExpandStubs && location.isStub && !rewardGameplayRuntime.current()) {
+                    return withRewardGameplayOperation(inspectOrExpandLocation)(req, res);
+                }
                 if (shouldExpandStubs) {
                     if (location.isStub && location.stubMetadata?.isRegionEntryStub) {
                         try {
@@ -41729,7 +42031,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.put('/api/locations/:id', (req, res) => {
+        app.put('/api/locations/:id', withRewardGameplayOperation((req, res) => {
             try {
                 const locationId = req.params.id;
                 if (!locationId || typeof locationId !== 'string') {
@@ -41742,6 +42044,7 @@ module.exports = function registerApiRoutes(scope) {
                 }
 
                 const body = req.body || {};
+                assertNoRawOwnershipEdit(body);
                 const hasOwn = Object.prototype.hasOwnProperty;
                 const hasName = hasOwn.call(body, 'name');
                 const hasDescription = hasOwn.call(body, 'description');
@@ -42005,7 +42308,7 @@ module.exports = function registerApiRoutes(scope) {
                 console.error('Error updating location:', error);
                 res.status(500).json({ success: false, error: error.message || 'Unknown error updating location' });
             }
-        });
+        }));
 
         app.put('/api/locations/:id/favorite', (req, res) => {
             try {
@@ -42198,7 +42501,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/locations/:id/relocate', (req, res) => {
+        app.post('/api/locations/:id/relocate', withRewardGameplayOperation((req, res) => {
             try {
                 const locationIdRaw = req.params.id;
                 const locationId = typeof locationIdRaw === 'string' ? locationIdRaw.trim() : '';
@@ -42373,9 +42676,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to relocate location'
                 });
             }
-        });
+        }));
 
-        app.delete('/api/locations/:id', (req, res) => {
+        app.delete('/api/locations/:id', withRewardGameplayOperation((req, res) => {
             try {
                 const locationIdRaw = req.params.id;
                 const locationId = typeof locationIdRaw === 'string' ? locationIdRaw.trim() : '';
@@ -42399,6 +42702,12 @@ module.exports = function registerApiRoutes(scope) {
                         success: false,
                         error: 'Stub locations must be deleted via /api/stubs/:id.'
                     });
+                }
+
+                if (location.ownerCharacterId && req.body?.confirmOwnedDestruction !== true) {
+                    return res.status(409).json({ success: false, code: 'OWNED_PROPERTY_DESTRUCTION_CONFIRMATION_REQUIRED',
+                        error: `Confirm destruction of ${location.name}, owned by ${location.characterOwnership.ownerIdentity.name}.`,
+                        ownerCharacterId: location.ownerCharacterId, ownerName: location.characterOwnership.ownerIdentity.name });
                 }
 
                 const playerCurrentLocationId = typeof currentPlayer?.currentLocation === 'string'
@@ -42567,7 +42876,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to delete location'
                 });
             }
-        });
+        }));
 
         function findExitOnLocation(location, predicate) {
             if (!location || typeof location.getAvailableDirections !== 'function' || typeof location.getExit !== 'function') {
@@ -43932,7 +44241,14 @@ module.exports = function registerApiRoutes(scope) {
                 let deletedStubInfo = null;
                 let preservedStubInfo = null;
 
-                if (destinationLocation && destinationWasStub) {
+                const ownedPendingRegion = resolvedRegionStubId ? pendingRegionStubs.get(resolvedRegionStubId) : null;
+                const protectsOwnedStub = destinationLocation?.ownerCharacterId
+                    || ownedPendingRegion?.characterOwnership?.ownerCharacterId
+                    || (ownedPendingRegion?.locationIds || []).some(id => (gameLocations.get(id) || Location.get(id))?.ownerCharacterId);
+                if (destinationLocation && destinationWasStub && protectsOwnedStub) {
+                    preservedStubInfo = { stubId: destinationLocation.id, regionStubId: resolvedRegionStubId || null,
+                        reason: 'Direct character ownership is retained after its last exit is removed.' };
+                } else if (destinationLocation && destinationWasStub) {
                     if (destinationIsRegionStub) {
                         const remainingPendingRegionExits = resolvedRegionStubId
                             ? collectExitReferencesToPendingRegion(resolvedRegionStubId)
@@ -44486,6 +44802,15 @@ module.exports = function registerApiRoutes(scope) {
                         success: false,
                         error: `Stub '${stubId}' not found`
                     });
+                }
+
+                const pendingOwnerRegionId = stubLocation.stubMetadata?.targetRegionId || stubLocation.stubMetadata?.regionId;
+                const pendingOwnedState = pendingRegionStubs.get(pendingOwnerRegionId)?.characterOwnership;
+                const destructionOwner = pendingOwnedState?.ownerCharacterId ? pendingOwnedState : stubLocation.characterOwnership;
+                if (destructionOwner?.ownerCharacterId && req.body?.confirmOwnedDestruction !== true) {
+                    return res.status(409).json({ success: false, code: 'OWNED_PROPERTY_DESTRUCTION_CONFIRMATION_REQUIRED',
+                        error: `Confirm destruction of ${stubLocation.name}, owned by ${destructionOwner.ownerIdentity.name}.`,
+                        ownerCharacterId: destructionOwner.ownerCharacterId, ownerName: destructionOwner.ownerIdentity.name });
                 }
 
                 const npcSummaries = listNpcsAtLocation(stubId);
@@ -45403,6 +45728,8 @@ module.exports = function registerApiRoutes(scope) {
                     timeProgress: exitTravelTimeAdjustment?.timeProgress || null,
                     message: `Moved to ${locationData.name || locationData.id}`,
                     direction: matchedDirection,
+                    ownershipChanges: RewardEventPresentation.safeOwnershipChanges(whileYouWereAwayResult?.eventResult?.ownershipChanges),
+                    individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(whileYouWereAwayResult?.eventResult?.individualFavorChanges),
                     arrivalProcessingError
                 });
             } catch (error) {
@@ -46096,16 +46423,21 @@ module.exports = function registerApiRoutes(scope) {
                     typeof payload.harvestNotes === 'string' ? payload.harvestNotes.trim() : ''
                 );
 
-                if ((isSalvageAction || isHarvestAction) && slotItems.length !== 1) {
+                if (!isHarvestAction) {
+                    const installedInput = slotItems.find(({ thing }) => isInstalledModuleInventoryItem(thing));
+                    if (installedInput) return res.status(400).json({ success: false, error: `Selected item '${installedInput.thing.id}' is an installed module. Remove it from its base item before using it as an input.` });
+                }
+
+                if ((isHarvestAction && slotItems.length !== 1) || (isSalvageAction && slotItems.length === 0)) {
                     return res.status(400).json({
                         success: false,
                         error: isHarvestAction
                             ? 'Harvesting requires exactly one target item.'
-                            : 'Salvaging requires exactly one target item.'
+                            : 'Salvaging requires at least one selected target item.'
                     });
                 }
-                if ((isSalvageAction || isHarvestAction) && slotItems[0].quantity !== 1) {
-                    return res.status(400).json({ success: false, error: 'Salvage and harvest select exactly one target unit. Set slots[0].quantity to 1.' });
+                if (isHarvestAction && slotItems[0].quantity !== 1) {
+                    return res.status(400).json({ success: false, error: 'Harvest selects exactly one target unit. Set slots[0].quantity to 1.' });
                 }
 
                 const salvageTargetThing = (isSalvageAction || isHarvestAction) && slotItems[0]?.thing
@@ -46119,7 +46451,10 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
-                const usesSelectedInputQuantities = !isSalvageAction && !isHarvestAction;
+                const usesSelectedInputQuantities = !isHarvestAction;
+                const salvageSourceGroups = isSalvageAction
+                    ? buildSalvageSourceGroups({ slotItems, fallbackLevel: currentPlayer.level })
+                    : null;
                 const selectedQuantities = new Map(slotItems.map(slot => [slot.thing.id, slot.quantity]));
                 const resolveSelectedConsumption = (result, resultLevel) => {
                     if (usesSelectedInputQuantities) {
@@ -46134,9 +46469,27 @@ module.exports = function registerApiRoutes(scope) {
                     name: thing.name,
                     description: thing.description,
                     rarity: thing.rarity,
+                    level: thing.level,
                     thingType: thing.thingType
                 }));
 
+                const craftingActor = requestCraftActor;
+                const craftEpoch = requestCraftEpoch;
+                if (currentPlayer !== craftingActor || getRuntimeGenerationId() !== craftEpoch) throw new Error('The game or crafting actor changed while judging the craft; no inputs were consumed.');
+                const observedSources = [...new Map([
+                    ...slotItems.map(entry => entry.thing), stationThing
+                ].filter(Boolean).map(thing => [thing.id, thing])).values()];
+                const sourceFingerprint = () => JSON.stringify({
+                    epoch: getRuntimeGenerationId(), actorId: currentPlayer?.id,
+                    actorLevel: currentPlayer?.level, currentLocation: currentPlayer?.currentLocation,
+                    locationLevel: locationRecord?.baseLevel,
+                    sources: observedSources.map(thing => {
+                        if ((things.get(thing.id) || Thing.getById(thing.id)) !== thing) throw new Error(`Craft source ${thing.id} changed while preparing outputs; select the current source again.`);
+                        const holder = resolveItemFamilyMigrationHolder(thing);
+                        return { thingId: thing.id, count: thing.count, level: thing.level, checksum: thing.checksum, holder: { type: holder.type, id: holder.id } };
+                    })
+                });
+                const originalFingerprint = sourceFingerprint();
                 const baseContext = await prepareBasePromptContext({
                     locationOverride: locationRecord,
                     omitCraftHistory: true
@@ -46152,6 +46505,8 @@ module.exports = function registerApiRoutes(scope) {
                     stationName,
                     craftingItems: craftingItemsForPrompt,
                     selectedInputQuantities: usesSelectedInputQuantities,
+                    selectedSalvageBatch: isSalvageAction,
+                    salvageSourceGroups,
                     craftingNotes,
                     craftTargetType: effectiveCraftTargetType,
                     omitGameHistory: true
@@ -46243,7 +46598,7 @@ module.exports = function registerApiRoutes(scope) {
                             };
                         }
 
-                        const parsedCraftingResults = await parseCraftingResultsResponse(response, { outputKind: effectiveCraftTargetType || 'item' });
+                        const parsedCraftingResults = await parseCraftingResultsResponse(response, { outputKind: effectiveCraftTargetType || 'item', salvageSourceGroups });
                         const parsedBaseSuccessResult = parsedCraftingResults.get('success') || null;
                         if (!parsedBaseSuccessResult) {
                             throw new Error('Craft plausibility response missing a usable standard success result.');
@@ -46369,6 +46724,8 @@ module.exports = function registerApiRoutes(scope) {
                         targetName: degreeTargetName,
                         inputItems: craftingItemsForPrompt,
                         selectedInputQuantities: usesSelectedInputQuantities,
+                        selectedSalvageBatch: isSalvageAction,
+                        salvageSourceGroups,
                         validateResults: ({ selectedResult: candidateResult }) => {
                             resolveSelectedConsumption(candidateResult, mappedLevel);
                         }
@@ -46390,9 +46747,6 @@ module.exports = function registerApiRoutes(scope) {
                 const consumedNameList = !protectedConsumptionThingIds.length && Array.isArray(selectedResult.itemsConsumed)
                     ? selectedResult.itemsConsumed.filter(name => typeof name === 'string' && name.trim())
                     : [];
-                if (isSalvageAction && !consumedNameList.length && salvageTargetThing?.name) {
-                    consumedNameList.push(salvageTargetThing.name);
-                }
 
                 // Print created and consumed items for crafting log
                 console.log(`🎨 Crafting action at ${stationName}:`);
@@ -46408,7 +46762,7 @@ module.exports = function registerApiRoutes(scope) {
                     .filter(thing => !protectedConsumptionThingIds.includes(thing.id));
                 const { unmatchedConsumedNames } = selectedConsumption;
                 const consumedItems = usesSelectedInputQuantities
-                    ? selectedResult.consumedItems
+                    ? selectedConsumption.consumedItems
                     : consumedThings.map(thing => ({ thingId: thing.id, quantity: 1 }));
                 const consumedQuantities = new Map(consumedItems.map(item => [item.thingId, item.quantity]));
 
@@ -46446,23 +46800,6 @@ module.exports = function registerApiRoutes(scope) {
                     return finalLevel;
                 };
 
-                const craftingActor = requestCraftActor;
-                const craftEpoch = requestCraftEpoch;
-                if (currentPlayer !== craftingActor || getRuntimeGenerationId() !== craftEpoch) throw new Error('The game or crafting actor changed while judging the craft; no inputs were consumed.');
-                const observedSources = [...new Map([
-                    ...slotItems.map(entry => entry.thing), ...consumedThings, salvageTargetThing, stationThing
-                ].filter(Boolean).map(thing => [thing.id, thing])).values()];
-                const sourceFingerprint = () => JSON.stringify({
-                    epoch: getRuntimeGenerationId(), actorId: currentPlayer?.id,
-                    actorLevel: currentPlayer?.level, currentLocation: currentPlayer?.currentLocation,
-                    locationLevel: locationRecord?.baseLevel,
-                    sources: observedSources.map(thing => {
-                        if ((things.get(thing.id) || Thing.getById(thing.id)) !== thing) throw new Error(`Craft source ${thing.id} changed while preparing outputs; select the current source again.`);
-                        const holder = resolveItemFamilyMigrationHolder(thing);
-                        return { thingId: thing.id, count: thing.count, checksum: thing.checksum, holder: { type: holder.type, id: holder.id } };
-                    })
-                });
-                const originalFingerprint = sourceFingerprint();
                 const assertCraftInputsCurrent = () => {
                     if (currentPlayer !== craftingActor || getRuntimeGenerationId() !== craftEpoch
                         || sourceFingerprint() !== originalFingerprint
@@ -46479,6 +46816,7 @@ module.exports = function registerApiRoutes(scope) {
                         for (const { thing } of slotItems) {
                             if (!liveAvailableIds.has(thing.id)) throw new Error(`Selected input ${thing.id} is no longer available at the current location.`);
                             assertThingVisibleToPlayerForInteraction(thing, { action: 'consume for crafting' });
+                            if (isInstalledModuleInventoryItem(thing)) throw new Error(`Selected input ${thing.id} is now installed in another item. Remove the module before selecting it again.`);
                             if (isNonEmptyCraftingContainer(thing) || thing.isEquipped || thing.equippedSlot) throw new Error(`Selected input ${thing.id} is now equipped or contains items; resolve its state before crafting.`);
                         }
                     }
@@ -46581,7 +46919,7 @@ module.exports = function registerApiRoutes(scope) {
                 const joinCapturedItems = items => items.flatMap((item, index) => index ? [', ', item] : [item]);
                 const capturedResource = salvageTargetThing ? { item: craftInputSnapshots.get(salvageTargetThing.id) } : null;
                 const harvestSourceName = salvageTargetThing?.name || 'a resource';
-                const salvageSourceName = salvageTargetThing?.name || 'an item';
+                const salvageSourceName = slotItems.map(entry => formatCraftSummaryItem(entry.thing, entry.quantity)).join(', ') || 'an item';
                 const processSourceNames = slotItems.map(entry => formatCraftSummaryItem(entry.thing, entry.quantity));
                 const processSourceLabel = processSourceNames.length ? processSourceNames.join(', ') : 'materials';
                 const craftSourceNames = consumedThings.map(thing => formatCraftSummaryItem(thing, consumedQuantities.get(thing.id)));
@@ -46657,6 +46995,7 @@ module.exports = function registerApiRoutes(scope) {
                                 : intendedItemName,
                             stationName,
                             inputItems: craftingItemsForPrompt,
+                            selectedSalvageBatch: isSalvageAction,
                             success_or_failure: actionOutcome.label || actionOutcome.degree || '',
                             producedItem: producedItemDescriptor,
                             consumedItems: consumedThings.map(thing => ({ name: thing.name, thingId: thing.id, quantity: consumedQuantities.get(thing.id) })),
@@ -46872,13 +47211,13 @@ module.exports = function registerApiRoutes(scope) {
                         if (recoveredNames.length) {
                             eventItems.push({
                                 icon: '♻️',
-                                ...composeCraftItemResultSummary(actorName, 'salvaged', capturedRecoveredItems, ['from ', capturedResource || salvageSourceName]),
+                                ...composeCraftItemResultSummary(actorName, 'salvaged', capturedRecoveredItems, ['from ', ...joinCapturedItems(capturedProcessItems)]),
                                 category: 'inventory'
                             });
                         } else {
                             eventItems.push({
                                 icon: '♻️',
-                                ...composeItemSummary([`${actorName} attempted to salvage from `, capturedResource || salvageSourceName, ' but recovered nothing usable.']),
+                                ...composeItemSummary([`${actorName} attempted to salvage from `, ...joinCapturedItems(capturedProcessItems), ' but recovered nothing usable.']),
                                 category: 'inventory'
                             });
                         }
@@ -47016,6 +47355,8 @@ module.exports = function registerApiRoutes(scope) {
                                     || (Array.isArray(additionalEvents.needBarChanges) && additionalEvents.needBarChanges.length)
                                     || (Array.isArray(additionalEvents.dispositionChanges) && additionalEvents.dispositionChanges.length)
                                     || (Array.isArray(additionalEvents.factionReputationChanges) && additionalEvents.factionReputationChanges.length)
+                                    || (Array.isArray(additionalEvents.ownershipChanges) && additionalEvents.ownershipChanges.length)
+                                    || (Array.isArray(additionalEvents.individualFavorChanges) && additionalEvents.individualFavorChanges.length)
                                 );
                             if (hasAdditionalEvents) {
                                 recordEventSummaryEntry({
@@ -47027,6 +47368,8 @@ module.exports = function registerApiRoutes(scope) {
                                     needBarChanges: additionalEvents.needBarChanges || null,
                                     dispositionChanges: additionalEvents.dispositionChanges || null,
                                     factionReputationChanges: additionalEvents.factionReputationChanges || null,
+                                    ownershipChanges: additionalEvents.ownershipChanges || null,
+                                    individualFavorChanges: additionalEvents.individualFavorChanges || null,
                                     parentId: (additionalEffectEntry && additionalEffectEntry.id) || (chatEntry ? chatEntry.id : null),
                                     locationId: resolvedLocationId
                                 });
@@ -47062,6 +47405,8 @@ module.exports = function registerApiRoutes(scope) {
                                 needBarChanges: [],
                                 dispositionChanges: [],
                                 factionReputationChanges: [],
+                                ownershipChanges: [],
+                                individualFavorChanges: [],
                                 questCompletionRewards: [],
                                 completedQuestObjectives: [],
                                 followupResults: [],
@@ -47890,6 +48235,8 @@ module.exports = function registerApiRoutes(scope) {
                                     || (Array.isArray(additionalEvents.needBarChanges) && additionalEvents.needBarChanges.length)
                                     || (Array.isArray(additionalEvents.dispositionChanges) && additionalEvents.dispositionChanges.length)
                                     || (Array.isArray(additionalEvents.factionReputationChanges) && additionalEvents.factionReputationChanges.length)
+                                    || (Array.isArray(additionalEvents.ownershipChanges) && additionalEvents.ownershipChanges.length)
+                                    || (Array.isArray(additionalEvents.individualFavorChanges) && additionalEvents.individualFavorChanges.length)
                                 );
                             if (hasAdditionalEvents) {
                                 recordEventSummaryEntry({
@@ -47901,6 +48248,8 @@ module.exports = function registerApiRoutes(scope) {
                                     needBarChanges: additionalEvents.needBarChanges || null,
                                     dispositionChanges: additionalEvents.dispositionChanges || null,
                                     factionReputationChanges: additionalEvents.factionReputationChanges || null,
+                                    ownershipChanges: additionalEvents.ownershipChanges || null,
+                                    individualFavorChanges: additionalEvents.individualFavorChanges || null,
                                     parentId: (additionalEffectEntry && additionalEffectEntry.id) || (chatEntry ? chatEntry.id : null),
                                     locationId: resolvedLocationId
                                 });
@@ -47936,6 +48285,8 @@ module.exports = function registerApiRoutes(scope) {
                                 needBarChanges: [],
                                 dispositionChanges: [],
                                 factionReputationChanges: [],
+                                ownershipChanges: [],
+                                individualFavorChanges: [],
                                 questCompletionRewards: [],
                                 completedQuestObjectives: [],
                                 followupResults: [],
@@ -49167,7 +49518,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/things/combine-stacks', (req, res) => {
+        app.post('/api/things/combine-stacks', withRewardGameplayOperation((req, res) => {
             try {
                 const keepThingId = normalizeAiItemCombinerText(req.body?.keepThingId, 'keepThingId');
                 if (!keepThingId) {
@@ -49261,7 +49612,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to combine item stacks'
                 });
             }
-        });
+        }));
 
         // Get a specific thing by ID
         app.get('/api/things/:id', (req, res) => {
@@ -49288,7 +49639,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/mod-thing-context-actions/:actionId', async (req, res) => {
+        app.post('/api/mod-thing-context-actions/:actionId', withRewardGameplayOperation(async (req, res) => {
             try {
                 const actionId = typeof req.params.actionId === 'string' ? req.params.actionId.trim() : '';
                 if (!actionId) {
@@ -49366,7 +49717,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message
                 });
             }
-        });
+        }));
 
         app.get('/api/gear-slots', (req, res) => {
             try {
@@ -49427,7 +49778,7 @@ module.exports = function registerApiRoutes(scope) {
         });
 
         // Update a thing
-        app.put('/api/things/:id', async (req, res) => {
+        app.put('/api/things/:id', withRewardGameplayOperation(async (req, res) => {
             try {
                 const { id } = req.params;
                 const {
@@ -49699,9 +50050,9 @@ module.exports = function registerApiRoutes(scope) {
                     fix: error.fix
                 });
             }
-        });
+        }));
 
-        app.post('/api/things/:id/separate', async (req, res) => {
+        app.post('/api/things/:id/separate', withRewardGameplayOperation(async (req, res) => {
             try {
                 const thingId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
                 if (!thingId) return res.status(400).json({ success: false, error: 'Thing ID is required.' });
@@ -49785,9 +50136,9 @@ module.exports = function registerApiRoutes(scope) {
                 return res.status(error?.statusCode || 400).json({ success: false, error: error.message,
                     stack: error.stack, field: error.field, fix: error.fix });
             }
-        });
+        }));
 
-        app.post('/api/things/:id/split-stack', (req, res) => {
+        app.post('/api/things/:id/split-stack', withRewardGameplayOperation((req, res) => {
             let splitThing = null;
             try {
                 const rawThingId = req.params.id;
@@ -49920,9 +50271,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to split stack'
                 });
             }
-        });
+        }));
 
-        app.post('/api/things/:id/merge-stacks', (req, res) => {
+        app.post('/api/things/:id/merge-stacks', withRewardGameplayOperation((req, res) => {
             try {
                 const rawThingId = req.params.id;
                 const thingId = typeof rawThingId === 'string' ? rawThingId.trim() : '';
@@ -50060,7 +50411,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to merge stacks'
                 });
             }
-        });
+        }));
 
         function resolveRequestContainer(containerId) {
             const normalizedContainerId = typeof containerId === 'string' ? containerId.trim() : '';
@@ -50427,6 +50778,10 @@ module.exports = function registerApiRoutes(scope) {
             if (!pendingContents.length) {
                 return [];
             }
+            if (!rewardGameplayRuntime.current()) {
+                return rewardGameplayRuntime.run(() => ensureContainerContentsGenerated(container, { location }));
+            }
+            rewardGameplayRuntime.assertCurrent();
             if (typeof generateContainerContentsForThing !== 'function') {
                 throw createContainerMoveError('Container contents generation helper is unavailable.', 500);
             }
@@ -51067,6 +51422,8 @@ module.exports = function registerApiRoutes(scope) {
                         needBarChanges: eventResult.needBarChanges || null,
                         dispositionChanges: eventResult.dispositionChanges || null,
                         factionReputationChanges: eventResult.factionReputationChanges || null,
+                        ownershipChanges: eventResult.ownershipChanges || null,
+                        individualFavorChanges: eventResult.individualFavorChanges || null,
                         timeProgress: eventResult.timeProgress || null,
                         timestamp: chatEntry?.timestamp || new Date().toISOString(),
                         parentId: chatEntry?.id || null,
@@ -51088,6 +51445,8 @@ module.exports = function registerApiRoutes(scope) {
                     container: typeof container.toJSON === 'function' ? container.toJSON() : { id: container.id },
                     locationRefreshRequested: true,
                     eventChecks: eventResult?.html || null,
+                    ownershipChanges: RewardEventPresentation.safeOwnershipChanges(eventResult?.ownershipChanges),
+                    individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(eventResult?.individualFavorChanges),
                     timeProgress: containerOpenTimeProgress,
                     worldTime: buildWorldTimePayload({
                         transitions: Array.isArray(containerOpenTimeProgress?.transitions)
@@ -51112,12 +51471,16 @@ module.exports = function registerApiRoutes(scope) {
             } catch (error) {
                 return res.status(error.status || 500).json({
                     success: false,
-                    error: error.message || 'Failed to load container inventory'
+                    error: error.message || 'Failed to load container inventory',
+                    code: error.code,
+                    stack: error.stack,
+                    ...(error.pending ? { pending: error.pending } : {}),
+                    ...(error.chatEntryIds ? { chatEntryIds: error.chatEntryIds } : {})
                 });
             }
         });
 
-        app.post('/api/things/:id/container/move-in', async (req, res) => {
+        app.post('/api/things/:id/container/move-in', withRewardGameplayOperation(async (req, res) => {
             try {
                 if (!currentPlayer) {
                     return res.status(404).json({
@@ -51173,9 +51536,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to move item into container'
                 });
             }
-        });
+        }));
 
-        app.post('/api/things/:id/container/move-out', async (req, res) => {
+        app.post('/api/things/:id/container/move-out', withRewardGameplayOperation(async (req, res) => {
             try {
                 if (!currentPlayer) {
                     return res.status(404).json({
@@ -51218,9 +51581,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to move item out of container'
                 });
             }
-        });
+        }));
 
-        app.post('/api/things/:id/give', (req, res) => {
+        app.post('/api/things/:id/give', withRewardGameplayOperation((req, res) => {
             try {
                 const rawThingId = req.params.id;
                 const thingId = typeof rawThingId === 'string' ? rawThingId.trim() : '';
@@ -51435,9 +51798,9 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to move item into inventory'
                 });
             }
-        });
+        }));
 
-        app.post('/api/things/:id/teleport', (req, res) => {
+        app.post('/api/things/:id/teleport', withRewardGameplayOperation((req, res) => {
             try {
                 const { id } = req.params;
                 const thingId = typeof id === 'string' ? id.trim() : '';
@@ -51605,7 +51968,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to teleport item'
                 });
             }
-        });
+        }));
 
         function detachThingFromContainingContainers(thing) {
             if (!thing?.id) {
@@ -51635,7 +51998,7 @@ module.exports = function registerApiRoutes(scope) {
             return touchedContainers;
         }
 
-        app.post('/api/things/:id/drop', (req, res) => {
+        app.post('/api/things/:id/drop', withRewardGameplayOperation((req, res) => {
             try {
                 const { id } = req.params;
                 const thingId = typeof id === 'string' ? id.trim() : '';
@@ -51822,10 +52185,10 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to drop item'
                 });
             }
-        });
+        }));
 
         // Delete a thing
-        app.delete('/api/things/:id', (req, res) => {
+        app.delete('/api/things/:id', withRewardGameplayOperation((req, res) => {
             try {
                 const { id } = req.params;
                 const result = deleteThingById(id);
@@ -51851,7 +52214,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error.message || 'Failed to delete thing'
                 });
             }
-        });
+        }));
 
         app.get('/api/things/:id/currency-conversion', (req, res) => {
             try {
@@ -51869,7 +52232,7 @@ module.exports = function registerApiRoutes(scope) {
             }
         });
 
-        app.post('/api/things/:id/convert-to-currency', (req, res) => {
+        app.post('/api/things/:id/convert-to-currency', withRewardGameplayOperation((req, res) => {
             try {
                 const conversionPlayer = Globals.currentPlayer || currentPlayer || null;
                 if (!conversionPlayer || conversionPlayer.isNPC === true) {
@@ -51925,7 +52288,7 @@ module.exports = function registerApiRoutes(scope) {
                     error: error?.message || 'Failed to convert item to currency.'
                 });
             }
-        });
+        }));
 
         // Get all scenery things
         app.get('/api/things/scenery', (req, res) => {
@@ -55087,6 +55450,11 @@ module.exports = function registerApiRoutes(scope) {
         };
 
         async function performGameSave({ requestedSaveName = null, saveRoot = null } = {}) {
+            if (!rewardGameplayRuntime.current()) {
+                return rewardGameplayRuntime.run(() => performGameSave({ requestedSaveName, saveRoot }),
+                    { allowPending: true });
+            }
+            rewardGameplayRuntime.assertCurrent();
             if (!currentPlayer) {
                 const error = new Error('No current player to save');
                 error.code = 'NO_PLAYER';
@@ -55369,6 +55737,7 @@ module.exports = function registerApiRoutes(scope) {
                     if (favor?.id) validFavorIds.add(favor.id);
                 }
             }
+            for (const favor of require('./IndividualFavor.js').all()) validFavorIds.add(favor.id);
 
             for (const player of players.values()) {
                 if (!player) {
@@ -57771,7 +58140,10 @@ module.exports = function registerApiRoutes(scope) {
             if (deltaMinutes < 0 && Globals.getTotalWorldMinutes() + deltaMinutes < 0) {
                 throw new Error('Cannot rewind time before day 0, 12:00 AM.');
             }
-            if (deltaMinutes !== 0) sealQuestOfferDecisions();
+            if (deltaMinutes !== 0) {
+                scope.assertNoPendingLargeItemDelivery();
+                sealQuestOfferDecisions();
+            }
 
             if (deltaMinutes >= 0) {
                 timeProgress = Globals.advanceTime(deltaMinutes, { source });
@@ -57884,6 +58256,8 @@ module.exports = function registerApiRoutes(scope) {
                 needBarChanges: [],
                 dispositionChanges: [],
                 factionStandingChanges: [],
+                ownershipChanges: [],
+                individualFavorChanges: [],
                 questCompletionRewards: [],
                 questCompletionErrors: [],
                 completedQuestObjectives: [],
@@ -57915,6 +58289,8 @@ module.exports = function registerApiRoutes(scope) {
                 currencyChanges: processingContext.currencyChanges,
                 dispositionChanges: processingContext.dispositionChanges,
                 factionReputationChanges: processingContext.factionStandingChanges,
+                ownershipChanges: processingContext.ownershipChanges,
+                individualFavorChanges: processingContext.individualFavorChanges,
                 timestamp,
                 locationId
             });
@@ -57983,7 +58359,9 @@ module.exports = function registerApiRoutes(scope) {
                 currencyChanges: processingContext.currencyChanges,
                 dispositionChanges: processingContext.dispositionChanges,
                 factionStandingChanges: processingContext.factionStandingChanges,
-                followupResults: processingContext.followupResults
+                ownershipChanges: RewardEventPresentation.safeOwnershipChanges(processingContext.ownershipChanges),
+                individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(processingContext.individualFavorChanges),
+                followupResults: processingContext.followupResults.map(RewardEventPresentation.publicEventResult)
             };
         }
 
@@ -58000,7 +58378,7 @@ module.exports = function registerApiRoutes(scope) {
             const replayEntries = [];
             let processingError = null;
             try {
-                return await EventReprocessor.replayLatest({
+                const replayResult = await EventReprocessor.replayLatest({
                     history: chatHistory,
                     player: currentPlayer,
                     resolveLocation: identity => gameLocations.get(identity)
@@ -58021,6 +58399,8 @@ module.exports = function registerApiRoutes(scope) {
                             needBarChanges: result.needBarChanges,
                             dispositionChanges: result.dispositionChanges,
                             factionReputationChanges: result.factionReputationChanges,
+                            ownershipChanges: result.ownershipChanges,
+                            individualFavorChanges: result.individualFavorChanges,
                             parentId: source.id,
                             timestamp: new Date().toISOString(),
                             locationId: source.locationId || source.metadata?.locationId
@@ -58037,6 +58417,7 @@ module.exports = function registerApiRoutes(scope) {
                         });
                     }
                 });
+                return { ...replayResult, results: replayResult.results.map(RewardEventPresentation.publicEventResult) };
             } catch (error) {
                 processingError = error;
                 throw error;
@@ -58209,10 +58590,16 @@ module.exports = function registerApiRoutes(scope) {
             };
         }
 
-        app.post('/api/slash-command', async (req, res) => {
+        app.post('/api/slash-command', withRewardGameplayOperation(async (req, res) => {
             try {
                 const request = normalizeSlashCommandRequest(req.body || {});
                 const { CommandModule, providedArgs } = resolveSlashCommandInvocation(request);
+                const inspectionCommands = new Set(['help', 'get', 'list_npcs', 'locate', 'world_outline',
+                    'scheduled', 'vehicle_status', 'scene_summaries', 'plot_analysis', 'calendar_info',
+                    'weather', 'slopwords', 'orphaned_locations', 'exit_backtraces', 'export_history']);
+                if (currentPlayer && !inspectionCommands.has(CommandModule.name)) {
+                    scope.assertNoPendingLargeItemDelivery(req);
+                }
                 const replies = [];
                 const executionOptions = resolveSlashCommandExecutionOptions(CommandModule);
                 const interaction = buildSlashCommandInteractionContext({
@@ -58249,18 +58636,22 @@ module.exports = function registerApiRoutes(scope) {
                         errors: error.validationErrors
                     });
                 }
-                return res.status(error.statusCode || 500).json({
+                return res.status(error.statusCode || error.status || 500).json({
                     success: false,
                     error: error.message,
+                    code: error.code,
+                    ...(error.pending ? { pending: error.pending } : {}),
+                    ...(error.chatEntryIds ? { chatEntryIds: error.chatEntryIds } : {}),
                     stack: error.stack,
                     ...(error.promptFailure ? { promptFailure: error.promptFailure } : {}),
                     ...(error.eventReplayWarnings ? { warnings: error.eventReplayWarnings } : {})
                 });
             }
-        });
+        }, { allowPending: true }));
 
-        app.post('/api/slash-command/upload', async (req, res) => {
+        app.post('/api/slash-command/upload', withRewardGameplayOperation(async (req, res) => {
             try {
+                if (currentPlayer) scope.assertNoPendingLargeItemDelivery(req);
                 const request = normalizeSlashCommandRequest(req.body || {});
                 const uploads = normalizeSlashCommandUploads(req.body?.uploads);
                 if (!uploads.length) {
@@ -58290,12 +58681,16 @@ module.exports = function registerApiRoutes(scope) {
                         errors: error.validationErrors
                     });
                 }
-                return res.status(error.statusCode || 500).json({
+                return res.status(error.statusCode || error.status || 500).json({
                     success: false,
-                    error: error.message
+                    error: error.message,
+                    code: error.code,
+                    stack: error.stack,
+                    ...(error.pending ? { pending: error.pending } : {}),
+                    ...(error.chatEntryIds ? { chatEntryIds: error.chatEntryIds } : {})
                 });
             }
-        });
+        }, { allowPending: true }));
 
         // Delete a save
         app.delete('/api/save/:saveName', (req, res) => {

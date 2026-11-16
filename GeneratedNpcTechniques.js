@@ -1,6 +1,7 @@
 'use strict';
 
 const TechniqueService = require('./TechniqueService.js');
+const PromptFailureReporter = require('./PromptFailureReporter.js');
 
 const children = node => Array.from(node.childNodes || []).filter(child => child.nodeType === 1);
 
@@ -89,4 +90,18 @@ async function initializeGeneratedNpcTechniques(actors, options) {
     }
 }
 
-module.exports = { parseGeneratedNpcTechniques, applyGeneratedNpcTechniques, initializeGeneratedNpcTechniques, isGeneratedNpcTechniqueError };
+async function initializeGeneratedNpcTechniquesForGameplay(actors, options) {
+    try {
+        const receipts = await initializeGeneratedNpcTechniques(actors, options);
+        return { initialized: true, receipts };
+    } catch (error) {
+        const promptFailure = PromptFailureReporter.getFailure(error);
+        if (PromptFailureReporter.isCancellation(error) || promptFailure?.metadataLabel !== 'starting_techniques') throw error;
+        // The prompt reporter already emitted the full stack to the client and
+        // turn audit. Keep this failure visible in server logs as gameplay proceeds.
+        console.error('Starting-technique prompt failed; initialization remains incomplete and gameplay will continue:', error);
+        return { initialized: false, error, promptFailure };
+    }
+}
+
+module.exports = { parseGeneratedNpcTechniques, applyGeneratedNpcTechniques, initializeGeneratedNpcTechniques, initializeGeneratedNpcTechniquesForGameplay, isGeneratedNpcTechniqueError };

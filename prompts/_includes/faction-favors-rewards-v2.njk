@@ -1,0 +1,4 @@
+<repeatableFavors>
+{% for favor in factionFavors %}<favor><providerKind>{{ favor.providerKind }}</providerKind><providerId>{{ favor.providerId }}</providerId><favorId>{{ favor.favorId }}</favorId><providerName>{{ favor.providerName }}</providerName><name>{{ favor.name }}</name><shortDescription>{{ favor.shortDescription }}</shortDescription><status>{{ favor.status }}</status></favor>{% endfor %}
+<instructions>These are exact provider-qualified repeatable service definitions. A favor on cooldown or needing presence cannot be supplied in prose. Available services apply through the canonical favor action. Individual providers follow their own presence rule; faction travel and territory authority do not extend to individuals. Permanent grants remove reputation eligibility only and preserve cooldown/presence/native target requirements.</instructions>
+</repeatableFavors>

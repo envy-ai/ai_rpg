@@ -12,7 +12,7 @@ const apiSource = fs.readFileSync(path.join(__dirname, '..', 'api.js'), 'utf8');
 function registerDeleteRoute({ history, sceneSummaries }) {
     const invalidationStart = apiSource.indexOf('        const invalidateSceneSummariesForDeletedHistoryEntries = (reason) => {');
     const invalidationEnd = apiSource.indexOf('\n        const parseBatchSummaryResponse =', invalidationStart);
-    const routeStart = apiSource.indexOf("        app.delete('/api/chat/message', (req, res) => {");
+    const routeStart = apiSource.indexOf("        app.delete('/api/chat/message', withRewardGameplayOperation((req, res) => {");
     const routeEnd = apiSource.indexOf('\n        // Player management API endpoints', routeStart);
     assert.ok(invalidationStart >= 0, 'actual scene-summary invalidation helper should exist');
     assert.ok(invalidationEnd > invalidationStart, 'scene-summary invalidation helper boundary should exist');
@@ -29,6 +29,9 @@ function registerDeleteRoute({ history, sceneSummaries }) {
     const context = {
         app,
         chatHistory: history,
+        currentPlayer: null,
+        scope: { markLargeItemDeliveryChatDirty() {} },
+        withRewardGameplayOperation: handler => handler,
         Globals: { getSceneSummaries: () => sceneSummaries },
         findDeletedCoveredSceneSummaryEntryIds,
         console: { warn() {} },

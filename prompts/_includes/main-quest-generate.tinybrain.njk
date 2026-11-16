@@ -7,6 +7,7 @@
 {% else %}Create a new storyline.
 {% endif %}
 {% if mainQuestGeneration.previous %}{% set mainQuestFull = mainQuestGeneration.previous %}{% include "_includes/main-quest-state.njk" %}{% endif %}
+{% if mainQuestGeneration.followHeroJourney %}{% set heroJourneyBeats = mainQuestGeneration.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
 
 Step 1. The core idea: title, a premise the player is told (no spoilers), the GM-private hidden truth, and the antagonist. The antagonist may be an existing faction or NPC (exact name) or something new (leave the names empty).
 Return XML only:
@@ -20,7 +21,7 @@ Return XML only:
 
 {% llmparse('main_quest_section', 'concept') as concept %}
 
-Step 2. The roles and exactly {{ mainQuestGeneration.stageCount }} stages for that idea. Each stage's exitCondition says what must become true in the world, never the route. Roles are story functions such as "the informant"; bind one to an existing NPC or faction (exact name) only when it clearly fits, otherwise leave boundTo empty.
+Step 2. The roles and exactly {{ mainQuestGeneration.stageCount }} stages for that idea{% if mainQuestGeneration.followHeroJourney %}, one for each reference beat in its numbered order{% endif %}. Each stage's exitCondition says what must become true in the world, never the route. Roles are story functions such as "the informant"; bind one to an existing NPC or faction (exact name) only when it clearly fits, otherwise leave boundTo empty. Stages should generally increase in challenge and narrative significance as the story progresses. Unless incompatible with the game’s established tone, include combat encounters in some stages and journeys into previously unexplored, dangerous regions in others. These should be distinct regions, not merely new locations within an already explored region. A stage may span multiple regions when appropriate. Combat encounters may admit stealth, negotiation, or other resolutions; exit conditions should describe the required outcome without prescribing how it is achieved.
 Return XML only:
 <mainQuestPlan>
   <roles>

@@ -3,6 +3,8 @@
 ## Purpose
 Represents a player-owned quest with objectives, reward metadata, giver metadata, pause/reward flags, and derived completion state. The class also maintains process-local indexes for lookup by id and sanitized name.
 
+Receipt-backed technique, faction/individual favor and property promises use `rewardBenefits` and the strict shared `rewardBenefitResults` map. Physical scenery uses separate `rewardLargeItems` definitions and `largeItemDeliveries`; completion creates durable entitlements without waiting for the browser. Constructors and edit/load boundaries normalize these fields. `toJSON()` clones normalized promises/results rather than rerunning detached-mechanics validation on every ordinary serialization. Public API and offer projections go through `QuestRewardPreview`; private saves retain complete prepared promises.
+
 ## Key State
 - `#id`: first-three-name-word `quest_...` ID unless a non-empty id is supplied.
 - `name`: required non-empty display name.
@@ -122,3 +124,11 @@ obsolete refresh/modal/button writes and releases collections; cached pagehide
 keeps them live. Original parse/Error/server backtraces from touched operations use
 persistent PageFeedback. The editor's late submit continuation also checks final
 ownership before clearing its destroyed row controllers.
+
+## Receipt-backed and large physical rewards
+
+`rewardBenefitResults` is a map keyed by stable benefit ID, normalized by [QuestRewardResults](QuestRewardResults.md). Missing legacy state becomes `{}`; a present non-map or a mismatched quest/benefit/type rejects. These detached presentation snapshots do not authorize grants: domain receipts remain authoritative. `toJSON` and `fromJSON` preserve them alongside benefit application IDs.
+
+`technique-learn` and `technique-upgrade` persist a version-1 private `prepared` promise. [QuestTechniqueRewards](QuestTechniqueRewards.md) owns its schema, detached preparation, preview and receipt recovery. A learned technique's possession alone cannot satisfy either quest operation.
+
+`rewardLargeItems` and `largeItemDeliveries` use the dedicated `QuestLargeItemRewardService` normalizers. Their delivery decisions are separate from typed benefit receipts and survive quest save/load.

@@ -1,0 +1,9 @@
+<favorActivation>
+<operationId>{{ favorActivation.operationId }}</operationId><providerKind>{{ favorActivation.providerKind }}</providerKind><providerId>{{ favorActivation.providerId }}</providerId><providerName>{{ favorActivation.providerName }}</providerName><favorName>{{ favorActivation.favorName }}</favorName><description>{{ favorActivation.description }}</description>
+{% if favorActivation.target %}<target>{{ favorActivation.target }}</target>{% endif %}
+{% if favorActivation.effectSummary %}<alreadyApplied>{{ favorActivation.effectSummary }}</alreadyApplied>{% endif %}
+{% if favorActivation.healingReceipt %}<healingReceipt>{% for key,value in favorActivation.healingReceipt %}<{{ key }}>{{ value }}</{{ key }}>{% endfor %}</healingReceipt>{% endif %}
+{% if favorActivation.chargeReceipt %}<chargeReceipt>{% for key,value in favorActivation.chargeReceipt %}<{{ key }}>{{ value }}</{{ key }}>{% endfor %}</chargeReceipt>{% endif %}
+{% if favorActivation.rivalPenaltySummary %}<rivalReaction>{{ favorActivation.rivalPenaltySummary }}</rivalReaction>{% endif %}
+<instructions>The exact provider is delivering this favor now. Narrate authoritative applied results without repeating them. Healing is already applied to the named actor; an event mentioning that exact change must identify favorReceipt operationId, mutationId, actorId and amount equal to actualDelta. Recharge/refill is already applied to the exact item; use the native chargeReceipt operationId/mutationId and exact absolute result. Other independent changes remain eligible. Other described service effects resolve through ordinary permitted tools and validated events, respecting source/target policy; do not claim unsupported engine mutations happened.</instructions>
+</favorActivation>

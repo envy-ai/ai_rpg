@@ -19,6 +19,8 @@ When a retry returns exactly the same text as that stage's preceding failed resp
 
 ## Purpose
 
+Standard and TinyBrain player-action prompts anchor every complete draft and final response to the last published player-facing narrative entry. Internal planning and earlier drafts do not advance that starting point; necessary setup and transitions must appear in the published response. Split origin/between/destination prose remains one continuous response.
+
 The `ability_attachments` family runs a complete owned ability batch or independent pending-option list in one conversation. One fixed context/catalogue outline precedes per-ability catalogue selection and authoring checkpoints; each uses declared XML roots and existing domain parsers. A local terminal builder performs no extra completion. Accepted earlier abilities survive current-checkpoint retries, and the family shares native queue/progress/log ownership. See [AbilityAttachmentAuthoring](AbilityAttachmentAuthoring.md).
 
 `TinyBrainPromptRunner.js` executes staged prompts used when `ai.tinybrain: true`. It drives player actions, event checks, need-bar checks, quest rewards, game intros, random/creative/NPC narration, crafting, location modification, checked containers, scene summaries, while-away updates, scheduled-event resolution, and scheduled-event interruption rewrites. It lets a small model answer one reasoning instruction at a time while preserving the conversation, tool calls, and tool results for later checkpoints and the final response.

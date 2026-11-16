@@ -1,0 +1,13 @@
+# GameplayMutationGate
+
+The module exports `GameplayMutationGate`, `gameplayMutationGate` (the shared runtime singleton), and retryable `GameplayBusyError` (`code: GAMEPLAY_BUSY`). A global runtime mutation queue serializes admitted full operations and therefore their player-owned mutations. Actor IDs are canonicalized and sorted; nested operations must remain within the outer actor set. This is separate from the API's settlement tracker.
+
+`run({parent?,playerIds?,preflight?,rejectIfBusy?,onAdmitted?},callback)` closes admission races by checking availability before and after asynchronous preflight, then accepts the operation before waiting on the mutation queue. Busy decisions use `rejectIfBusy:true` and their preflight before native active-work registration. `onAdmitted(lease)` registers native settlement tracking only after admission and may return a release callback. All gate and returned settlement leases release in `finally`.
+
+The callback receives an unforgeable lease. Trusted nested work passes it as `parent`, validates runtime generation and reuses the outer boundary without queueing behind itself or registering another parent-drained operation. Public input cannot manufacture one. Call `assertCurrent(lease)` immediately before any commit separated from admission by awaited work. Native verified request-bound input responses and cancellation handlers must settle their waiting parent directly, without joining its mutation queue.
+
+`snapshot({parent?},capture)` executes a synchronous coherent snapshot under the same mutation boundary without changing generation or cancelling work. Disk writes belong after capture; nested autosaves reuse `parent`.
+
+`replace({cancel?,drain?},replaceWorld)` closes admission, advances the shared generation, cancels native old-generation work, then awaits accepted operations and the native drain without holding the mutation boundary. Only then does it call the exclusive world replacement callback with that already-advanced generation. Success reopens admission. Cancellation/drain/replacement failure propagates its original error (or aggregate causes) and leaves admission closed until an explicit successful replacement. Queued stale callbacks never run; active old callbacks must check their lease before committing.
+
+Native load preparation can use `beginReplacement({invalidate:false})`, then `drainReplacement(token,{cancel,drain})`, and `endReplacement(token,{success})`. Admission closes immediately; generation invalidation waits until actual cancellation begins. Preparation aborted before invalidation can reopen without cancelling an existing turn. Tokens are internal identities, and an invalidated replacement must fully drain before successful release.

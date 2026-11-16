@@ -268,7 +268,9 @@
         data: {
           id: `${REGION_NODE_PREFIX}${region.id}`,
           regionId: region.id,
-          label: region.name || region.id,
+          name: region.name || region.id,
+          label: window.CharacterPropertyUi.mapLabel(region.name || region.id, region.characterOwnership),
+          characterOwnership: region.characterOwnership,
           regionAverageLevel: region.averageLevel,
           levelDifference: colors.levelDifference,
           labelBackground: colors.labelBackground,
@@ -384,7 +386,10 @@
       nodes.push({
         data: {
           id: location.id,
-          label: location.name || location.id,
+          name: location.name || location.id,
+          label: window.CharacterPropertyUi.mapLabel(location.name || location.id, location.characterOwnership),
+          characterOwnership: location.characterOwnership,
+          regionCharacterOwnership: location.regionCharacterOwnership,
           regionId: location.regionId,
           parent: parentId,
           visited: Boolean(location.visited),
@@ -717,6 +722,7 @@
 
     const cy = ensureWorldCytoscape(container);
     worldCyInstance = cy;
+    window.CharacterPropertyUi.bindMapOwnership(cy, getWorldGraphHost(container));
     const regions = Array.isArray(world.regions) ? world.regions : [];
     let mapPlayerLevel = resolvePlayerLevel(world, playerAtRequest, window.currentPlayerData);
     const regionColorLookup = new Map(regions.map(region => [region.id, getRegionColors(region.averageLevel, mapPlayerLevel)]));

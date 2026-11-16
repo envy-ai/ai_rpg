@@ -1,5 +1,13 @@
 # ItemReuseService
 
+Frozen absolute generation levels anchor newly authored prices in per-rarity
+family `valueAnchors`, separate from immutable intrinsic variants. Resolved items
+carry that original anchor and their derived target-level per-unit value. Old
+unused tiers initialize only at first real known-level generation, within the
+same staged family transaction. Shared standard/TinyBrain instructions value new
+variants at the supplied level without asking the model to repeat it or solve a
+coefficient. See [ItemValueService](ItemValueService.md).
+
 Every portable generated item resolves through a canonical named family. The
 model never classifies an item as standard, nonstandard or reusable. A family
 stores immutable intrinsic variants for a continuous configured rarity range;

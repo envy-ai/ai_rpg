@@ -130,6 +130,29 @@ test('status modifier validation preserves both magnitudes and rejects invalid v
     assert.throws(() => new StatusEffect({ description: 'Bad', maxHealthPercent: 'not-a-number' }), /maxHealthPercent/);
 });
 
+test('existing technique attachment grants only its chosen secondary discipline and survives hydration', async () => {
+    await withTechniqueWorld(({ player }) => {
+        player.setAbilities([ability]);
+        player.setSkillValue('Spellcasting', 3);
+        TechniqueService.addDiscipline({ id: 'attachment-private-home', name: 'Private Home', description: 'A private practice.', publicAccess: false });
+        TechniqueService.addDiscipline({ id: 'attachment-secondary', name: 'Secondary Practice', description: 'Another practice.', publicAccess: false });
+        addDefinition('attachment-shared', mechanics({ effects: [{ id: 'heal', kind: 'healing', amount: 2 }] }), { disciplineId: 'attachment-private-home' });
+        const entries = [{ abilityId: ability.id, statusEffects: [{ ...effect, techniqueEntries: [{ techniqueId: 'attachment-shared', disciplineId: 'attachment-secondary' }] }] }];
+        const preview = TechniqueService.previewAbilityAttachmentBatch({ actor: player, entries, origin: 'editor' });
+        assert.deepEqual(TechniqueService.getDefinition('attachment-shared').disciplineIds, ['attachment-private-home']);
+        TechniqueService.applyAbilityAttachmentBatch({ actor: player, entries: preview.entries, expected: preview.expected, origin: 'editor' });
+        const grant = player.getAbilities()[0].statusEffects[0].techniqueGrants[0];
+        assert.equal(grant.disciplineId, 'attachment-secondary');
+        const access = TechniqueService.getPromptContext([player])[0].disciplineAccess.map(entry => entry.id);
+        assert.ok(access.includes('attachment-secondary'));
+        assert.ok(!access.includes('attachment-private-home'));
+        const restored = Player.fromJSON(JSON.parse(JSON.stringify(player.toJSON())));
+        assert.equal(restored.getAbilities()[0].statusEffects[0].techniqueGrants[0].disciplineId, 'attachment-secondary');
+        assert.ok(TechniqueService.getDefinition('attachment-shared').disciplineIds.includes('attachment-secondary'));
+        TechniqueService.validateState(TechniqueService.toJSON(), { actors: [restored], things: [] });
+    });
+});
+
 test('candidate preview stages a definition and owned status grant; apply installs and removal revokes it', async () => {
     await withTechniqueWorld(({ player }) => {
         player.setAbilities([ability]);
@@ -297,7 +320,7 @@ test('compact attachment draft IDs survive hydration and re-preview without coll
             const preview = TechniqueService.previewAbilityAttachmentBatch({ actor: player, entries, origin: 'editor' });
             const status = preview.entries[0].statusEffects[0], proposed = status.techniqueEntries[0];
             assert.equal(status.id, 'status_warding');
-            assert.equal(proposed.candidate.id, 'technique_private_ward');
+            assert.match(proposed.candidate.id, /^technique_[1-9]\d*$/);
             assert.equal(proposed.candidateDiscipline.id, 'discipline_private_practice');
             const again = TechniqueService.previewAbilityAttachmentBatch({ actor: player, entries: preview.entries, origin: 'editor' });
             assert.equal(again.entries[0].statusEffects[0].id, status.id);
@@ -314,7 +337,7 @@ test('compact attachment draft IDs survive hydration and re-preview without coll
             assert.deepEqual(restored.getPendingAbilityAttachmentDraftsForLevel(1), saved.pendingAbilityAttachmentDraftsByLevel['1']);
             assert.notEqual(IdGenerator.next('ability', 'New Talent'), owned.id);
             assert.notEqual(IdGenerator.next('status', 'Warding'), status.id);
-            assert.notEqual(IdGenerator.next('technique', 'Private Ward'), proposed.candidate.id);
+            assert.notEqual(IdGenerator.nextSequential('technique'), proposed.candidate.id);
             assert.notEqual(IdGenerator.next('discipline', 'Private Practice'), proposed.candidateDiscipline.id);
         });
     } finally { IdGenerator.reset(); }

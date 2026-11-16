@@ -52,6 +52,30 @@ test('craft and unsuccessful processing may still spare selected units', () => {
     }
 });
 
+test('bulk salvage requires full exact receipts or derives them from selected quantities', () => {
+    const resolve = loadQuantityConsumption();
+    const slotItems = [
+        { thing: { id: 'ore_1', name: 'Ore', count: 5 }, quantity: 2 },
+        { thing: { id: 'ore_2', name: 'Ore', count: 4 }, quantity: 3 }
+    ];
+    const options = { slotItems, mode: 'salvage', resultLevel: 'success' };
+    const full = [{ thingId: 'ore_1', quantity: 2 }, { thingId: 'ore_2', quantity: 3 }];
+    for (const resultLevel of ['critical_failure', 'major_failure', 'failure', 'barely_failed', 'barely_succeeded', 'success', 'major_success', 'critical_success']) {
+        for (const consumedItems of [[], full]) {
+            assert.deepEqual(JSON.parse(JSON.stringify(resolve({ ...options, resultLevel, consumedItems }).consumedItems)), full);
+        }
+    }
+    for (const consumedItems of [
+        [full[0]],
+        [{ thingId: 'ore_1', quantity: 1 }, full[1]],
+        [full[0], full[0], full[1]],
+        [full[0], full[1], { thingId: 'other', quantity: 1 }]
+    ]) assert.throws(() => resolve({ ...options, consumedItems }), /itemsConsumed/i);
+    assert.throws(() => resolve({ ...options, consumedItems: [], consumedNames: ['Ore'] }), /itemName.*thingId/i);
+    assert.equal(slotItems[0].thing.count, 5);
+    assert.equal(slotItems[1].thing.count, 4);
+});
+
 test('a real unique Thing without count is a valid single-unit crafting source', () => {
     const Thing = require('../Thing.js');
     const thing = new Thing({ id: 'unique_tool_test', name: 'Unique tool', description: 'A tool.', thingType: 'item' });

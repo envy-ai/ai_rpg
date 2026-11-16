@@ -44,14 +44,14 @@ test.afterAll(async () => {
 test('player discipline chooser groups techniques, inserts at the cursor, cycles with T, and ignores typing fields', async ({ page }) => {
     const groups = [
         { id: 'discipline-a', name: 'Arcana', entries: [
-            { techniqueId: 'mend', name: 'Mend', description: 'Restores health.', disciplineId: 'discipline-a', disciplineName: 'Arcana', selectedSourceId: 'learned:mend', sources: [{ sourceId: 'learned:mend', sourceKind: 'learned', definitionRevision: 1, available: true, costs: [], mechanics: { target: { kind: 'self' }, effects: [{ kind: 'healing', amount: 24 }] } }] },
-            { techniqueId: 'ward', name: 'Ward', description: 'Raises a ward.', disciplineId: 'discipline-a', disciplineName: 'Arcana', selectedSourceId: null, sources: [
+            { techniqueId: 'mend', name: 'Mend', description: 'Restores health.', disciplineId: 'discipline-a', disciplineIds: ['discipline-a'], disciplineName: 'Arcana', selectedSourceId: 'learned:mend', sources: [{ sourceId: 'learned:mend', sourceKind: 'learned', definitionRevision: 1, available: true, costs: [], mechanics: { target: { kind: 'self' }, effects: [{ kind: 'healing', amount: 24 }] } }] },
+            { techniqueId: 'ward', name: 'Ward', description: 'Raises a ward.', disciplineId: 'discipline-a', disciplineIds: ['discipline-a', 'discipline-b'], disciplineName: 'Arcana', selectedSourceId: null, sources: [
                 { sourceId: 'learned:ward', sourceKind: 'learned', definitionRevision: 1, available: true, costs: [{ resource: 'health', amount: 2 }], mechanics: { target: { kind: 'self' }, effects: [{ kind: 'healing', amount: 4 }] } },
                 { sourceId: 'grant-lantern', sourceKind: 'equipment', itemName: 'Lantern', definitionRevision: 1, available: true, costs: [{ resource: 'health', amount: 5 }], mechanics: { target: { kind: 'self' }, effects: [{ kind: 'healing', amount: 8 }] } }
             ] }
         ] },
         { id: 'discipline-b', name: 'Fieldcraft', entries: [
-            { techniqueId: 'track', name: 'Track', description: 'Follow a trail.', disciplineId: 'discipline-b', disciplineName: 'Fieldcraft', selectedSourceId: 'learned:track', sources: [{ sourceId: 'learned:track', sourceKind: 'learned', definitionRevision: 1, available: true, costs: [], mechanics: { target: { kind: 'self' }, effects: [{ kind: 'summon', summonMode: 'template', lifetimeMinutes: 3 }] } }] }
+            { techniqueId: 'track', name: 'Track', description: 'Follow a trail.', disciplineId: 'discipline-b', disciplineIds: ['discipline-b'], disciplineName: 'Fieldcraft', selectedSourceId: 'learned:track', sources: [{ sourceId: 'learned:track', sourceKind: 'learned', definitionRevision: 1, available: true, costs: [], mechanics: { target: { kind: 'self' }, effects: [{ kind: 'summon', summonMode: 'template', lifetimeMinutes: 3 }] } }] }
         ] }
     ];
     await page.route('**/api/techniques**', route => route.fulfill({ json: {
@@ -90,6 +90,7 @@ test('player discipline chooser groups techniques, inserts at the cursor, cycles
     await expect(disciplines.nth(0)).toContainText('Arcana');
     await expect(disciplines.nth(0)).toContainText('2');
     await expect(disciplines.nth(1)).toContainText('Fieldcraft');
+    await expect(disciplines.nth(1)).toContainText('2');
 
     await page.locator('#messageInput').evaluate(input => { input.focus(); input.setSelectionRange(7, 7); });
     await page.keyboard.press('t');
@@ -136,6 +137,7 @@ test('player discipline chooser groups techniques, inserts at the cursor, cycles
     await page.keyboard.press('t');
     await expect(page.locator('#chooserTitle')).toHaveText('Fieldcraft');
     await expect(page.locator('#playerTechniquesGrid')).toContainText('Track');
+    await expect(page.locator('#playerTechniquesGrid [data-chooser-choice="Ward"]')).toContainText('Equipment Lantern · Cost: 5 health · Effect: healing: 8');
     await expect(page.locator('#playerTechniquesGrid')).toContainText('summon template selected at use for 3 world minutes');
     await page.keyboard.press('Escape');
     await page.locator('#messageInput').press('t');
@@ -148,8 +150,8 @@ test('technique icon menu opens the right editor from the sidebar without insert
     const learned = { sourceId: 'learned:ward', sourceKind: 'learned', definitionRevision: 1, personalRevision: 1, available: true, costs: [], mechanics };
     const granted = { sourceId: 'grant:ward', sourceKind: 'equipment', itemName: 'Charm', definitionRevision: 1, available: true, costs: [], mechanics };
     const entries = [
-        { techniqueId: 'ward', name: 'Ward', description: 'A ward.', disciplineId: 'arts', disciplineName: 'Arts', learned: true, selectedSourceId: granted.sourceId, available: true, sources: [learned, granted] },
-        { techniqueId: 'gift', name: 'Gift', description: 'A granted action.', disciplineId: 'arts', disciplineName: 'Arts', learned: false, selectedSourceId: granted.sourceId, available: true, sources: [granted] }
+        { techniqueId: 'ward', name: 'Ward', description: 'A ward.', disciplineId: 'arts', disciplineIds: ['arts'], disciplineName: 'Arts', learned: true, selectedSourceId: granted.sourceId, available: true, sources: [learned, granted] },
+        { techniqueId: 'gift', name: 'Gift', description: 'A granted action.', disciplineId: 'arts', disciplineIds: ['arts'], disciplineName: 'Arts', learned: false, selectedSourceId: granted.sourceId, available: true, sources: [granted] }
     ];
     await page.route('**/api/techniques**', route => {
         requests.push({ url: route.request().url(), method: route.request().method() });
@@ -208,7 +210,7 @@ test('discipline icon opens the clicked discipline editor with the actor baselin
     const access = [{ disciplineId: 'a', provenance: { kind: 'training', reason: 'Prior training.' } }];
     const baseline = { worldId: 'fixture-world', disciplines, disciplineAccess: access };
     const mechanics = { target: { kind: 'self' }, check: { kind: 'automatic' }, costs: [], effects: [{ id: 'heal', kind: 'healing', amount: 2 }] };
-    const techniques = disciplines.map(entry => ({ techniqueId: `tech-${entry.id}`, name: `Technique ${entry.id}`, description: 'Fixture.', disciplineId: entry.id, disciplineName: entry.name, selectedSourceId: `learned:${entry.id}`, sources: [{ sourceId: `learned:${entry.id}`, sourceKind: 'learned', definitionRevision: 1, available: true, costs: [], mechanics }] }));
+    const techniques = disciplines.map(entry => ({ techniqueId: `tech-${entry.id}`, name: `Technique ${entry.id}`, description: 'Fixture.', disciplineId: entry.id, disciplineIds: [entry.id], disciplineName: entry.name, selectedSourceId: `learned:${entry.id}`, sources: [{ sourceId: `learned:${entry.id}`, sourceKind: 'learned', definitionRevision: 1, available: true, costs: [], mechanics }] }));
     const requests = [];
     await page.route('**/api/techniques**', route => {
         const request = route.request();
@@ -257,10 +259,10 @@ test('sidebar refreshes current techniques, discards stale actor responses, and 
         const actor = new URL(route.request().url()).searchParams.get('actor');
         if (actor === 'actor-old') {
             await new Promise(resolve => { releaseFirst = resolve; });
-            if (!route.request().failure()) await route.fulfill({ json: { actorId: 'actor-old', catalog: [], techniques: [{ techniqueId: 'old', name: 'Stale', disciplineId: 'old', disciplineName: 'Old', sources: [] }] } });
+            if (!route.request().failure()) await route.fulfill({ json: { actorId: 'actor-old', catalog: [], disciplines: [{ id: 'old', name: 'Old' }], techniques: [{ techniqueId: 'old', name: 'Stale', disciplineId: 'old', disciplineIds: ['old'], disciplineName: 'Old', sources: [] }] } });
             return;
         }
-        await route.fulfill({ json: { actorId: actor, catalog: [], techniques: actor === 'actor-new' ? [{ techniqueId: 'new', name: 'Current', disciplineId: 'current', disciplineName: 'Current Arts', sources: [] }] : [] } });
+        await route.fulfill({ json: { actorId: actor, catalog: [], disciplines: [{ id: 'current', name: 'Current Arts' }], techniques: actor === 'actor-new' ? [{ techniqueId: 'new', name: 'Current', disciplineId: 'current', disciplineIds: ['current'], disciplineName: 'Current Arts', sources: [] }] : [] } });
     });
     await page.goto(fixtureUrl);
     await page.setContent('<main class="container"><section class="chat-player-section" style="width:320px"><h3 class="chat-sidebar-heading">Player · Adventure</h3><div class="chat-player-card"><div class="chat-player-disciplines" id="chatPlayerDisciplines" aria-label="Technique disciplines"></div></div></section></main><div id="playerTechniquesModal" class="modal player-techniques-modal" role="dialog" aria-modal="false" aria-hidden="true" hidden><div class="modal__dialog"><header class="modal__header"><h2 id="chooserTitle">Techniques</h2><button class="modal__close" id="chooserClose" aria-label="Close techniques"></button></header><div class="modal__body player-techniques-body"><p class="modal__instruction">Choose a technique to insert its name into your action.</p><div id="playerTechniquesGrid" class="npc-view-ability-cards player-techniques-grid"></div></div></div></div>');
@@ -292,7 +294,7 @@ test('technique icons keep one identity, use updated images after refresh, and s
         actorId: 'actor-icons', catalog: [],
         disciplines: [{ id: 'discipline-icons', name: 'Fieldcraft', description: 'A practical discipline.' }],
         disciplineIcons: { 'discipline-icons': { imageId: disciplineImageId, imagePrompt: 'A bronze compass.' } },
-        techniques: [{ techniqueId: 'icon-technique', name: 'Icon Mend', description: 'A healing action.', disciplineId: 'discipline-icons', disciplineName: 'Fieldcraft', selectedSourceId: 'learned:icon-technique', imageId, imagePrompt: 'A silver leaf.' , sources: [] }]
+        techniques: [{ techniqueId: 'icon-technique', name: 'Icon Mend', description: 'A healing action.', disciplineId: 'discipline-icons', disciplineIds: ['discipline-icons'], disciplineName: 'Fieldcraft', selectedSourceId: 'learned:icon-technique', imageId, imagePrompt: 'A silver leaf.' , sources: [] }]
     } }));
     await page.goto(fixtureUrl);
     await page.setContent('<section class="chat-player-section" style="width:320px"><div class="chat-player-card"><div id="chatPlayerDisciplines"></div></div></section><div id="playerTechniquesModal" hidden aria-hidden="true"><h2 id="chooserTitle"></h2><button id="chooserClose"></button><div id="playerTechniquesGrid"></div></div>');
@@ -703,9 +705,9 @@ test('techniques panel selects the equipment version, submits an ordinary target
         }
         await route.fulfill({ json: {
             actorId: 'actor-ui-fixture', actorName: 'Fixture Actor', isPlayer: true, canUse: true,
-            disciplines: [{ id: 'discipline-ui-fixture', name: 'Fixture Discipline', description: 'A fixture discipline.' }],
+            disciplines: [{ id: 'discipline-ui-fixture', name: 'Fixture Discipline', description: 'A fixture discipline.' }, { id: 'discipline-other', name: 'Other Discipline', description: 'Another practice.' }],
             disciplineAccess: [], catalog: [], targets: [{ id: 'target-ui-fixture', name: 'Target Fixture' }],
-            techniques: [{ techniqueId: 'technique-ui-use', name: 'Field Mend', description: 'Restores a target.', disciplineId: 'discipline-ui-fixture', disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: learned.sourceId, available: true, sources: [learned, equipment] }]
+            techniques: [{ techniqueId: 'technique-ui-use', name: 'Field Mend', description: 'Restores a target.', disciplineId: 'discipline-ui-fixture', disciplineIds: ['discipline-ui-fixture', 'discipline-other'], disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: learned.sourceId, available: true, sources: [learned, equipment] }]
         } });
     });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -722,9 +724,13 @@ test('techniques panel selects the equipment version, submits an ordinary target
         window.TechniquesPanel.mount(document.getElementById('playerTechniquesSection'), { id: 'actor-ui-fixture', name: 'Fixture Actor' });
     });
 
-    const card = page.locator('.techniques-card');
+    const cards = page.locator('.techniques-card');
+    await expect(cards).toHaveCount(2);
+    const card = cards.first();
     await expect(card.getByText('Equipment access')).toBeVisible();
     await card.getByLabel('Executable source', { exact: true }).selectOption({ label: 'Equipment Lantern · definition 1 · grant-lantern' });
+    await expect(cards.nth(1).getByLabel('Executable source', { exact: true })).toHaveValue('Equipment Lantern · definition 1 · grant-lantern');
+    await expect(cards.nth(1).getByText('Cost', { exact: true }).locator('..')).toContainText('5 health');
     await expect(card.getByText('Cost', { exact: true }).locator('..')).toContainText('5 health');
     const heading = page.locator('#playerTechniquesSection .techniques-actions h3');
     await expect(heading).toHaveText('Techniques');
@@ -783,7 +789,7 @@ test('editing a legacy formula rewrites saved binding aliases to their original 
                     { key: 'skill_spellcasting', label: 'Spellcasting rank', kind: 'skill', name: 'Spellcasting', value: 4 },
                     { key: 'attribute_strength_modifier', label: 'strength modifier', kind: 'attribute', name: 'strength', value: 2 }
                 ],
-                techniques: [{ techniqueId: 'legacy-formula', name: 'Legacy Formula', description: 'Retains saved custom bindings.', disciplineId: 'discipline-ui-fixture', disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: legacySource.sourceId, available: true, sources: [legacySource] }]
+                techniques: [{ techniqueId: 'legacy-formula', name: 'Legacy Formula', description: 'Retains saved custom bindings.', disciplineId: 'discipline-ui-fixture', disciplineIds: ['discipline-ui-fixture'], disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: legacySource.sourceId, available: true, sources: [legacySource] }]
             } });
             return;
         }
@@ -848,7 +854,7 @@ test('managed personal edits preserve the recipe by default and require an expli
                     { key: 'skill_spellcasting', label: 'Spellcasting rank', kind: 'skill', name: 'Spellcasting', value: 3 },
                     { key: 'attribute_intelligence_modifier', label: 'Intelligence modifier', kind: 'attribute', name: 'Intelligence', value: 4 }
                 ],
-                techniques: [{ techniqueId: 'managed-balance', name: 'Managed Mend', description: 'A saved managed healing recipe.', disciplineId: 'discipline-ui-fixture', disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: source.sourceId, available: true, sources: [source] }]
+                techniques: [{ techniqueId: 'managed-balance', name: 'Managed Mend', description: 'A saved managed healing recipe.', disciplineId: 'discipline-ui-fixture', disciplineIds: ['discipline-ui-fixture'], disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: source.sourceId, available: true, sources: [source] }]
             } });
             return;
         }
@@ -943,7 +949,7 @@ test('weapon use previews exact selection and reviewed rebase submits guards', a
     const posted = [];
     const mechanics = { revision: 1, target: { kind: 'single' }, check: { kind: 'attack', skill: 'Strength', attribute: 'Strength' }, costs: [], effects: [{ id: 'strike', kind: 'damage', damageMode: 'weapon', multiplier: 2, bonus: 1 }] };
     const source = { sourceId: 'learned:blade', sourceKind: 'learned', definitionRevision: 1, personalRevision: 1, available: true, requiresWeaponSelection: true, blockers: [], costs: [], mechanics };
-    const data = { actorId: 'actor-ui-fixture', actorName: 'Fixture Actor', isPlayer: true, canUse: true, disciplines: [{ id: 'discipline-ui-fixture', name: 'Fixture Discipline' }], disciplineAccess: [], targets: [{ id: 'target', name: 'Target', isDead: false }], weaponItems: [{ itemId: 'blade-a', name: 'Blade A' }, { itemId: 'blade-b', name: 'Blade B' }], utilityContext: {}, catalog: [{ id: 'blade', name: 'Blade Form', revisions: [mechanics, { ...mechanics, revision: 2 }] }], techniques: [{ techniqueId: 'blade', name: 'Blade Form', description: 'A weapon form.', disciplineId: 'discipline-ui-fixture', disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: source.sourceId, available: true, sources: [source] }] };
+    const data = { actorId: 'actor-ui-fixture', actorName: 'Fixture Actor', isPlayer: true, canUse: true, disciplines: [{ id: 'discipline-ui-fixture', name: 'Fixture Discipline' }], disciplineAccess: [], targets: [{ id: 'target', name: 'Target', isDead: false }], weaponItems: [{ itemId: 'blade-a', name: 'Blade A' }, { itemId: 'blade-b', name: 'Blade B' }], utilityContext: {}, catalog: [{ id: 'blade', name: 'Blade Form', revisions: [mechanics, { ...mechanics, revision: 2 }] }], techniques: [{ techniqueId: 'blade', name: 'Blade Form', description: 'A weapon form.', disciplineId: 'discipline-ui-fixture', disciplineIds: ['discipline-ui-fixture'], disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: source.sourceId, available: true, sources: [source] }] };
     await page.route('**/api/techniques**', async route => {
         if (route.request().method() === 'GET') return route.fulfill({ json: data });
         const request = route.request();
@@ -1042,7 +1048,7 @@ test('standard mixed recipe authors percent status and resurrection selects a de
     const saved = [];
     const source = { sourceId: 'learned:revive', sourceKind: 'learned', definitionRevision: 1, personalRevision: 1, available: true, blockers: [], costs: [], mechanics: { revision: 1, target: { kind: 'single', allowDead: true }, check: { kind: 'automatic' }, costs: [], effects: [{ id: 'revive', kind: 'resurrection', health: 4 }] } };
     const authoring = { availableRecipeKinds: ['healing', 'damage', 'buff', 'debuff'], skills: [{ name: 'Spellcasting' }], attributes: [{ name: 'Strength' }], resourceProfiles: [{ resourceProfileId: 'mana' }], status: { standard: { fixedMagnitude: 1, percentMagnitude: 5, durationMinutes: 3 } } };
-    const data = { actorId: 'actor-ui-fixture', actorName: 'Fixture Actor', isPlayer: true, canUse: true, disciplines: [{ id: 'discipline-ui-fixture', name: 'Fixture Discipline' }], disciplineAccess: [], catalog: [], formulaVariables: [], balanceAuthoring: authoring, utilityContext: {}, targets: [{ id: 'dead-npc', name: 'Fallen Ally', isDead: true }, { id: 'live-npc', name: 'Living Ally', isDead: false }], techniques: [{ techniqueId: 'revive', name: 'Revive', description: 'Return an ally.', disciplineId: 'discipline-ui-fixture', disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: source.sourceId, available: true, sources: [source] }] };
+    const data = { actorId: 'actor-ui-fixture', actorName: 'Fixture Actor', isPlayer: true, canUse: true, disciplines: [{ id: 'discipline-ui-fixture', name: 'Fixture Discipline' }], disciplineAccess: [], catalog: [], formulaVariables: [], balanceAuthoring: authoring, utilityContext: {}, targets: [{ id: 'dead-npc', name: 'Fallen Ally', isDead: true }, { id: 'live-npc', name: 'Living Ally', isDead: false }], techniques: [{ techniqueId: 'revive', name: 'Revive', description: 'Return an ally.', disciplineId: 'discipline-ui-fixture', disciplineIds: ['discipline-ui-fixture'], disciplineName: 'Fixture Discipline', learned: true, selectedSourceId: source.sourceId, available: true, sources: [source] }] };
     await page.route('**/api/techniques**', async route => {
         if (route.request().method() === 'GET') return route.fulfill({ json: data });
         const body = route.request().postDataJSON(); saved.push(body);

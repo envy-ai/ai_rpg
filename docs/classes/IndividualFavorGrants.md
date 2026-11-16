@@ -1,0 +1,13 @@
+# IndividualFavorGrants
+
+`IndividualFavorGrants.js` is the single entitlement journal shared by faction and individual favor adapters. It owns no activation effects and changes no cooldown, standing, provider resources or time.
+
+`prepare(raw, context)` takes exactly one `existingFavor: {favorId}` or detached `newFavor`, a faction ID or provider character ID, and optional explicit `beneficiaryCharacterId` (defaults to `context.player.id`). Context supplies `providerKind`, canonical `findActorById`/`findFactionById`, server-owned source facts, and optional accepted `operationId`. Individual grants require established repeatable-commitment evidence in `reason`, `commitmentEvidence`, or `source.reason`. Canonical providers and beneficiaries must be living on fresh delivery; provider disability and location affect use only. Preparation validates before allocating a new sequential favor ID, reserves its provider-qualified identity, and returns an immutable command. Save this command before an event mutation so accepted retries preserve identities.
+
+Commands retain version, provider kind/ID, beneficiary ID, exact favor ID, prepared existing/new definition plus mechanical fingerprint, source, request fingerprint and server-owned operation ID. `normalizeCommand` validates saved structure without consulting live world state. Icon metadata and provider display snapshots do not change the mechanical fingerprint.
+
+`commit(command, context)` looks up the durable receipt before live checks. Matching replays return historical success even after entitlement, definition, provider or awarding quest deletion; changed requests under the same operation ID reject. Fresh independent grants of existing access record `already-unlocked`, preserving its first source and usage. New definitions, entitlement, receipt and optional `writeResult(result)` projection commit synchronously with affected-state rollback. Supply `restoreResult()` when projection can partially fail. Cleanup failures retain the original error in an `AggregateError`.
+
+`getReceipt(operationId, fingerprint?)`, `validate(command, context)`, `mechanicalFingerprint(definition)`, and `fingerprint(request)` support domain adapters. `serialize()` returns `{version:1, receipts, reservations}`; `validateState`, `hydrate`, and `clear` support persistence/runtime replacement. Receipt history remains independent of quest/actor lifetime.
+
+[QuestFactionFavorRewards](QuestFactionFavorRewards.md) and [QuestIndividualFavorRewards](QuestIndividualFavorRewards.md) use this boundary; no second favor journal is needed. Callers must hold the shared runtime/player operation boundary around preparation and commit, and pass runtime freshness checks through `context.assertCurrent`.

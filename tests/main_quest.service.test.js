@@ -11,7 +11,7 @@ const stageXml = n => Array.from({ length: n }, (_, index) =>
     `<stage><title>S${index + 1}</title><outline>O${index + 1}</outline><exitCondition>E${index + 1}</exitCondition></stage>`).join('');
 const detail = tag => `<${tag}><objective>Do stage work.</objective><hiddenDirection>Secret.</hiddenDirection><hooks><hook>A hook.</hook></hooks></${tag}>`;
 
-function harness({ config = {}, responses = {} } = {}) {
+function harness({ config = {}, responses = {}, beforePrompt = async () => {}, createQuestOperation = work => work(), beforeStageProse = () => {}, assertCurrent = () => {} } = {}) {
     const quests = new Map();
     const player = { id: 'player', name: 'Baato' };
     const queues = Object.fromEntries(Object.entries(responses).map(([key, list]) => [key, [...list]]));
@@ -23,13 +23,16 @@ function harness({ config = {}, responses = {} } = {}) {
     const updates = [];
     const wrapUps = [];
     const stageProse = [];
+    const stageQuestRequests = [];
     const runtime = Service.createMainQuestRuntime({
+        assertCurrent,
         getConfig: () => ({ main_quest: { stage_count: 3, full_check_interval: 2, ...config } }),
         getPlayer: () => player,
         getWorldMinute: () => worldMinute,
         getWorldTime: () => ({ dayIndex: 0, timeMinutes: worldMinute }),
         runPrompt: async ({ promptType, variables, parse }) => {
             calls.push({ promptType, variables });
+            await beforePrompt(promptType);
             const queue = queues[promptType];
             assert.ok(queue && queue.length, `no scripted response for ${promptType}`);
             return parse(queue.shift());
@@ -38,11 +41,12 @@ function harness({ config = {}, responses = {} } = {}) {
             findNpcByName: name => (name === 'Vey' ? { id: 'char_vey', name: 'Vey' } : name === 'Mara' ? { id: 'char_mara', name: 'Mara' } : null),
             findFactionByName: name => (name === 'Ashen Guild' ? { id: 'faction_ashen', name: 'Ashen Guild' } : null)
         },
-        createStageQuest: async ({ mainQuest, stage, summary }) => {
+        createStageQuest: async ({ mainQuest, stage, summary, giver }) => createQuestOperation(async () => {
+            stageQuestRequests.push({ mainQuest, stage, summary, giver });
             const quest = new Quest({ name: `${stage.title} quest`, description: summary, originLocationLevel: 1, relativeLevel: 0, questLineId: mainQuest.id, stageId: stage.id, objectives: ['Do it'] });
             quests.set(quest.id, quest);
             return quest;
-        },
+        }),
         getQuestById: id => quests.get(id) || null,
         removePlayerQuest: id => quests.delete(id),
         scheduleEvent: async args => {
@@ -57,10 +61,10 @@ function harness({ config = {}, responses = {} } = {}) {
         ScheduledEvent,
         Tracker,
         storeWrapUp: async ({ prose }) => wrapUps.push(prose),
-        storeStageProse: async ({ stage, quest, prose }) => stageProse.push({ stageId: stage.id, questId: quest.id, prose }),
+        storeStageProse: async ({ stage, quest, prose }) => { beforeStageProse(); stageProse.push({ stageId: stage.id, questId: quest.id, prose }); },
         emitUpdate: reason => updates.push(reason)
     });
-    return { runtime, quests, calls, scheduled, wrapUps, stageProse, updates, persistedOffers, saves: () => saves, setMinute: value => { worldMinute = value; } };
+    return { runtime, quests, calls, scheduled, wrapUps, stageProse, stageQuestRequests, updates, persistedOffers, saves: () => saves, setMinute: value => { worldMinute = value; } };
 }
 
 const generate = (pressure = '<pressure><playerFacingText>The choir grows bolder.</playerFacingText><deadline><in>3 days</in><event>The choir floods the docks.</event><region>Harbor</region><location>Docks</location></deadline></pressure>') =>
@@ -246,4 +250,324 @@ test('each new stage stores introductory prose; advancing passes the previous st
     assert.deepEqual(secondStageCall.variables.mainQuestPreviousStage, { title: 'S1', outcome: 'Found the bells.', questCompleted: true });
     assert.equal(h.stageProse.length, 2);
     assert.equal(h.stageProse[1].stageId, 'stage_2');
+});
+
+test('Hero’s Journey start uses twelve beats rather than configured stage count and persists the selection', async () => {
+    const twelveStageResponse = generate().replace(stageXml(3), stageXml(12));
+    const h = harness({ config: { stage_count: 3 }, responses: {
+        'main-quest-generate': [twelveStageResponse], 'main-quest-stage': [stage()]
+    } });
+    const quest = await h.runtime.start({ goal: 'Silence the bells.', followHeroJourney: true });
+    assert.equal(quest.followHeroJourney, true);
+    assert.equal(quest.stages.length, 12);
+    assert.equal(quest.playerGoal, 'Silence the bells.');
+    const vars = h.calls[0].variables.mainQuestGeneration;
+    assert.equal(vars.stageCount, 12);
+    assert.equal(vars.followHeroJourney, true);
+    assert.deepEqual(vars.heroJourneyBeats.map(b => b.name), Service.HERO_JOURNEY_BEATS.map(b => b.name));
+    const full = Service.buildFullPromptView(quest);
+    assert.equal(full.stages[0].heroJourneyBeat.name, Service.HERO_JOURNEY_BEATS[0].name);
+    assert.equal(full.stages[11].heroJourneyBeat.name, Service.HERO_JOURNEY_BEATS[11].name);
+});
+
+test('Hero’s Journey start option accepts booleans only and defaults off', () => {
+    assert.equal(Service.normalizeStartRequest({}).followHeroJourney, false);
+    assert.equal(Service.normalizeStartRequest({ followHeroJourney: true }).followHeroJourney, true);
+    assert.equal(Service.normalizeStartRequest({ followHeroJourney: false }).followHeroJourney, false);
+    for (const value of ['true', 1, null, {}]) assert.throws(() => Service.normalizeStartRequest({ followHeroJourney: value }), /followHeroJourney.*true or false/i);
+});
+
+test('native main-quest start route validates the option and schedules the normalized value', async () => {
+    const vm = require('node:vm');
+    const source = require('node:fs').readFileSync(require.resolve('../api.js'), 'utf8');
+    const start = source.indexOf("app.post('/api/main-quest/start',");
+    const end = source.indexOf("app.post('/api/main-quest/decline',", start);
+    assert.ok(start >= 0 && end > start);
+    let handler, scheduled;
+    const context = {
+        app: { post: (_path, callback) => { handler = callback; } },
+        MainQuestService: Service,
+        Globals: { config: {}, emitToClient: () => {} },
+        MainQuest: { getActive: () => null }, currentPlayer: { id: 'player' },
+        getMainQuestClientState: () => ({}),
+        setImmediate: fn => { scheduled = fn; },
+        withRewardGameplayOperation: handler => handler, trackTurnContextWork: work => work, scope: { assertRewardGameplayCurrent: () => {} },
+        mainQuestRuntime: { start: async request => { context.started = request; } },
+        reportMainQuestFailure: error => { throw error; }
+    };
+    vm.createContext(context);
+    vm.runInContext(source.slice(start, end), context);
+    const invoke = body => {
+        const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } };
+        handler({ body }, response); return response;
+    };
+    const rejected = invoke({ followHeroJourney: 'true' });
+    assert.equal(rejected.statusCode, 400);
+    assert.match(rejected.body.error, /followHeroJourney/);
+    assert.equal(scheduled, undefined);
+    const accepted = invoke({ goal: 'Find my sister', followHeroJourney: true });
+    assert.equal(accepted.statusCode, 202);
+    scheduled();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(context.started.followHeroJourney, true);
+    assert.equal(context.started.goal, 'Find my sister');
+});
+
+test('background start retains gameplay ownership after its HTTP response and deferred prompts', async () => {
+    const vm = require('node:vm');
+    const { GameplayMutationGate } = require('../GameplayMutationGate');
+    const RewardGameplayRuntime = require('../RewardGameplayRuntime');
+    const { create: createHttpWrapper } = require('../RewardGameplayHttp');
+    const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+    const promptEntered = deferred(), releasePrompt = deferred(), responseSent = deferred();
+    const gate = new GameplayMutationGate();
+    const player = { id: 'player' }; let admitted = 0;
+    const gameplay = new RewardGameplayRuntime({ gate, getPlayer: () => player, getNativeGeneration: () => 0,
+        isDecisionBusy: () => false, assertRequestAllowed: () => {},
+        onAdmitted: () => { admitted++; return () => { admitted--; }; } });
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage()] },
+        beforePrompt: async type => { if (type === 'main-quest-generate') { promptEntered.resolve(); await releasePrompt.promise; } },
+        createQuestOperation: work => gameplay.run(work), beforeStageProse: () => gameplay.assertCurrent(), assertCurrent: () => gameplay.assertCurrent() });
+    const source = require('node:fs').readFileSync(require.resolve('../api.js'), 'utf8');
+    const start = source.indexOf("app.post('/api/main-quest/start',");
+    const end = source.indexOf("app.post('/api/main-quest/decline',", start);
+    assert.ok(start >= 0 && end > start);
+    let handler; const errors = [], tracked = new Set();
+    const wrap = createHttpWrapper({ runtime: gameplay, getPlayer: () => player, getNativeGeneration: () => 0,
+        waitForContextWork: async () => { while (tracked.size) await Promise.allSettled([...tracked]); }, reconcile: () => {} });
+    const trackTurnContextWork = work => { tracked.add(work); work.then(() => tracked.delete(work), () => tracked.delete(work)); return work; };
+    const context = { app: { post: (_path, callback) => { handler = callback; } }, MainQuestService: Service,
+        Globals: { config: {}, emitToClient: () => {} },
+        MainQuest, currentPlayer: player, getMainQuestClientState: () => ({}), setImmediate,
+        mainQuestRuntime: h.runtime, reportMainQuestFailure: error => { errors.push(error); },
+        withRewardGameplayOperation: wrap, trackTurnContextWork,
+        scope: { runRewardGameplayOperation: (work, options) => gameplay.run(work, options), assertRewardGameplayCurrent: () => gameplay.assertCurrent() } };
+    vm.createContext(context); vm.runInContext(source.slice(start, end), context);
+    const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; responseSent.resolve(); return this; } };
+    const handling = handler({ body: {} }, response, error => { throw error; });
+    await responseSent.promise;
+    assert.equal(response.statusCode, 202);
+    await promptEntered.promise;
+    // The background work must remain admitted throughout prompt generation.
+    assert.equal(admitted, 1);
+    await assert.rejects(gameplay.run(() => assert.fail('concurrent work must not enter')), { code: 'GAMEPLAY_BUSY' });
+    releasePrompt.resolve(); await handling;
+    assert.deepEqual(errors, []);
+    assert.equal(MainQuest.getActive()?.currentStage?.questId != null, true);
+    // Wait for the admitted operation to settle before testing subsequent work.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(admitted, 0);
+    assert.equal(await gameplay.run(() => 'ready'), 'ready');
+});
+
+test('turn-triggered background check retains ownership through the next stage quest', async () => {
+    const vm = require('node:vm');
+    const { GameplayMutationGate } = require('../GameplayMutationGate');
+    const RewardGameplayRuntime = require('../RewardGameplayRuntime');
+    const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+    const checkEntered = deferred(), releaseCheck = deferred();
+    const gate = new GameplayMutationGate(); const player = { id: 'player' }; let admitted = 0;
+    const gameplay = new RewardGameplayRuntime({ gate, getPlayer: () => player, getNativeGeneration: () => 0,
+        isDecisionBusy: () => false, assertRequestAllowed: () => {},
+        onAdmitted: () => { admitted++; return () => { admitted--; }; } });
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage(), stage()],
+        'main-quest-check': ['<mainQuestCheck><progress>stage-complete</progress><stageOutcome>Found the bells.</stageOutcome></mainQuestCheck>'] },
+        beforePrompt: async type => { if (type === 'main-quest-check') { checkEntered.resolve(); await releaseCheck.promise; } },
+        createQuestOperation: work => gameplay.run(work), beforeStageProse: () => gameplay.assertCurrent(), assertCurrent: () => gameplay.assertCurrent() });
+    const quest = await gameplay.run(() => h.runtime.start({}));
+    h.quests.get(quest.currentStage.questId).objectives.forEach(objective => { objective.completed = true; });
+    const source = require('node:fs').readFileSync(require.resolve('../api.js'), 'utf8');
+    const start = source.indexOf('        function scheduleMainQuestCheckAfterTurn()');
+    const end = source.indexOf("        app.get('/api/main-quest'", start);
+    assert.ok(start >= 0 && end > start);
+    const tracked = new Set(), errors = [];
+    const context = { mainQuestRuntime: h.runtime, setImmediate, scope: { assertRewardGameplayCurrent: () => gameplay.assertCurrent() },
+        trackTurnContextWork: work => { tracked.add(work); work.then(() => tracked.delete(work), () => tracked.delete(work)); return work; },
+        reportMainQuestFailure: error => errors.push(error) };
+    vm.createContext(context); vm.runInContext(source.slice(start, end), context);
+    const operation = gameplay.run(async () => {
+        assert.equal(context.scheduleMainQuestCheckAfterTurn(), true);
+        // The turn settlement barrier observes work registered before scheduling.
+        while (tracked.size) await Promise.allSettled([...tracked]);
+    });
+    await checkEntered.promise;
+    assert.equal(admitted, 1);
+    await assert.rejects(gameplay.run(() => assert.fail('concurrent work must not enter')), { code: 'GAMEPLAY_BUSY' });
+    releaseCheck.resolve(); await operation;
+    assert.deepEqual(errors, []);
+    assert.equal(quest.currentStageIndex, 1);
+    assert.ok(quest.currentStage.questId);
+    assert.equal(admitted, 0);
+    assert.equal(await gameplay.run(() => 'ready'), 'ready');
+});
+
+test('world replacement invalidates a pending main-quest prompt before it commits', async () => {
+    const { GameplayMutationGate } = require('../GameplayMutationGate');
+    const RewardGameplayRuntime = require('../RewardGameplayRuntime');
+    const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+    const entered = deferred(), release = deferred();
+    const gate = new GameplayMutationGate(); const player = { id: 'player' }; let admitted = 0;
+    const gameplay = new RewardGameplayRuntime({ gate, getPlayer: () => player, getNativeGeneration: () => 0,
+        isDecisionBusy: () => false, assertRequestAllowed: () => {},
+        onAdmitted: () => { admitted++; return () => { admitted--; }; } });
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage()] },
+        beforePrompt: async type => { if (type === 'main-quest-generate') { entered.resolve(); await release.promise; } },
+        createQuestOperation: work => gameplay.run(work), assertCurrent: () => gameplay.assertCurrent() });
+    const operation = gameplay.run(async () => {
+        const start = h.runtime.start({});
+        const queuedDecline = h.runtime.declineOffer();
+        return Promise.allSettled([start, queuedDecline]);
+    });
+    await entered.promise;
+    let installed = false;
+    const replacement = gate.replace({ cancel: () => release.resolve() }, () => { installed = true; });
+    const results = await operation; await replacement;
+    assert.deepEqual(results.map(result => result.status), ['rejected', 'rejected']);
+    for (const result of results) assert.equal(result.reason.code, 'STALE_GAMEPLAY_OPERATION');
+    assert.equal(MainQuest.getOffer().state, 'pending');
+    assert.equal(installed, true);
+    assert.equal(admitted, 0);
+    assert.equal(MainQuest.getActive(), null);
+    assert.equal(h.quests.size, 0);
+    assert.equal(await gameplay.run(() => 'ready'), 'ready');
+});
+
+function snapshotWithoutStageQuestIdentity(mainQuest) {
+    const snapshot = mainQuest.toJSON();
+    snapshot.updatedAt = null;
+    snapshot.stages[snapshot.currentStageIndex].questId = null;
+    return snapshot;
+}
+
+test('generating a missing stage-three quest preserves the full main quest and story', async () => {
+    const check = '<mainQuestCheck><progress>stage-complete</progress><stageOutcome>Resolved.</stageOutcome></mainQuestCheck>';
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage(), stage(), stage(false)],
+        'main-quest-check': [check, check] } });
+    const mainQuest = await h.runtime.start({});
+    await h.runtime.runCheck({ reason: 'manual' });
+    await h.runtime.runCheck({ reason: 'manual' });
+    const oldId = mainQuest.currentStage.questId;
+    h.quests.delete(oldId); mainQuest.currentStage.questId = null;
+    mainQuest.turnsSinceProgress = 7;
+    mainQuest.addLockedFacts(['The bells were silenced.']);
+    const before = snapshotWithoutStageQuestIdentity(mainQuest);
+    const promptCount = h.calls.length, prose = structuredClone(h.stageProse);
+    await h.runtime.generateCurrentStageQuest();
+    assert.deepEqual(snapshotWithoutStageQuestIdentity(mainQuest), before);
+    assert.equal(h.calls.length, promptCount, 'stage quest generation does not run the stage skeleton prompt');
+    assert.deepEqual(h.stageProse, prose, 'stage quest generation does not write stage prose');
+    assert.ok(h.quests.has(mainQuest.currentStage.questId));
+    assert.notEqual(mainQuest.currentStage.questId, oldId);
+    assert.match(h.stageQuestRequests.at(-1).summary, /Do stage work/);
+});
+
+test('quest-only regeneration retains the old quest until replacement succeeds and preserves the full main quest', async () => {
+    let oldId, failCreation = false;
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage()] },
+        createQuestOperation: async work => {
+            if (oldId) assert.ok(h.quests.has(oldId), 'old quest remains present while replacement is created');
+            if (failCreation) throw new Error('quest generation failed');
+            return work();
+        } });
+    const mainQuest = await h.runtime.start({}); oldId = mainQuest.currentStage.questId;
+    mainQuest.turnsSinceProgress = 4;
+    const before = snapshotWithoutStageQuestIdentity(mainQuest);
+    const originalStageQuestId = mainQuest.currentStage.questId;
+    const promptCount = h.calls.length, prose = structuredClone(h.stageProse);
+    failCreation = true;
+    await assert.rejects(h.runtime.generateCurrentStageQuest(), /quest generation failed/);
+    assert.deepEqual(snapshotWithoutStageQuestIdentity(mainQuest), before);
+    assert.equal(mainQuest.currentStage.questId, originalStageQuestId);
+    assert.ok(h.quests.has(oldId));
+    failCreation = false;
+    await h.runtime.generateCurrentStageQuest();
+    assert.deepEqual(snapshotWithoutStageQuestIdentity(mainQuest), before);
+    assert.notEqual(mainQuest.currentStage.questId, oldId);
+    assert.equal(h.quests.has(oldId), false);
+    assert.ok(h.quests.has(mainQuest.currentStage.questId));
+    assert.equal(h.calls.length, promptCount);
+    assert.deepEqual(h.stageProse, prose);
+});
+
+test('regenerating a completed or rewarded current quest cannot duplicate its rewards', async () => {
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage(), stage()] } });
+    const mainQuest = await h.runtime.start({});
+    const quest = h.quests.get(mainQuest.currentStage.questId);
+    quest.objectives.forEach(objective => { objective.completed = true; });
+    quest.rewardClaimed = true;
+    await assert.rejects(h.runtime.generateCurrentStageQuest(), /complet|reward/i);
+    assert.equal(mainQuest.currentStage.questId, quest.id);
+    assert.equal(h.quests.get(quest.id), quest);
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-stage').length, 1);
+});
+
+test('mainquest stage command uses the current-stage generator', async () => {
+    const command = require('../slashcommands/main_quest');
+    const replies = []; let calls = 0;
+    await command.execute({ mainQuestRuntime: { generateCurrentStageQuest: async () => { calls++; return { mainQuest: { currentStageIndex: 0 }, stage: { title: 'The bells' }, quest: { id: 'quest_1', name: 'The bells' } }; } },
+        reply: async payload => replies.push(payload) }, { action: 'stage' });
+    assert.equal(calls, 1);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0].content, /stage|quest/i);
+    assert.match(command.usage, /stage/);
+});
+
+test('regeneration cannot discard a pending large-item delivery', async () => {
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage(), stage()] } });
+    const mainQuest = await h.runtime.start({});
+    const quest = h.quests.get(mainQuest.currentStage.questId);
+    quest.largeItemDeliveries = { reward_1: { status: 'pending', id: 'delivery_1' } };
+    await assert.rejects(h.runtime.generateCurrentStageQuest(), /deliver|reward/i);
+    assert.equal(mainQuest.currentStage.questId, quest.id);
+    assert.equal(h.quests.get(quest.id), quest);
+    assert.equal(quest.largeItemDeliveries.reward_1.status, 'pending');
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-stage').length, 1);
+});
+
+test('regeneration protects a domain receipt even before quest reward bookkeeping', async () => {
+    const Globals = require('../Globals');
+    const original = Globals.characterOwnershipService;
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage(), stage()] } });
+    const mainQuest = await h.runtime.start({});
+    const quest = h.quests.get(mainQuest.currentStage.questId);
+    const prepared = { operationId: 'property_operation_1' };
+    quest.rewardBenefits = [{ id: 'benefit_1', type: 'property', prepared }];
+    Globals.characterOwnershipService = { getOperationReceipt: actual => { assert.equal(actual, prepared); return { operationId: prepared.operationId }; } };
+    try {
+        await assert.rejects(h.runtime.generateCurrentStageQuest(), /reward/i);
+        assert.equal(mainQuest.currentStage.questId, quest.id);
+        assert.equal(h.quests.get(quest.id), quest);
+        assert.equal(h.calls.filter(call => call.promptType === 'main-quest-stage').length, 1);
+    } finally {
+        Globals.characterOwnershipService = original;
+    }
+});
+
+test('quest generation requires saved stage detail and does not invent or regenerate it', async () => {
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage()] } });
+    const mainQuest = await h.runtime.start({});
+    const oldQuest = h.quests.get(mainQuest.currentStage.questId);
+    mainQuest.currentStage.detail = null;
+    const before = mainQuest.toJSON(); const promptCount = h.calls.length, prose = structuredClone(h.stageProse);
+    await assert.rejects(h.runtime.generateCurrentStageQuest(), /detail|objective/i);
+    assert.deepEqual(mainQuest.toJSON(), before);
+    assert.equal(h.quests.get(oldQuest.id), oldQuest);
+    assert.equal(h.calls.length, promptCount);
+    assert.deepEqual(h.stageProse, prose);
+});
+
+test('a pending current stage becomes active only when its missing quest is linked', async () => {
+    const h = harness({ responses: { 'main-quest-generate': [generate('')], 'main-quest-stage': [stage()] } });
+    const mainQuest = await h.runtime.start({});
+    h.quests.delete(mainQuest.currentStage.questId);
+    mainQuest.currentStage.questId = null;
+    mainQuest.currentStage.status = 'pending';
+    const before = snapshotWithoutStageQuestIdentity(mainQuest);
+    const promptCount = h.calls.length, prose = structuredClone(h.stageProse);
+    await h.runtime.generateCurrentStageQuest();
+    before.stages[before.currentStageIndex].status = 'active';
+    assert.deepEqual(snapshotWithoutStageQuestIdentity(mainQuest), before);
+    assert.ok(h.quests.has(mainQuest.currentStage.questId));
+    assert.equal(h.calls.length, promptCount);
+    assert.deepEqual(h.stageProse, prose);
 });

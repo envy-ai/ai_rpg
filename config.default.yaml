@@ -644,6 +644,10 @@ faction_favors:
   # Standing lost with a rival faction whose member witnesses a favor being used; doubled for hostile factions.
   rival_witness_penalty: 1
 
+# Repeatable services unlocked from individual characters by quests or events.
+individual_favors:
+  enabled: true
+
 # Optional chat completion sound played by clients on realtime `chat_complete`.
 # Set to null or false to disable.
 chat_completion_sound: assets/audio/bleep.mp3
@@ -722,6 +726,9 @@ formulas:
     max_skill: level + 10
   barter:
     currency_multiplier: "1 + (level / 3)"
+  items:
+    # base_price is observed at base_level; level is the target item's absolute level.
+    value: "base_price * (5 + level) / (5 + base_level)"
   dc:
     trivial: "0"
     easy: "10 + level"

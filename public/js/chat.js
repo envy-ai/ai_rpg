@@ -569,6 +569,7 @@ class AIRPGChat {
 
         this.pendingMoveOverlay = false;
         this.pendingQuestOffers = new Map();
+        this.largeItemChoices = new window.QuestRewardPresentation.LargeItemChoices(this);
         this.questOfferDecisionInFlight = new Set();
         this.comfyCacheMonitorWarningStorageKey = 'airpg:hideComfyCacheMonitorFallbackWarning';
         this.comfyCacheMonitorWarningModal = null;
@@ -2133,41 +2134,9 @@ class AIRPGChat {
                 .filter(Boolean)
             : [];
         const rewardBenefits = Array.isArray(questSource.rewardBenefits)
-            ? questSource.rewardBenefits
-                .map(entry => {
-                    if (!entry || typeof entry !== 'object') {
-                        return null;
-                    }
-                    const id = safeText(entry.id);
-                    const type = safeText(entry.type);
-                    const targetId = safeText(entry.targetId);
-                    const label = safeText(entry.label);
-                    if (!id || !type || !targetId || !label) {
-                        return null;
-                    }
-                    const normalized = {
-                        id,
-                        type,
-                        targetId,
-                        label,
-                        description: safeText(entry.description) || null,
-                        role: safeText(entry.role) || null
-                    };
-                    if (type === 'knowledge') {
-                        normalized.subtype = safeText(entry.subtype);
-                        normalized.sourceLocationId = safeText(entry.sourceLocationId);
-                        normalized.destinationLocationId = safeText(entry.destinationLocationId);
-                        normalized.sourceLocationName = safeText(entry.sourceLocationName) || normalized.sourceLocationId;
-                        normalized.destinationLocationName = safeText(entry.destinationLocationName) || normalized.destinationLocationId;
-                        if (normalized.subtype !== 'route' || !normalized.sourceLocationId || !normalized.destinationLocationId) {
-                            return null;
-                        }
-                        delete normalized.role;
-                    }
-                    return normalized;
-                })
-                .filter(Boolean)
+            ? questSource.rewardBenefits.filter(entry => entry && typeof entry === 'object' && safeText(entry.id) && safeText(entry.type)).map(entry => ({ ...entry }))
             : [];
+        const rewardLargeItems = Array.isArray(questSource.rewardLargeItems) ? questSource.rewardLargeItems : [];
         const rewardNotes = Array.isArray(questSource.rewardNotes)
             ? questSource.rewardNotes.map(safeText).filter(Boolean)
             : [];
@@ -2190,6 +2159,7 @@ class AIRPGChat {
                 rewardFactionReputation,
                 rewardNpcDispositions,
                 rewardBenefits,
+                rewardLargeItems,
                 rewardNotes
             }
         };
@@ -2261,14 +2231,8 @@ class AIRPGChat {
                 }
             });
         });
-        quest.rewardBenefits?.forEach(entry => {
-            if (entry.type === 'knowledge' && entry.subtype === 'route') {
-                rewardLines.push(`Route knowledge: ${entry.sourceLocationName || entry.sourceLocationId} → ${entry.destinationLocationName || entry.destinationLocationId}`);
-                return;
-            }
-            const role = entry.role ? ` (${entry.role})` : '';
-            rewardLines.push(`Party member: ${entry.label}${role}`);
-        });
+        quest.rewardBenefits?.forEach(entry => rewardLines.push(window.QuestRewardPresentation.describeBenefit(entry, quest.rewardBenefitResults?.[entry.id])));
+        quest.rewardLargeItems?.forEach(entry => rewardLines.push(`Large item: ${entry.name}${entry.description ? ` — ${entry.description}` : ''} · Choose delivery location on completion${entry.capabilities?.length ? ` · ${entry.capabilities.join(', ')}` : ''}`));
         quest.rewardNotes?.forEach(note => rewardLines.push(`Promise: ${note}`));
         return rewardLines.length ? rewardLines : ['No guaranteed rewards listed.'];
     }
@@ -2779,7 +2743,8 @@ class AIRPGChat {
             return false;
         }
         const type = this.normalizeChatBubbleType(element.dataset?.chatBubbleType || '');
-        const hidden = Boolean(type && this.chatBubbleHiddenTypes?.has(type));
+        const pendingDelivery = element.dataset.deliveryId && this.largeItemChoices.pending.has(element.dataset.deliveryId);
+        const hidden = !pendingDelivery && Boolean(type && this.chatBubbleHiddenTypes?.has(type));
         element.classList.toggle('chat-bubble-hidden-by-filter', hidden);
         if (hidden) {
             element.setAttribute('aria-hidden', 'true');
@@ -3177,6 +3142,7 @@ class AIRPGChat {
                 .map(entry => [entry.confirmationId, entry])
                 .filter(([confirmationId]) => typeof confirmationId === 'string' && confirmationId.trim())
         );
+        this.largeItemChoices.update(this.serverHistory);
         this.pruneServerHistoryIfNeeded();
         this.chatHistory = [this.systemMessage, ...this.serverHistory];
         this.renderChatHistory();
@@ -3456,6 +3422,7 @@ class AIRPGChat {
             return this.createSaveNoticeElement(entry);
         }
 
+        if (entry.type === 'quest-large-item-delivery') return this.largeItemChoices.render(entry);
         if (!renderEditedPlainText && entry.type === 'quest-offer') {
             return this.createQuestOfferElement(entry);
         }
@@ -4715,7 +4682,7 @@ class AIRPGChat {
     }
 
     createMessageActions(entry, { allowSystem = false, allowEdit = true, persistent = false } = {}) {
-        if (this.messageUiDisposed || !entry || (entry.role === 'system' && !allowSystem) || !this.getEntryKey(entry)) return null;
+        if (this.messageUiDisposed || !entry || entry.type === 'quest-large-item-delivery' || (entry.role === 'system' && !allowSystem) || !this.getEntryKey(entry)) return null;
         const wrapper = document.createElement('div');
         wrapper.className = `message-actions${persistent ? ' message-actions--persistent' : ''}`;
         const group = new window.AIRPG_WIDGETS.ActionGroup(wrapper, {
@@ -6013,6 +5980,9 @@ class AIRPGChat {
             case 'main_quest_updated':
             case 'main_quest_error':
                 window.AIRPG_MAIN_QUEST?.handleRealtime(payload.type, payload);
+                break;
+            case 'character_ownership_updated':
+                Promise.resolve().then(() => window.refreshCharacterOwnershipPresentation?.(payload)).catch(error => this.showChatErrorPopup(error));
                 break;
             case 'factions_updated':
                 window.refreshFactions?.();
@@ -11202,6 +11172,13 @@ class AIRPGChat {
             if (requireSuccessfulTurn) throw new Error('A nonblank action is required.');
             return;
         }
+        if (this.largeItemChoices.pending.size) {
+            this.largeItemChoices.review();
+            const error = new Error('Resolve the pending large item delivery before continuing.');
+            error.code = 'QUEST_LARGE_ITEM_DELIVERY_REQUIRED';
+            if (requireSuccessfulTurn) throw error;
+            return { error: error.message, code: error.code };
+        }
         if (this.pendingQuestOffers.size) {
             if (requireSuccessfulTurn) {
                 const error = new Error('A quest decision is required.');
@@ -11367,7 +11344,12 @@ class AIRPGChat {
             if (data.error) {
                 const errorMessage = data.error;
                 this.hideLoading(requestId);
-                if (data.code === 'QUEST_CONFIRMATION_REQUIRED') {
+                if (data.code === 'QUEST_LARGE_ITEM_DELIVERY_REQUIRED') {
+                    await this.refreshChatHistory({ throwOnError: true });
+                    await this.largeItemChoices.sync();
+                    this.largeItemChoices.review();
+                    skipHistoryRefresh = false;
+                } else if (data.code === 'QUEST_CONFIRMATION_REQUIRED') {
                     if (Array.isArray(data.pendingQuestConfirmations)) {
                         data.pendingQuestConfirmations.forEach(offer => {
                             const normalized = this.normalizeQuestConfirmationRequest(offer);
@@ -11594,6 +11576,7 @@ class AIRPGChat {
     async sendMessage({ allowEmptyAction = false } = {}) {
         const rawInput = this.messageInput.value;
         const hasInputText = typeof rawInput === 'string' && rawInput.trim().length > 0;
+        if (this.largeItemChoices.pending.size) { this.largeItemChoices.review(); return; }
         if (this.pendingQuestOffers.size) {
             this.openQuestDecisionReminderModal();
             return;

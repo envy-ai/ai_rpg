@@ -1,6 +1,9 @@
 {% include "_includes/main-quest-state.njk" %}
+{% if mainQuestFull.followHeroJourney %}{% set heroJourneyBeats = mainQuestFull.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
 <task>
 Review the recent story against the main quest state.{% if mainQuestCheckReason == 'stage-quest-completed' %} The current stage's quest has just been completed.{% endif %}{% if mainQuestCheckSignal %} The event checker reported that the {% if mainQuestCheckSignal.kind == 'ending' %}storyline may have concluded{% else %}current stage's exitCondition may have been met{% endif %}: {% for item in mainQuestCheckSignal.evidence %}{{ item }} {% endfor %}Confirm this against the story before deciding.{% endif %}
+{% if mainQuestFull.followHeroJourney %}The current stage is beat {{ mainQuestFull.currentStageIndex + 1 }}, {{ mainQuestFull.stages[mainQuestFull.currentStageIndex].heroJourneyBeat.name }}.{% if mainQuestFull.currentStageIndex < 11 %} If replanning, retain the twelve total stage positions and write exactly the remaining beats {{ mainQuestFull.currentStageIndex + 2 }} through 12 in their listed order.{% endif %} Adapt any future stages to locked facts, actual events, and player choices; do not force a beat's literal action.
+{% endif %}
 
 Decide:
 1. progress: "stage-complete" if the current stage's exitCondition is now true in the world by any route (including routes the player found around the stage quest); "ending-reached" if the storyline has concluded (always use this, not stage-complete, when the final stage is done; it may also happen earlier if the story resolved the main conflict); otherwise "none".

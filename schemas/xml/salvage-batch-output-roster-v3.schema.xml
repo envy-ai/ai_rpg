@@ -1,0 +1,7 @@
+<item>
+  <sourceGroupId>Exact selected salvage source group ID</sourceGroupId>
+  <name>Canonical portable output name</name>
+  <rarity>Configured rarity key appropriate to this source group</rarity>
+  <count optional="true">Positive integer quantity; omitted for one</count>
+  <relativeLevel optional="true">Integer offset; omitted for zero</relativeLevel>
+</item>

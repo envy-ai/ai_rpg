@@ -890,15 +890,16 @@ This is a list of all characters in the story and a short description of each.
 {% include "_includes/faction-housekeeping-plans.njk" %}
   {% endif %}
   {% if factionFavors and factionFavors.length %}
-{% include "_includes/faction-favors.njk" %}
+{% if rewardSystemsV2 %}{% include "_includes/faction-favors-rewards-v2.njk" %}{% else %}{% include "_includes/faction-favors.njk" %}{% endif %}
   {% endif %}
 {% if ignorePromptLevelOmissions %}[[[AI_RPG_INTERNAL_MESSAGE_BOUNDARY_RECENT_STORY_HISTORY_V1]]]{% endif %}  <recentStoryHistory>{{ recentGameHistory }}</recentStoryHistory>
 Recent status and level-up notices describe past changes. The current character state above is authoritative; never apply those gains or effects a second time.
 {% if techniqueExecutionFeedback and techniqueExecutionFeedback.length %}
 <techniqueExecutionFeedback>{% for attempt in techniqueExecutionFeedback %}<attempt>{{ attempt | xmlText }}</attempt>{% endfor %}</techniqueExecutionFeedback>
 {% endif %}
+{% if rewardSystemsV2 %}{% include "_includes/character-property-favors-v2.njk" %}{% endif %}
 {% if favorActivation %}
-{% include "_includes/favor-activation.njk" %}
+{% if rewardSystemsV2 %}{% include "_includes/favor-activation-rewards-v2.njk" %}{% else %}{% include "_includes/favor-activation.njk" %}{% endif %}
 {% endif %}
 {% if committedTechniqueResults and committedTechniqueResults.length %}
 <committedTechniqueResults>{{ committedTechniqueResults | dump | xmlText }}</committedTechniqueResults>
@@ -1021,6 +1022,11 @@ Develop new material from the player’s actions, established character interest
 {#- References specific to this task stay outside the ordinary shared context,
     before changing scene/character inputs so sibling tasks can reuse them. -#}
 {% set eventSchemaRendered = false %}
+{% if rewardEventSchemaV2 %}
+{%- set tinyBrainEventSchema = tinyBrainProgramTemplate == "_includes/events-xml-rewards-v2.tinybrain.njk" -%}
+{%- set eventSchemaRendered = true -%}
+{%- include "_includes/events-xml-rewards-v2-schema.njk" %}
+{% endif %}
 {% if promptType == "events-xml" or tinyBrainProgramTemplate == "_includes/events-xml.tinybrain.njk" %}
 {%- set tinyBrainEventSchema = tinyBrainProgramTemplate == "_includes/events-xml.tinybrain.njk" -%}
 {%- set eventSchemaRendered = true -%}

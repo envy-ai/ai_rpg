@@ -5,6 +5,7 @@ const { findPackageJSON } = require('module');
 const Globals = require('./Globals.js');
 const IdGenerator = require('./IdGenerator.js');
 const { questRewardBenefitRegistry } = require('./QuestRewardBenefitRegistry.js');
+const QuestRewardResults = require('./QuestRewardResults.js');
 
 
 class QuestObjective {
@@ -62,6 +63,9 @@ class Quest {
   rewardBenefits = [];
   rewardNotes = [];
   appliedRewardBenefitIds = [];
+  rewardBenefitResults = {};
+  rewardLargeItems = [];
+  largeItemDeliveries = {};
   rewardNotesPresented = false;
   rewardClaimed = false;
   secretNotes = '';
@@ -321,6 +325,18 @@ class Quest {
     });
   }
 
+  static normalizeRewardLargeItems(value, context = {}) {
+    return require('./QuestLargeItemRewardService.js').normalizeRewardLargeItems(value, context);
+  }
+
+  static normalizeLargeItemDeliveries(value, context = {}) {
+    return require('./QuestLargeItemRewardService.js').normalizeDeliveries(value, context);
+  }
+
+  static normalizeRewardBenefitResults(value, context = {}) {
+    return QuestRewardResults.normalizeMap(value, context);
+  }
+
   static normalizeAppliedRewardBenefitIds(value) {
     if (value === null || value === undefined || value === '') {
       return [];
@@ -391,6 +407,9 @@ class Quest {
     this.appliedRewardBenefitIds = Quest.normalizeAppliedRewardBenefitIds(
       options.appliedRewardBenefitIds,
     );
+    this.rewardBenefitResults = Quest.normalizeRewardBenefitResults(options.rewardBenefitResults, { questId: this.#id, benefits: this.rewardBenefits });
+    this.rewardLargeItems = Quest.normalizeRewardLargeItems(options.rewardLargeItems);
+    this.largeItemDeliveries = Quest.normalizeLargeItemDeliveries(options.largeItemDeliveries, { questId: this.#id, rewardLargeItems: this.rewardLargeItems });
     this.rewardNotesPresented = Boolean(options.rewardNotesPresented);
 
     this.rewardClaimed = Boolean(options.rewardClaimed);
@@ -504,9 +523,12 @@ class Quest {
       rewardXp: this.rewardXp,
       rewardFactionReputation: { ...this.rewardFactionReputation },
       rewardNpcDispositions: Quest.normalizeRewardNpcDispositions(this.rewardNpcDispositions),
-      rewardBenefits: Quest.normalizeRewardBenefits(this.rewardBenefits),
+      rewardBenefits: structuredClone(this.rewardBenefits),
       rewardNotes: Quest.normalizeRewardNotes(this.rewardNotes),
       appliedRewardBenefitIds: Quest.normalizeAppliedRewardBenefitIds(this.appliedRewardBenefitIds),
+      rewardBenefitResults: structuredClone(this.rewardBenefitResults),
+      rewardLargeItems: structuredClone(this.rewardLargeItems),
+      largeItemDeliveries: structuredClone(this.largeItemDeliveries),
       rewardNotesPresented: Boolean(this.rewardNotesPresented),
       secretNotes: this.secretNotes || null,
       rewardClaimed: Boolean(this.rewardClaimed),
@@ -558,6 +580,9 @@ class Quest {
       rewardBenefits: data.rewardBenefits,
       rewardNotes: data.rewardNotes,
       appliedRewardBenefitIds: data.appliedRewardBenefitIds,
+      rewardBenefitResults: data.rewardBenefitResults,
+      rewardLargeItems: data.rewardLargeItems,
+      largeItemDeliveries: data.largeItemDeliveries,
       rewardNotesPresented: Boolean(data.rewardNotesPresented),
       secretNotes: typeof data.secretNotes === 'string' ? data.secretNotes : '',
       giverId,

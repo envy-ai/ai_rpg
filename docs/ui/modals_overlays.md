@@ -205,10 +205,10 @@ providers through the actual fields, badges, actions and page consumers.
 
 The shared quantity dialog has a higher stacking level than ordinary crafting and barter modals. Its visible root therefore owns clicks, focus and Escape while selecting units, regardless of its earlier position in the page markup. The question ends with the current available maximum, for example `(3 maximum)`.
 
-Craft/process stack assignment reuses `#barterQuantityModal` with default quantity one, a source-count maximum and craft/process wording. The shared helper accepts optional `title`, `message` and `owner` fields while preserving barter defaults, validates safe whole numbers, and requires the current dialog to finish before another opens. Enter applies; Escape/Cancel cancels. Slot names show selected counts. Selection leaves inventory intact. Closing/clearing the originating session or changing the destination slot invalidates stale choices. Submission checks the latest cached count and sends quantities; deduplication includes them. `Modify Location` retains one-unit selections. The server-rendered `craftingQuantitySelectionEnabled` capability keeps hot-updated views on one-unit behavior until the updated backend starts.
+On servers without the family-quantity capability, craft/process stack assignment reuses `#barterQuantityModal` with default quantity one, a source-count maximum and craft/process wording. The shared helper accepts optional `title`, `message` and `owner` fields while preserving barter defaults, validates safe whole numbers, and requires the current dialog to finish before another opens. Enter applies; Escape/Cancel cancels. Slot names show selected counts. Selection leaves inventory intact. Closing/clearing the originating session or changing the destination slot invalidates stale choices. Submission checks the latest cached count and sends quantities; deduplication includes them. `Modify Location` retains one-unit selections. The server-rendered `craftingQuantitySelectionEnabled` capability keeps hot-updated views on one-unit behavior until the updated backend starts.
 
 - `#craftingModal`: drag-and-drop crafting UI for craft/process and `Modify Location`; craft and process show an available-items/scenery picker that combines active player inventory with current-location items and scenery plus item contents inside current-location containers, including scenery-container contents; nested container contents are item-only. `Modify Location` uses optional selected player-inventory materials/tools. Craft, process, and location modification submits may run with no selected slot inputs when the player is relying on the station, location, abilities, or notes. Dragging an equipped player item into a slot asks whether to unequip it before assignment, then assigns the item only after the normal unequip request succeeds. On touch-capable viewports wider than `768px`, movement-threshold touch dragging remains available; touch release over a crafting slot assigns the dragged input through the same validation path as desktop drag/drop. At `768px` and below, tapping a picker image opens the item lightbox with an `Add item` action that assigns the item to the first open slot; ordinary non-image card taps remain a shortcut. Multiple crafting slots stay in a two-column grid on mobile. Ctrl/Cmd+Enter in the notes textarea triggers the primary prose submit button.
-- `#salvageIntentModal`: optional prompt before salvage; salvage and harvest require exactly one target item. Ctrl/Cmd+Enter in the intent textarea triggers the primary prose submit button.
+- `#salvageIntentModal`: optional prompt before salvage. With `familyQuantitySelectionEnabled`, salvage first opens the [shared family quantity table](../classes/FamilyQuantityPicker.md) for exact selected variants; one request submits all allocated members. Harvest retains exactly one target item. Ctrl/Cmd+Enter in the intent textarea triggers the primary prose submit button.
 
 ## Save/load
 
@@ -306,3 +306,18 @@ ability locks; status expiry cannot hide a newer error. The nonmodal spinner upd
 its existing text child without dismissing stationary tooltips. Scene Illustration
 uses PageFeedback's explicit shared notice host and persistent original-error UI.
 Queue/request/job state remains app-owned.
+
+
+## Family quantity selection
+
+The server-rendered `familyQuantitySelectionEnabled` capability gates both the
+browser allocation-service asset and the new table, so hot-updated views on an
+older running server retain their established behavior. Crafting, processing and
+salvage compose a transient registered ModalStack shell with a scrolling body and
+reachable footer. Each rarity/absolute-level row has its ordinary native item icon
+and owned hover tooltip, a quantity input and **0**, **1**, **max** shortcuts.
+**All of everything** and **Zero everything** set all rows; a zero total cannot
+apply. Initial selection is one unit at the lowest configured rarity/absolute
+level; editing a slot preserves its quantities. Enter or Ctrl/Cmd+Enter applies
+the form, Escape/Cancel dismisses, and focus returns to the originating control.
+See [FamilyQuantityPicker](../classes/FamilyQuantityPicker.md).

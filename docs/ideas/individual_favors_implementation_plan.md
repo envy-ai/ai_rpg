@@ -1,10 +1,10 @@
 # Individual favors: implementation plan
 
-Status: proposed; no runtime changes implemented. This covers persistent services provided by individual characters, earned through quests or granted by events, using the existing [favor activation system](../classes/FactionFavorService.md). It replaces the generic callable-debt direction in [nonmaterial quest rewards](quest_nonmaterial_rewards_plan.md) for this scope. The [quest faction-favor plan](quest_faction_favor_rewards_implementation_plan.md) and [character ownership plan](character_location_region_ownership_implementation_plan.md) remain separate proposals; their fields and mechanics are not assumed to exist.
+Status: implemented and verified. See the [progress ledger](quest_rewards_implementation_progress.md) and [acceptance record](quest_rewards_implementation_verification.md) for current source and verification evidence. The contracts below remain acceptance criteria.
 
 ## Shared prerequisites
 
-Implement the [shared implementation contracts](quest_rewards_shared_implementation.md#shared-implementation-contracts) first: explicit gameplay/reward exclusion and runtime admission/drain ordering, exact sequential/full-title ID adapters, global favor identity validation where applicable, and one common `Quest.rewardBenefitResults` schema backed by authoritative domain receipts. Settlement tracking is not a mutex. Domain phases below depend on these contracts rather than introducing independent locks or result maps. All behavior remains proposed.
+Implement the [shared implementation contracts](quest_rewards_shared_implementation.md#shared-implementation-contracts) first: explicit gameplay/reward exclusion and runtime admission/drain ordering, exact sequential/full-title ID adapters, global favor identity validation where applicable, and one common `Quest.rewardBenefitResults` schema backed by authoritative domain receipts. Settlement tracking is not a mutex. Domain phases below depend on these contracts rather than introducing independent locks or result maps. Current delivery status is tracked in the [progress ledger](quest_rewards_implementation_progress.md); these contracts remain acceptance criteria.
 
 ## 1. Result and boundaries
 
@@ -111,4 +111,4 @@ Verify PC/NPC providers and beneficiaries; separate recipients/cooldowns; grant 
 
 Run focused non-browser tests under one `systemd-run --wait --collect --pipe -p MemoryMax=16G -p MemorySwapMax=0 -p "WorkingDirectory=$PWD"` wrapper. Browser scenarios use `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 npm run test:e2e:headless` with focused specs. Keep artifacts in `./tmp`, scripts in `./playwright_scripts`, syntax-check changed JavaScript and compile CSS after SCSS edits. Update affected favor, Player, Quest, registry, Events/replay, serialization, API/UI/icon docs and this index. Runtime restart requires separate permission.
 
-This plan is validated by documentation/source inspection and local link/fence checks only; implementation and runtime verification remain future work.
+Current implementation and native verification are tracked in the [progress ledger](quest_rewards_implementation_progress.md); the cases above remain acceptance criteria.

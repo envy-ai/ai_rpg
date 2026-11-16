@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const Faction = require('../Faction.js');
+const Globals = require('../Globals.js');
+const originalPlayer = Globals.currentPlayer;
 const FactionFavorService = require('../FactionFavorService.js');
 
 const TIERS = [
@@ -24,6 +26,10 @@ function makePlayer({ standings = {}, usage = {}, party = [], currency = 0, loca
         recordFavorUse: (id, minute) => favorUsage.set(id, { lastUsedWorldMinute: minute }),
         getPartyMembers: () => party,
         adjustCurrency(amount) { this.currency += amount; },
+        captureFavorMutationRollback() {
+            const beforeCurrency = this.currency, beforeStandings = new Map(standingMap), beforeUsage = new Map(favorUsage);
+            return () => { this.currency = beforeCurrency; standingMap.clear(); for (const [k, v] of beforeStandings) standingMap.set(k, v); favorUsage.clear(); for (const [k, v] of beforeUsage) favorUsage.set(k, v); };
+        },
         standingMap,
         favorUsage
     };
@@ -52,10 +58,11 @@ function setup({ favorOverrides = {}, standings = { faction_guild: 25 }, usage =
     const location = { id: 'loc_here', regionId: 'region_here', controllingFactionId: locationFaction, npcIds: npcs.filter(npc => !party.includes(npc.id)).map(npc => npc.id) };
     const region = { id: 'region_here', controllingFactionId: regionFaction };
     const player = makePlayer({ standings, usage, party });
+    Globals.currentPlayer = player;
     const deps = {
         findFavor: id => Faction.findFavor(id),
         getAllFactions: () => [guild, rival, enemy],
-        findActorById: id => actors.get(id) || null,
+        findActorById: id => id === player.id ? player : (actors.get(id) || null),
         findRegionById: id => (id === region.id ? region : null),
         findLocationById: () => null,
         getAllLocations: () => [location]
@@ -63,7 +70,7 @@ function setup({ favorOverrides = {}, standings = { faction_guild: 25 }, usage =
     return { guild, rival, enemy, favor: guild.favors[0], player, location, deps };
 }
 
-test.afterEach(() => Faction.clear());
+test.afterEach(() => { Faction.clear(); Globals.currentPlayer = originalPlayer; });
 
 test('status ordering is locked, then cooldown, then needs presence, then available', () => {
     let ctx = setup({ standings: { faction_guild: 5 }, favorOverrides: { presence: 'faction-presence' }, usage: { favor_quiet_inquiry: { lastUsedWorldMinute: 100 } } });
@@ -116,7 +123,7 @@ test('activation applies the effect, rival penalties and cooldown, and builds tu
     assert.equal(ctx.player.standingMap.get('faction_rival'), 8);
     assert.equal(ctx.player.standingMap.get('faction_enemy'), -4, 'hostile witnesses double the penalty');
     assert.equal(result.actionText, 'I call in a favor from Ashen Guild: Quiet Inquiry. Who forged the seal?');
-    assert.deepEqual(result.grantGuard, { favorId: ctx.favor.id, favorName: 'Quiet Inquiry', factionName: 'Ashen Guild', currencyAmount: 50 });
+    assert.deepEqual(result.grantGuard, { favorId: ctx.favor.id, favorName: 'Quiet Inquiry', factionName: 'Ashen Guild', currencyAmount: 50, operationId: result.metadata.operationId, providerId: 'faction_guild', providerKind: 'faction', providerName: 'Ashen Guild' });
     assert.match(result.promptContext.rivalPenaltySummary, /Tidewatch \(rival\)/);
     assert.equal(result.metadata.effectType, 'grant-currency');
 });
@@ -182,8 +189,8 @@ test('prompt rows omit locked favors and describe status compactly', () => {
 
 test('activation request validation names the bad field', () => {
     assert.equal(FactionFavorService.normalizeActivationRequest(undefined), null);
-    assert.throws(() => FactionFavorService.normalizeActivationRequest({ favorId: '' }), /favorId must be a non-empty favor id/);
-    assert.throws(() => FactionFavorService.normalizeActivationRequest({ favorId: 'a', extra: 1 }), /unknown field "extra"/);
+    assert.throws(() => FactionFavorService.normalizeActivationRequest({ favorId: '' }), /favorActivation\.favorId is required/);
+    assert.throws(() => FactionFavorService.normalizeActivationRequest({ favorId: 'a', extra: 1 }), /favorActivation\.extra is unknown/);
     assert.throws(() => FactionFavorService.normalizeActivationRequest({ favorId: 'a', target: 'x'.repeat(301) }), /300 characters/);
     assert.throws(() => FactionFavorService.resolveConfig({ faction_favors: { rival_witness_penalty: -1 } }), /rival_witness_penalty must be a whole number of 0 or more/);
 });
@@ -295,4 +302,20 @@ test('delivery removes a crate when generation fails after its commit', async ()
     } finally {
         Thing.clear();
     }
+});
+
+test('favor activation rolls back cooldown failure and committed operation replays after revocation', async () => {
+    const FavorService = require('../FavorService'); FavorService.clear();
+    const ctx = setup({ favorOverrides: { effect: { type: 'grant-currency', params: { amount: 50 } } } });
+    const options = { request: { favorId: ctx.favor.id }, player: ctx.player, location: ctx.location, worldMinute: 500, config: {}, deps: ctx.deps, operationId: 'favor-activation-test-replay' };
+    const originalRecord = ctx.player.recordFavorUse;
+    ctx.player.recordFavorUse = () => { throw new Error('injected cooldown failure'); };
+    await assert.rejects(FactionFavorService.activate(options), /injected cooldown failure/);
+    assert.equal(ctx.player.currency, 0); assert.equal(ctx.player.getFavorUsage(ctx.favor.id), null); assert.equal(FavorService.getActivationReceipt(options.operationId), null);
+    ctx.player.recordFavorUse = originalRecord;
+    const result = await FactionFavorService.activate(options); assert.equal(ctx.player.currency, 50);
+    ctx.guild.removeFavor(ctx.favor.id); ctx.player.currency = 2;
+    assert.deepEqual(await FactionFavorService.activate(options), result); assert.equal(ctx.player.currency, 2);
+    await assert.rejects(FactionFavorService.activate({ ...options, request: { favorId: ctx.favor.id, target: 'different' } }), /different request/);
+    FavorService.clear();
 });

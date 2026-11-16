@@ -61,12 +61,24 @@ class QuestRewardBenefitRegistry {
             throw new Error('rewardBenefits must be an array.');
         }
         const seenIds = new Set();
+        const techniqueTargets = new Set();
+        const favorTargets = new Set();
+        for (const entry of entries) if (entry && typeof entry.id === 'string' && entry.id.trim()) require('./RewardIdAllocator.js').reserve(entry.id);
         return entries.map((entry) => {
             const normalized = this.normalize(entry, context);
             if (seenIds.has(normalized.id)) {
                 throw new Error(`Duplicate quest reward benefit id "${normalized.id}".`);
             }
             seenIds.add(normalized.id);
+            if (normalized.type.startsWith('technique-')) {
+                if (techniqueTargets.has(normalized.targetId)) throw new Error(`rewardBenefits contains duplicate technique target ${normalized.targetId}; promise only one learn or upgrade benefit per technique.`);
+                techniqueTargets.add(normalized.targetId);
+            }
+            if (['faction-favor', 'individual-favor'].includes(normalized.type)) {
+                const key = JSON.stringify([normalized.type, normalized.factionId || normalized.providerCharacterId, normalized.targetId, normalized.beneficiaryCharacterId]);
+                if (favorTargets.has(key)) throw new Error(`rewardBenefits contains duplicate ${normalized.type} provider/favor/beneficiary target ${key}; promise one exact favor entitlement per recipient.`);
+                favorTargets.add(key);
+            }
             return normalized;
         });
     }
@@ -322,6 +334,39 @@ const knowledgeHandler = {
 const questRewardBenefitRegistry = new QuestRewardBenefitRegistry();
 questRewardBenefitRegistry.register('party-member', partyMemberHandler);
 questRewardBenefitRegistry.register('knowledge', knowledgeHandler);
+for (const type of ['technique-learn', 'technique-upgrade']) {
+    questRewardBenefitRegistry.register(type, {
+        normalize: entry => require('./QuestTechniqueRewards.js').normalize(entry),
+        validate: (entry, context) => (context.techniqueRewards || require('./QuestTechniqueRewards.js')).validate(entry, context),
+        isSatisfied: (entry, context) => context.quest ? (context.techniqueRewards || require('./QuestTechniqueRewards.js')).isSatisfied(entry, context) : false,
+        apply: (entry, context) => (context.techniqueRewards || require('./QuestTechniqueRewards.js')).apply(entry, context),
+        summarize: (entry, result, context) => (context.techniqueRewards || require('./QuestTechniqueRewards.js')).summarize(entry, result, context)
+    });
+}
+
+// Lazy adapters avoid Quest -> registry -> Player -> Quest initialization cycles.
+for (const [type, modulePath] of [
+    ['faction-favor', './QuestFactionFavorRewards.js'],
+    ['individual-favor', './QuestIndividualFavorRewards.js']
+]) {
+    questRewardBenefitRegistry.register(type, Object.fromEntries(
+        ['normalize', 'validate', 'isSatisfied', 'apply', 'summarize'].map(method => [
+            method, (...args) => require(modulePath)[method](...args)
+        ])
+    ));
+}
+function propertyAdapter(context = {}) {
+    const service = context.ownershipService || require('./Globals.js').characterOwnershipService;
+    return require('./QuestPropertyRewards.js').createHandler(service ? { ownershipService: service } : {});
+}
+questRewardBenefitRegistry.register('property', {
+    normalize: (entry, context) => propertyAdapter(context).normalize(entry, context),
+    validate: (entry, context) => propertyAdapter(context).validate(entry, context),
+    isSatisfied: (entry, context) => propertyAdapter(context).isSatisfied(entry, context),
+    apply: (entry, context) => propertyAdapter(context).apply(entry, context),
+    summarize: (entry, result, context) => propertyAdapter(context).summarize(entry, result, context)
+});
+
 
 module.exports = {
     QuestRewardBenefitRegistry,

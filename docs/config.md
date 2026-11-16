@@ -627,6 +627,27 @@ The root `config.yaml` follows the same local/Kimi split but selects a vision-ca
 
 ## Barter
 
+Portable canonical item standard values use a separate configurable expression:
+
+```yaml
+formulas:
+  items:
+    value: "base_price * (5 + level) / (5 + base_level)"
+```
+
+`base_price` is an observed per-unit value at `base_level`; `level` is the target
+item's absolute level. An anchor of 100 at level 5 gives 60 at level 1 and 150 at
+level 10. Floating intermediates are preserved, with `Math.round` only on the
+final per-unit amount; quantity applies afterward. Missing/invalid expressions,
+unknown variables, invalid levels, negative/nonfinite or unsafe prices fail
+explicitly. Anchors persist per family rarity and on instances. Load/reload
+recompute from original anchors, while unbound legacy items remain usable and
+unused old tiers anchor only on first real known-level creation. Merchant asking
+prices remain actual quotes at their frozen level; canonical values cannot be
+overwritten by stock estimates. See [ItemValueService](classes/ItemValueService.md)
+and [formula validation](utils/item-value-formula.md). Deployment requires a
+separately authorized server restart; no running-game changes occur on file edit.
+
 `barter` controls NPC trade sessions and generated merchant stock.
 
 ```yaml
@@ -1110,7 +1131,7 @@ Location item/scenery generation has a per-family `ai.tinybrain_prompts.location
 
 Location NPC generation uses `ai.tinybrain_prompts.location_npc_generation`, enabled by omission when the effective `ai.tinybrain` master switch is true. It validates a compact XML roster, then expands one NPC profile per schema-checked checkpoint with individual parser corrections and local final assembly. The approved roster name, kind, quantity and brief description are supplied to later stages instead of being requested again. Disabling the family retains the existing one-shot NPC prompt. See [LocationNpcGenerationProgram](classes/LocationNpcGenerationProgram.md).
 
-Starting technique authoring uses `ai.tinybrain_prompts.starting_techniques`, also enabled by omission under the effective master switch. It validates a compact XML roster, then fully expands one technique per checkpoint with individual correction retries, before one atomic actor-batch commit. Setting the family to `false` retains standard full-batch XML generation. Neither path permits native tools. See [StartingTechniques](classes/StartingTechniques.md).
+Starting technique authoring uses `ai.tinybrain_prompts.starting_techniques`, also enabled by omission under the effective master switch. Each active character gets a separate conversation containing only its targeted facts: it validates a compact XML roster, then fully expands one technique per checkpoint with individual correction retries. Accepted proposals remain detached until one final atomic actor-batch commit. Setting the family to `false` selects standard per-character XML generation with the same atomic commit. Both paths omit the existing-summon NPC list and support native inline new-creature templates. Neither path permits native tools. See [StartingTechniques](classes/StartingTechniques.md).
 
 Ability attachment authoring uses `ai.tinybrain_prompts.ability_attachments`, enabled by omission under the effective master switch/model profile. A whole owned ability set or pending-option list shares one staged conversation, catalogue outline, queue owner, log and progress row. Per-ability lookup and authoring checkpoints retry independently; pending options preview independently and owned sets retain atomic combined application. Single manual generation uses a one-entry program. Setting this family to `false` retains standard per-ability two-phase generation. No native tools are exposed. See [AbilityAttachmentAuthoring](classes/AbilityAttachmentAuthoring.md).
 

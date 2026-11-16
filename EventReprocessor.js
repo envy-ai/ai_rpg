@@ -117,12 +117,33 @@ class EventReprocessor {
     }
 
     static runPass(pass, callback, beforeMutation = null) {
-        return passContext.run({ pass, beforeMutation }, callback);
+        return passContext.run({ pass: pass || passContext.getStore()?.pass || null, beforeMutation: beforeMutation || passContext.getStore()?.beforeMutation || null }, callback);
     }
 
     static getCurrentPassIdentity() {
         const pass = passContext.getStore()?.pass;
         return pass?.sourceEntryId ? { sourceEntryId: pass.sourceEntryId, eventSectionKind: (pass.eventSectionKind || 'current').trim().toLowerCase() } : null;
+    }
+
+    static getCurrentPass() {
+        return passContext.getStore()?.pass || null;
+    }
+
+    static acceptDomainCommands(domain, candidates, prepare) {
+        const pass = this.getCurrentPass();
+        if (!pass?.sourceEntryId) throw new Error(`${domain} changes require a recorded source event pass before application.`);
+        if (!Array.isArray(candidates) || typeof prepare !== 'function') throw new Error(`${domain} command acceptance requires candidates and a detached preparation callback.`);
+        pass.domainCommands ||= {};
+        const fingerprint = require('./CharacterOwnershipState.js').fingerprint(candidates);
+        const existing = pass.domainCommands[domain];
+        if (existing) {
+            if (existing.candidateFingerprint !== fingerprint) throw new Error(`${domain} event candidates changed for saved source ${pass.sourceEntryId}/${pass.eventSectionKind}; restore the accepted commands rather than reinterpreting a committed change.`);
+            return clone(existing.commands);
+        }
+        const commands = prepare(clone(candidates));
+        if (!Array.isArray(commands) || commands.some(command => command?.then)) throw new Error(`${domain} commands must prepare synchronously before application.`);
+        pass.domainCommands[domain] = { version: 1, candidateFingerprint: fingerprint, commands: clone(commands) };
+        return clone(commands);
     }
 
     static markApplying() {

@@ -1,10 +1,14 @@
 # Character location and region ownership: implementation plan
 
-Status: proposed; no runtime changes implemented. This makes locations and regions ownable by any character, including the player and NPCs, and enables gaining ownership, transferring ownership, and awarding it through quests. It supplies the authoritative mechanic required by the previously disabled `property` branch in [nonmaterial quest rewards](quest_nonmaterial_rewards_plan.md).
+Status: implemented and verified. See the [progress ledger](quest_rewards_implementation_progress.md) and [acceptance record](quest_rewards_implementation_verification.md) for current source and verification evidence. The contracts below remain acceptance criteria.
+
+## Domain implementation evidence
+
+Domain implementation now exists in `CharacterOwnershipState`, `CharacterOwnershipService`, native `Location`/`Region` ownership serialization, and `QuestPropertyRewards`. This covers checked gain/transfer/release, ordered detached preparation, complete operation receipts, rollback and shared reward-result projection. Host events, API/tools/UI, pending-stub preservation, gameplay exclusion, save/load and native verification are complete; the acceptance record contains the current evidence.
 
 ## Shared prerequisites
 
-Implement the [shared implementation contracts](quest_rewards_shared_implementation.md#shared-implementation-contracts) first: explicit gameplay/reward exclusion and runtime admission/drain ordering, exact sequential/full-title ID adapters, global favor identity validation where applicable, and one common `Quest.rewardBenefitResults` schema backed by authoritative domain receipts. Settlement tracking is not a mutex. Domain phases below depend on these contracts rather than introducing independent locks or result maps. All behavior remains proposed.
+Implement the [shared implementation contracts](quest_rewards_shared_implementation.md#shared-implementation-contracts) first: explicit gameplay/reward exclusion and runtime admission/drain ordering, exact sequential/full-title ID adapters, global favor identity validation where applicable, and one common `Quest.rewardBenefitResults` schema backed by authoritative domain receipts. Settlement tracking is not a mutex. Domain phases below depend on these contracts rather than introducing independent locks or result maps. Current delivery status is tracked in the [progress ledger](quest_rewards_implementation_progress.md); these contracts remain acceptance criteria.
 
 ## 1. Confirmed scope and policies
 
@@ -122,4 +126,4 @@ systemd-run --wait --collect --pipe -p MemoryMax=16G -p MemorySwapMax=0 \
 
 Browser checks use `systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 npm run test:e2e:headless` with focused specs. Store artifacts in `./tmp`, scripts in `./playwright_scripts`, and syntax-check altered JavaScript. No server restart is needed to write this plan; future runtime restart requires permission and must not load a save automatically.
 
-Plan validation is documentation/source inspection and local structure/link checks only. Implementation, runtime tests and migration validation remain future work.
+Current implementation, native persistence checks and remaining verification are tracked in the [progress ledger](quest_rewards_implementation_progress.md).

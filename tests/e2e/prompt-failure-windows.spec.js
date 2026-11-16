@@ -594,6 +594,20 @@ test.describe('terminal prompt failure windows in an isolated rendered Play page
         await assertIsolated(fixture);
     });
 
+    test('starting technique failure remains visible after the gameplay turn succeeds', async ({ page }) => {
+        const fixture = await installIsolatedPlayFixture(page);
+        const failure = makeFailure('starting-technique-turn', { metadataLabel: 'starting_techniques', message: 'Starting technique validation failed.', stack: 'Error: Starting technique validation failed.\n    at starting fixture' });
+        await dispatchFailure(page, failure);
+        fixture.chatResponses.push({ status: 200, body: { success: true, response: 'The journey continues.' } });
+        await page.evaluate(() => window.AIRPG_CHAT.submitChatMessage('Continue the journey.'));
+        const viewer = page.locator('.prompt-failure-viewer[data-failure-id="starting-technique-turn"]');
+        await expect(viewer).toBeVisible();
+        await expect(viewer).toContainText(failure.message);
+        await viewer.locator('.prompt-failure-viewer__details summary').click();
+        await expect(viewer.locator('pre')).toHaveText(failure.stack);
+        await assertIsolated(fixture);
+    });
+
     test('a travel chat HTTP failure opens a visible prompt window without realtime delivery', async ({ page }) => {
         const fixture = await installIsolatedPlayFixture(page);
         const failure = makeFailure('travel-http-failure', {

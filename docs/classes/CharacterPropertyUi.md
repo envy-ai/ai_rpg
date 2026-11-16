@@ -1,0 +1,11 @@
+# CharacterPropertyUi
+
+`public/js/character-property-ui.js` composes the native location/region editors and character overview. Owner controls use `SearchableSelect` over exact existing character IDs, independently of controlling factions. Current deceased/archived owners retain saved names and identity; fresh recipients are living characters. Region-entry stub editing clearly targets pending-region ownership. Containing region ownership is labeled context only.
+
+Opening an editor loads `/api/character-ownership/options` and `/api/character-ownership/:kind/:id`. The native metadata save then submits any explicit owner change through the dedicated checked POST with expected revision/owner, gain/transfer/release command, recipient and administrative reason. An unchanged owner causes no ownership mutation. Stale errors preserve their original stack in PageFeedback. Closing/reopening disposes the selector and ignores late lookup results.
+
+Character overviews use `CollectionView` and `/api/characters/:id/owned-properties` for a derived direct-property list with exact IDs and stub labels. There is no ownership dashboard or inherited index. Region/world maps use safe direct-owner labels plus the existing floating tooltip owner/lifetime contract; contextual region ownership is separately identified and never inferred as direct ownership. GraphHost owns hover cleanup. Existing destructive location/stub confirmations name the direct owner.
+
+Destructive location/stub flows inspect authoritative ownership before the existing single confirmation. The confirmation names direct location owners and any separately destroyed pending-region owner; an expanded containing region is not treated as deleted ownership. Only confirmation of a named owner adds `confirmOwnedDestruction: true` to the native DELETE request. An unowned request sends no affirmative flag, and a later server rejection remains visible instead of being retried with an unconditional override.
+
+`character_ownership_updated` uses the existing native location/map loaders and refreshes a relevant open character's derived owned-property list. It does not replace an open owner's unsaved edit controls or poll the server. Refresh failures retain the original error through PageFeedback.

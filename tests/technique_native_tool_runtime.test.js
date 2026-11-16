@@ -161,8 +161,8 @@ test('technique execution tool is opt-in, missing runtimes do not advertise it, 
     assert.equal(enabled.some(entry => entry.function.name === 'useTechnique'), true);
     assert.equal(CHAT_TOOL_DEFINITIONS.some(entry => entry.function.name === 'useTechnique'), true);
     assert.deepEqual([...TINY_BRAIN_LOOKUP_TOOL_NAMES].sort(), [
-        'findMysteryBoxes', 'getFullScene', 'getHistory', 'getMysteryBox', 'getMysteryThread',
-        'getTravelTime', 'listLocationEntities', 'listMysteryBoxes', 'listMysteryThreads',
+        'findMysteryBoxes', 'getCharacterOwnership', 'getFullScene', 'getHistory', 'getMysteryBox', 'getMysteryThread',
+        'getTravelTime', 'listIndividualFavorProviders', 'listLocationEntities', 'listMysteryBoxes', 'listMysteryThreads', 'listOwnershipCandidates',
         'locateNpcs', 'locateThings', 'moreInfo'
     ]);
     assert.equal(TINY_BRAIN_LOOKUP_TOOL_NAMES.has('useTechnique'), false);

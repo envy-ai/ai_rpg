@@ -89,7 +89,7 @@ function designProjection(thing, catalogue) {
     const value = clone(catalogue.blueprintFrom(thing));
     if (!value) return null;
     if (value.rarity !== undefined) value.rarity = rarityKey(value.rarity);
-    for (const field of ['name', 'description', 'shortDescription', 'level', 'relativeLevel']) delete value[field];
+    for (const field of ['name', 'description', 'shortDescription', 'level', 'relativeLevel', 'value']) delete value[field];
     if (thing.flags !== undefined) value.flags = clone(thing.flags);
     const raw = rawBonuses(thing);
     if (raw) { value.attributeBonuses = raw; value.unscaledAttributeBonuses = raw; }
@@ -99,6 +99,7 @@ function designProjection(thing, catalogue) {
 function automaticBaseProjection(thing, catalogue) {
     const base = clone(catalogue.blueprintFrom(thing, { normalizeGroupedNumbers: false }));
     if (!base) return null;
+    delete base.value;
     if (base.rarity !== undefined) base.rarity = rarityKey(base.rarity);
     for (const [field, value] of Object.entries(base)) {
         if (value === null || value === undefined || (field === 'relativeLevel' && value === 0)) delete base[field];
@@ -141,10 +142,10 @@ function templateMechanics(template, catalogue = ItemCatalogue) {
         absoluteLevel: 1,
         instance: { id: 'migration_template_comparison', name: template.name,
             description: template.description, thingType: 'item', level: 1, count: 1 },
-        scaleBonuses: bonuses => clone(bonuses) });
+        scaleBonuses: bonuses => clone(bonuses), initializeValueAnchor: false });
     const thing = Thing.fromJSON(data, { register: false });
     const value = clone(catalogue.blueprintFrom(thing, { normalizeGroupedNumbers: false }));
-    for (const field of ['name', 'description', 'shortDescription', 'level', 'relativeLevel', 'count']) delete value[field];
+    for (const field of ['name', 'description', 'shortDescription', 'level', 'relativeLevel', 'count', 'value']) delete value[field];
     // Catalogue.blueprintFrom deliberately omits flags. Native boolean flags
     // and arbitrary custom flags are still part of the immutable design.
     value.flags = [...(thing.toJSON().flags || [])].sort();
@@ -166,7 +167,7 @@ function observedKeeperCandidate(source, keeper, rarity, catalogue, { forceConta
         unscaledAttributeBonuses: clone(keeper.attributeBonuses || []) };
     const candidate = CanonicalItemFamilyService.materialize({
         family: { name: keeper.name, variants: [variant] }, rarity,
-        absoluteLevel: source.level, instance: source, scaleBonuses: bonuses => clone(bonuses)
+        absoluteLevel: source.level, instance: source, scaleBonuses: bonuses => clone(bonuses), initializeValueAnchor: false
     });
     if (forceContainer) {
         candidate.isContainer = true;
@@ -234,8 +235,9 @@ function classifyGroups(groups, families, rarityDefinitions, catalogue = ItemCat
         }
         if (!compatible) continue;
         if (scaleBonuses && validateAutomaticCandidate) {
-            const family = { name: matching[0]?.name || sameName[0].originalName,
-                variants: [...templates.values()] };
+            const family = require('./ItemValueService.js').withFamilyAnchors({ name: matching[0]?.name || sameName[0].originalName,
+                variants: [...templates.values()], ...(matching[0]?.valueAnchors ? { valueAnchors: matching[0].valueAnchors } : {}) },
+                sameName.flatMap(group => group.members.map(member => member.thing)));
             for (const group of sameName) {
                 for (const member of group.members) {
                     try {
@@ -545,9 +547,17 @@ class ItemFamilyMigrationService {
         const current = currentAudit.source.members;
         const previousSkipped = verified.skippedMembers || [];
         const currentSkipped = currentAudit.source.skippedMembers || [];
-        if (!equal(verified.families, currentAudit.source.families)
+        const oldRecords = [...previous, ...previousSkipped].map(member => member.thing);
+        const currentFamilies = currentAudit.source.families;
+        const pricedFamilies = verified.families.map(family => {
+            const currentFamily = currentFamilies.find(entry => entry.id === family.id);
+            if (equal(family, currentFamily)) return clone(family);
+            return require('./ItemValueService.js').withFamilyAnchors(family,
+                oldRecords.filter(thing => boundFamilyId(thing) === family.id));
+        });
+        if (!equal(pricedFamilies, currentFamilies)
             || previous.length !== current.length || previousSkipped.length !== currentSkipped.length) {
-            stale('draft.sourceFingerprint', 'The family catalogue or item roster changed during review.', 'Resume against the original unchanged source; only checked presentation completion may be rebased.');
+            stale('draft.sourceFingerprint', 'The family catalogue or item roster changed during review.', 'Resume against the original unchanged source; only checked presentation completion or proven derived-price changes may be rebased.');
         }
         const missing = value => value === null || value === undefined
             || (typeof value === 'string' && !value.trim());
@@ -580,11 +590,36 @@ class ItemFamilyMigrationService {
                 if (!value.metadata || (typeof value.metadata === 'object' && !Object.keys(value.metadata).length)) delete value.metadata;
                 return value;
             };
+            let expectedThing = before.thing;
             if (!equal(stable(before.thing), stable(after.thing))) {
+                const family = pricedFamilies.find(entry => entry.id === boundFamilyId(before.thing));
+                const anchor = family?.valueAnchors?.[rarityKey(before.thing.rarity)] || before.thing.metadata?.itemValueAnchor;
+                if (anchor && Number.isSafeInteger(before.thing.level) && before.thing.level >= 1) {
+                    if (before.thing.metadata?.itemValueAnchor && family?.valueAnchors?.[rarityKey(before.thing.rarity)]
+                        && !equal(before.thing.metadata.itemValueAnchor, anchor)) {
+                        stale(`things.${before.thingId}.metadata.itemValueAnchor`, 'The old saved price anchor conflicts with its canonical family.', 'Preserve the original canonical price anchor before resuming review.');
+                    }
+                    expectedThing = clone(before.thing);
+                    const fingerprint = expectedThing.metadata?.itemReuseFingerprint;
+                    const blueprintFingerprint = thing => crypto.createHash('sha256')
+                        .update(JSON.stringify(ItemCatalogue.blueprintFrom(thing))).digest('hex');
+                    const matchingFingerprint = typeof fingerprint === 'string' && fingerprint === blueprintFingerprint(expectedThing);
+                    require('./ItemValueService.js').applyAnchor(expectedThing, anchor);
+                    if (matchingFingerprint) expectedThing.metadata.itemReuseFingerprint = blueprintFingerprint(expectedThing);
+                    // Completing the short description before repricing makes the
+                    // old marker stale, so native repricing deliberately retains it.
+                    // Repricing first instead advances it; both orders are valid.
+                    if (matchingFingerprint && !equal(before.thing.shortDescription, after.thing.shortDescription)
+                        && after.thing.metadata?.itemReuseFingerprint === fingerprint) {
+                        expectedThing.metadata.itemReuseFingerprint = fingerprint;
+                    }
+                }
+            }
+            if (!equal(stable(expectedThing), stable(after.thing))) {
                 const field = Object.keys({ ...before.thing, ...after.thing }).find(key =>
                     !['imageId', 'imagePrompt', 'shortDescription', 'lastUpdated'].includes(key)
                     && !equal(before.thing[key], after.thing[key])) || 'state';
-                stale(`things.${before.thingId}.${field}`, 'Saved item state changed beyond presentation completion.', 'Preserve the review only for generated image or short-description completion; create a new review for mechanics, count or placement changes.');
+                stale(`things.${before.thingId}.${field}`, 'Saved item state changed beyond presentation completion or proven derived pricing.', 'Preserve the review for generated image/short-description completion or exact anchor-derived price changes; create a new review for mechanics, count or placement changes.');
             }
         }
         const next = clone(draft);
@@ -593,7 +628,13 @@ class ItemFamilyMigrationService {
         next.gameEpoch = currentAudit.source.gameEpoch;
         next.sourceSaveFingerprint = currentAudit.source.sourceSaveFingerprint;
         for (const group of next.groups) for (const member of group.members) {
+            const priorContext = digest({ thingId: member.thingId, locked: member.locked, designFingerprint: member.designFingerprint });
             member.thing = clone(currentById.get(member.thingId).thing);
+            member.designFingerprint = digest(designProjection(member.thing, ItemCatalogue));
+            const naming = next.renameCandidates.find(candidate => candidate.thingId === member.thingId);
+            if (naming?.contextFingerprint === priorContext) {
+                naming.contextFingerprint = digest({ thingId: member.thingId, locked: member.locked, designFingerprint: member.designFingerprint });
+            }
         }
         for (const candidate of next.renameCandidates) candidate.thing = clone(currentById.get(candidate.thingId).thing);
         return refreshCandidates(next);
@@ -706,12 +747,18 @@ class ItemFamilyMigrationService {
             const rarities = configured.slice(low, high + 1);
             const missing = rarities.filter(rarity => !value.variants.has(rarity));
             if (missing.length) fail(`families.${value.name}.rarities`, `The inclusive family range has no proven raw template for ${missing.join(', ')}.`, 'Choose proven keeper templates for every intermediate tier, or lock affected records for rename-only preservation; do not invent missing mechanics.');
-            return {
+            const family = {
                 ...(value.existing ? { id: value.existing.id, expectedFingerprint: catalogue.familyFingerprint(value.existing) } : {}),
                 name: value.name, minimumRarity: rarities[0], maximumRarity: rarities[rarities.length - 1],
                 rarities, variants: rarities.map(rarity => clone(value.variants.get(rarity))),
+                ...(value.existing?.valueAnchors ? { valueAnchors: clone(value.existing.valueAnchors) } : {}),
                 ...(value.existing?.imageByRarity ? { imageByRarity: clone(value.existing.imageByRarity) } : {})
             };
+            const familyOperations = operations.normalize.filter(operation => normalized(operation.familyName) === normalized(value.name));
+            return require('./ItemValueService.js').withFamilyAnchors(family,
+                familyOperations.map(operation => byId.get(operation.thingId).thing),
+                { preferredThingIds: Object.fromEntries(familyOperations.filter(operation => operation.keeperThingId)
+                    .map(operation => [operation.rarity, operation.keeperThingId])) });
         });
         const addTemplate = (name, rarity, template, path) => {
             const key = normalized(name);

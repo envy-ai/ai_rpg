@@ -18,6 +18,12 @@ The player mentioned the following intent or approach before harvesting: "{{ har
 {% endif %}
 {% elif mode == 'salvage' %}
 {{ actorName }} attempted to salvage "{{ targetName }}". They had this degree of success/failure: "{{ success_or_failure }}".
+{% if selectedSalvageBatch %}
+Selected sources (all consumed; unselected stock remains):
+{% for item in inputItems %}- {{ item.quantity }}x {{ item.name }}; rarity {{ item.rarity }}, absolute level {{ item.level }}.
+{% endfor %}
+This was one batch attempt with one check and one elapsed duration. Preserve the supplied source quantities and recovered output; do not describe only one source unit.
+{% endif %}
 Regardless of their success or failure, they recovered {% if recoveredItems.length > 0 %}the following items:{% else %}no items.{% endif %}
 {% for item in recoveredItems %}- {% if item.quantity > 1 %}{{ item.quantity }}x {% endif %}{{ item.name }}
 {% endfor %}

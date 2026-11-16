@@ -57,6 +57,12 @@ transfer hooks.
 - Type helpers: `isType(type)`, `isScenery()`, `isItem()`, and `toString()`.
 
 ## Serialization And Saves
+
+Canonical price metadata persists `{basePrice,baseLevel}` as `itemValueAnchor`
+alongside derived `value`. Construction, copies and level changes derive from
+that original anchor; ordinary reads do not reprice. `setItemValueAnchor` and
+`refreshItemValue` implement explicit updates, advancing a reuse fingerprint only
+when it matched the prior blueprint. See [ItemValueService](ItemValueService.md).
 `toJSON()` writes the top-level Thing state used in `things.json`, including `imagePrompt`, split cause-effect fields (the singular `causeStatusEffectOnTarget`/`causeStatusEffectOnEquipper` plus the full `causeStatusEffects` array for multi-effect items), boolean flags, stack count, levels, harvest history, container state, registered extension fields, metadata mirrors, and status effects. `Utils.serializeGameState(...)` persists the runtime `things` map with `thing.toJSON()`, and `Utils.hydrateGameState(...)` hydrates each payload through `Thing.fromJSON(...)`.
 
 `Thing.fromJSON(...)` accepts top-level fields and metadata mirrors for compatibility. It restores only extension fields currently registered in `Globals.modExtensionRegistry`; mods that own Thing fields must register those fields before save hydration.

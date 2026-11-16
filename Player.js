@@ -146,6 +146,8 @@ class Player {
     #factionId = null;
     #factionStandings = new Map();
     #favorUsage = new Map();
+    #factionFavorGrants = new Map();
+    #individualFavorGrants = new Map();
     #relationships = new Map();
     #thingListViewPreferences = {};
     #modState = {};
@@ -874,6 +876,37 @@ class Player {
         }
         const trimmed = value.trim();
         return trimmed || null;
+    }
+
+    static #normalizeFavorGrants(source, kind) {
+        if (source === undefined || source === null) return new Map();
+        if (typeof source !== 'object' || Array.isArray(source)) throw new Error(`Player ${kind}FavorGrants must be an object map.`);
+        const result = new Map();
+        const providerKey = kind === 'faction' ? 'factionId' : 'providerCharacterId';
+        const allowed = [providerKey, 'questId', 'benefitId', 'operationId', 'source'];
+        for (const [id, grant] of Object.entries(source)) {
+            if (!id.trim() || !grant || typeof grant !== 'object' || Array.isArray(grant)) throw new Error(`Player ${kind}FavorGrants.${id} must have a nonblank favor ID and grant object.`);
+            for (const key of Object.keys(grant)) if (!allowed.includes(key)) throw new Error(`Player ${kind}FavorGrants.${id}.${key} is unknown; use ${allowed.join(', ')}.`);
+            if (typeof grant[providerKey] !== 'string' || !grant[providerKey].trim()) throw new Error(`Player ${kind}FavorGrants.${id}.${providerKey} is required.`);
+            const value = { [providerKey]: grant[providerKey].trim() };
+            for (const key of ['questId', 'benefitId', 'operationId']) {
+                if (grant[key] === undefined || grant[key] === null || (typeof grant[key] === 'string' && !grant[key].trim())) continue;
+                if (typeof grant[key] !== 'string') throw new Error(`Player ${kind}FavorGrants.${id}.${key} must be a nonblank ID when populated.`);
+                value[key] = grant[key].trim();
+            }
+            if (grant.source !== undefined) {
+                if (!grant.source || typeof grant.source !== 'object' || Array.isArray(grant.source)) throw new Error(`Player ${kind}FavorGrants.${id}.source must contain server-owned source facts.`);
+                value.source = structuredClone(grant.source);
+            }
+            result.set(id.trim(), value);
+        }
+        return result;
+    }
+
+    static validateFavorState({ factionFavorGrants, individualFavorGrants, favorUsage } = {}) {
+        Player.#normalizeFavorGrants(factionFavorGrants, 'faction');
+        Player.#normalizeFavorGrants(individualFavorGrants, 'individual');
+        Player.#normalizeFavorUsage(favorUsage);
     }
 
     static #normalizeFavorUsage(source) {
@@ -2374,6 +2407,8 @@ class Player {
         this.#factionId = Player.#normalizeFactionId(options.factionId);
         this.#factionStandings = Player.#normalizeFactionStandings(options.factionStandings);
         this.#favorUsage = Player.#normalizeFavorUsage(options.favorUsage);
+        this.#factionFavorGrants = Player.#normalizeFavorGrants(options.factionFavorGrants, 'faction');
+        this.#individualFavorGrants = Player.#normalizeFavorGrants(options.individualFavorGrants, 'individual');
         this.#relationships = Player.#normalizeRelationships(options.relationships, { ownerId: this.#id });
         this.#elapsedTime = Number.isFinite(options.elapsedTime) && options.elapsedTime > 0
             ? Math.round(options.elapsedTime)
@@ -4337,6 +4372,37 @@ class Player {
         this.#factionStandings.set(trimmed, numericValue);
         this.#lastUpdated = new Date().toISOString();
     }
+
+    /** Scoped native rollback for a favor effect, rivalry standings and cooldown commit. */
+    captureFavorMutationRollback() {
+        const needs = this.#captureNeedBarState();
+        const currency = this.#currency, standings = new Map(this.#factionStandings), usage = new Map(this.#favorUsage);
+        return () => {
+            this.#restoreNeedBarState(needs);
+            this.#currency = currency; this.#factionStandings = standings; this.#favorUsage = usage;
+        };
+    }
+
+    get factionFavorGrants() { return Object.fromEntries([...this.#factionFavorGrants].map(([id, grant]) => [id, structuredClone(grant)])); }
+    get individualFavorGrants() { return Object.fromEntries([...this.#individualFavorGrants].map(([id, grant]) => [id, structuredClone(grant)])); }
+    getFactionFavorGrant(id) { const grant = this.#factionFavorGrants.get(id); return grant ? structuredClone(grant) : null; }
+    getIndividualFavorGrant(id) { const grant = this.#individualFavorGrants.get(id); return grant ? structuredClone(grant) : null; }
+    grantFactionFavor(id, grant) {
+        const normalized = Player.#normalizeFavorGrants({ [id]: grant }, 'faction').get(id.trim());
+        const old = this.#factionFavorGrants.get(id.trim());
+        if (old && old.factionId !== normalized.factionId) throw new Error(`Favor ${id} is already granted for another faction.`);
+        if (!old) this.#factionFavorGrants.set(id.trim(), normalized);
+        return this.getFactionFavorGrant(id.trim());
+    }
+    grantIndividualFavor(id, grant) {
+        const normalized = Player.#normalizeFavorGrants({ [id]: grant }, 'individual').get(id.trim());
+        const old = this.#individualFavorGrants.get(id.trim());
+        if (old && old.providerCharacterId !== normalized.providerCharacterId) throw new Error(`Favor ${id} is already granted for another individual provider.`);
+        if (!old) this.#individualFavorGrants.set(id.trim(), normalized);
+        return this.getIndividualFavorGrant(id.trim());
+    }
+    removeFactionFavorGrant(id) { return this.#factionFavorGrants.delete(id); }
+    removeIndividualFavorGrant(id) { return this.#individualFavorGrants.delete(id); }
 
     getFavorUsageMap() {
         return Object.fromEntries(Array.from(this.#favorUsage.entries()).map(([id, usage]) => [id, { ...usage }]));
@@ -7010,6 +7076,8 @@ class Player {
             modState: this.modState,
             factionStandings: this.getFactionStandings(),
             favorUsage: this.getFavorUsageMap(),
+            factionFavorGrants: this.factionFavorGrants,
+            individualFavorGrants: this.individualFavorGrants,
             relationships: this.getRelationships(),
             importantMemories: this.importantMemories,
             previousLocationId: this.#previousLocationId,
@@ -7091,6 +7159,8 @@ class Player {
             factionId: data.factionId,
             factionStandings: data.factionStandings,
             favorUsage: data.favorUsage,
+            factionFavorGrants: data.factionFavorGrants,
+            individualFavorGrants: data.individualFavorGrants,
             relationships: data.relationships,
             personalityType: data.personality?.type ?? data.personalityType,
             personalityTraits: data.personality?.traits ?? data.personalityTraits,
@@ -7215,6 +7285,12 @@ class Player {
                     try {
                         return Quest.fromJSON(entry);
                     } catch (error) {
+                        if (entry && (['rewardBenefitResults', 'rewardLargeItems', 'largeItemDeliveries']
+                            .some(field => Object.prototype.hasOwnProperty.call(entry, field))
+                            || entry.rewardBenefits?.some(benefit => ['technique-learn', 'technique-upgrade',
+                                'faction-favor', 'individual-favor', 'property'].includes(benefit?.type)))) {
+                            throw new Error(`Saved quest "${entry.id || entry.name || '?'}" could not be restored: ${error.message}`, { cause: error });
+                        }
                         console.warn('Failed to deserialize quest:', error?.message || error);
                         return null;
                     }

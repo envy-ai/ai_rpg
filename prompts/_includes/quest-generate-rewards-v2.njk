@@ -1,0 +1,147 @@
+<task>You will be provided with an XML structure representing a quest, which may have some fields filled in and others left empty. Your task is to intelligently fill in the empty fields based on the context provided by the filled fields, ensuring that the completed XML is coherent and consistent. Ensure that the quest has at least one no-optional objective. Return the completed XML structure.</task>
+
+Here is some information about the quest:
+  Short description: {{ shortDescription }}
+  New quest origin location base level: {{ questOriginLocationLevel }}. This level is recorded now and does not change with travel, player leveling, or later location edits.
+  For an existing quest, preserve its recorded originLocationLevel from context and choose relativeLevel against that anchor instead of the current location.
+  Required quest level = originLocationLevel + relativeLevel and must be a positive integer. Choose relativeLevel according to the task's difficulty; never clamp it or use the player's level as the anchor.
+  The required rewards/xp is an authored base XP value, not a promise of that many final XP. Use 25 base XP per required objective as the baseline, counting at least one objective; adjust that authored value when the quest warrants it. On completion it becomes ceil(base XP * quest level / completing player level), then the game's normal experience scaling applies. Use 0 only for quests that should intentionally grant no XP.
+
+<quest>
+  <name>{% if quest.name %}{{ quest.name }}{% else %}<!--An appropriate name for this quest. Use the same name as an existing one if modifying it.-->{% endif %}</name>
+  <description>{% if quest.description %}{{ quest.description | replace('\n', ' ') }}{% else %}<!--Three sentences describing the quest's objectives, significance, and context within the world.--> {% endif %}</description>
+  <giver>{% if quest.giver %}{{ quest.giver }}{% else %}<!--Name of the NPC or entity that gives the quest.-->{% endif %}</giver>
+  <relativeLevel><!--Required signed integer difficulty offset from the recorded originLocationLevel. The resulting quest level must be greater than zero.--></relativeLevel>
+  <secretNotes><!-- Internal notes about the quest that are not revealed to the player. If this is a simple quest, it's okay to leave these blank. --></secretNotes>
+  <objectives>
+    <objective>
+      <description><!--Description of the objective. If modifying a quest, skip any objectives that are already completed. Keep or add objectives as needed. If it is necessary to be present at a location or region to complete this objective, add the tag [location: {full location name}] or [region: {full region name}] to the end of the objective. If a person must be present (such as someone to report or speak to), add the tag [person: {full person name}] to the end of the objective. If a specific item is required to complete the objective, add the tag [item: {full item name}] to the end of the objective. Tags must be contained INSIDE the description element.
+
+      For example:
+
+      * <description>Investigate the Ancient Ruins for signs of magical activity [region: Ancient Ruins]</description>
+      * <description>Retrieve the Lost Amulet from the Temple of Talos in the Ancient Ruins [location: Temple of Talos] [item: Lost Amulet] [region: Ancient Ruins]</description>
+      * <description>Report your findings in the Ancient Ruins to Elder Thalos [person: Elder Thalos]</description>
+        (note that the Ancient Ruins is not tagged in the above objective because it is not necessary to be present there to complete it).
+
+      Objectives should have one task apiece. If multiple tasks are needed, create separate objectives for each task.
+
+      For example:
+      FAIL:
+      * <description>Craft a Magic Dampening Rune and apply it to the entrace of the Guild Hall. [item: Magic Dampening Rune] [location: Guild Hall Exterior]</description>
+
+      PASS:
+      * <description>Craft a Magic Dampening Rune. [item: Magic Dampening Rune]</description>
+      * <description>Apply the Magic Dampening Rune to the entrance of the Guild Hall. [item: Magic Dampening Rune] [location: Guild Hall Exterior]</description>
+      --></description>
+    </objective>
+    ... more objectives as needed ...
+  </objectives>
+  <rewards>
+    <xp><!--Required non-negative integer base XP value. Use a whole number without units or decimal fractions, including explicit 0 when no XP is intended.--></xp>
+    <!--Physical item rewards are optional. If there are none, omit all <item> entries. Empty <item/> placeholders also mean no physical item reward; never use an empty placeholder for a named or described reward.-->
+    <item>
+      <name><!--Concise name of a physical reward item transferred into the player's inventory. Put only the item's name here, without explanatory prose.--></name>
+      <description><!--One or two sentences describing this specific physical reward item. Do not repeat or expand the name in this field. Do not list recruited allies, their equipment, services, access, promises, information, titles, or other non-item benefits here. If modifying an existing request, list all existing item rewards unless there's a very good reason to remove one or more of them. It is okay to add additional item rewards.--></description>
+    </item>
+    ... more items as needed ...
+    <currency>
+      <!--Integer amount of currency rewarded, based on setting norms. If modifying an existing quest, do not decrease this from the original value, but increasing it is okay.-->
+    </currency>
+    <factionReputation>
+      <!--Optional. Use only when this quest should change player reputation with one or more factions.-->
+      <!--Choose exactly one tier per faction based on the quest's difficulty, effort, and impact on that faction: trivial, small, medium, large, huge. The server resolves configured numeric amounts. Never author points, reputation, standing, or other numeric faction reward amounts.-->
+      <!--Include each faction at most once. An omitted or empty direction means increase. Use decrease only when completing this quest has a grounded reputation penalty for that faction.-->
+      <!--Use the exact faction name from the <factions> list in context.-->
+      <!--If no faction reputation changes apply, omit all <faction> entries (none are required).-->
+      <!--Tier names are internal authoring choices: never mention them in player-facing quest names, descriptions, objectives, reward notes, labels, or other prose.-->
+      <faction>
+        <name><!--Exact faction name.--></name>
+        <tier><!--Exactly one of: trivial, small, medium, large, huge.--></tier>
+        <direction><!--Optional: increase or decrease. Defaults to increase.--></direction>
+      </faction>
+      ... more factions as needed ...
+    </factionReputation>
+    <npcDispositions>
+      <npc>
+        <name><!-- exact NPC name --></name>
+        <dispositionsTowardsPlayer>
+          <disposition>
+            <type><!-- disposition type from list. --></type>
+            <reason><!-- one sentence about why the disposition changed. --></reason>
+            <intensity><!-- one of: +3, +2, +1, -1, -2, -3, or -10 (in case the player makes an enemy of someone) --></intensity>
+          </disposition>
+          ... repeat for each disposition change for this NPC ...
+        </dispositionsTowardsPlayer>
+      </npc>
+      ... repeat for each NPC whose disposition will change as a result of this quest ...
+    </npcDispositions>
+    <benefits>
+      <!--Optional. Supported mechanical benefits also include technique learning/upgrades, permanent faction/individual repeatable favors, and direct location/region property. Use only exact existing IDs or a complete permitted novel definition; the server validates every promise before an offer.-->
+      <partyMember>
+        <npcName><!--Exact existing NPC name.--></npcName>
+        <label><!--Short player-facing label for this recruitment reward.--></label>
+        <description><!--One sentence describing the NPC joining the party and their role.--></description>
+        <role><!--Optional short party role or context.--></role>
+      </partyMember>
+      ... more partyMember entries only when multiple NPCs join ...
+      {% if eligibleRouteKnowledgeRewards and eligibleRouteKnowledgeRewards.length %}
+      <!--A route reward must copy all three exact ids from one candidate below. It reveals only that directed route; it does not mean the destination was visited or that fast travel is unlocked.-->
+      <knowledgeRoute>
+        <sourceLocationId><!--Exact candidate sourceLocationId.--></sourceLocationId>
+        <exitId><!--Exact candidate exitId.--></exitId>
+        <destinationLocationId><!--Exact candidate destinationLocationId.--></destinationLocationId>
+        <label><!--Short player-facing route label.--></label>
+        <description><!--Optional one-sentence explanation of how the route is learned.--></description>
+      </knowledgeRoute>
+      ... more knowledgeRoute entries only when distinct listed routes are rewards ...
+      {% else %}
+      <!--No route-knowledge candidates are eligible. Do not emit <knowledgeRoute>.-->
+      {% endif %}
+    </benefits>
+    <notes>
+      <!--Optional narrative-only promises or benefits that have no authoritative game mechanic. Each note is displayed with the quest but performs no mutation. Do not put party recruitment here.-->
+      <note><!--One concise player-facing note.--></note>
+      ... more notes as needed ...
+    </notes>
+  </rewards>
+</quest>
+
+{% if eligibleRouteKnowledgeRewards and eligibleRouteKnowledgeRewards.length %}
+<eligibleRouteKnowledgeRewards>
+{% for candidate in eligibleRouteKnowledgeRewards %}
+  <route>
+    <sourceLocationId>{{ candidate.sourceLocationId }}</sourceLocationId>
+    <sourceLocationName>{{ candidate.sourceLocationName }}</sourceLocationName>
+    <exitId>{{ candidate.exitId }}</exitId>
+    <direction>{{ candidate.direction }}</direction>
+    <destinationLocationId>{{ candidate.destinationLocationId }}</destinationLocationId>
+    <destinationLocationName>{{ candidate.destinationLocationName }}</destinationLocationName>
+    <destinationRegionName>{{ candidate.destinationRegionName | default('', true) }}</destinationRegionName>
+    <suggestedLabel>{{ candidate.label }}</suggestedLabel>
+  </route>
+{% endfor %}
+</eligibleRouteKnowledgeRewards>
+{% endif %}
+
+<additionalRewardContracts>
+All structures below belong in the existing rewards/benefits container and may appear in authored order. Omit unused branches. Never supply operation IDs, revisions, prepared payloads or JSON. No acquisition prerequisite restricts quest learning; missing discipline access is granted with learning, while use requirements remain. A known technique keeps its exact mechanics; an upgrade grants one additional compatible increment.
+<techniqueLearn><techniqueId>existing exact technique ID</techniqueId><label>reward label</label><description>promise</description></techniqueLearn>
+For novel learning, replace techniqueId with one native discipline group, containing exactly one technique candidate; use the supplied native nested schema below. No child repeats its parent discipline ID.
+<techniqueUpgrade><techniqueId>exact learned technique ID</techniqueId><label>reward label</label><improvement><stepId>available managed increment ID</stepId><effectId>only when required by the selected step</effectId><reason>promised change</reason></improvement></techniqueUpgrade>
+For custom personal mechanics, replace improvement with customChange: <kind>effect-magnitude</kind><effectId>existing fixed damage/healing effect</effectId><amount>strictly higher fixed magnitude</amount>; or <kind>fixed-cost</kind><costIndex>zero based existing fixed cost</costIndex><amount>strictly lower nonnegative amount</amount>. Keep all unrelated mechanics. One promise per technique target across learning/upgrades.
+<factionFavor><factionId>exact faction ID</factionId><existingFavor><favorId>exact matching favor ID</favorId></existingFavor><label>reward label</label><description>permanent repeatable access</description><reason>established reward commitment</reason></factionFavor>
+<individualFavor><providerCharacterId>exact living provider ID</providerCharacterId><existingFavor><favorId>exact provider favor ID</favorId></existingFavor><label>reward label</label><reason>explicit permanent repeatable service commitment</reason></individualFavor>
+For a novel faction or individual favor, replace existingFavor with newFavor containing complete native name, shortDescription, description, cooldownMinutes, requiresTarget, optional targetPrompt/presence and effect. Do not include IDs, provider data or thresholds inside newFavor. Quest-granted faction access has no reputation requirement. The beneficiary defaults to the known completing player; supply beneficiaryCharacterId only for another exact living recipient. A new individual favor requires explicit repeatable commitment evidence; one-time help does not qualify. Effects use nested native fields: heal/type+magnitude (small/medium/large/all), refill-item/type+mode (full or amount)+amount only for amount mode, grant-currency/type+amount, grant-item/type+itemName+itemDescription+contentsSource, restore-needs/type+needBars/needBar/name+percentage, or none. Other service descriptions use ordinary validated narration/events, never unchecked tool commands.
+<property><subtype>location or region</subtype><targetId>exact existing property ID</targetId><label>reward label</label><description>direct ownership promise</description><reason>established grant evidence</reason></property>
+Property recipient defaults to the known player; supply recipientCharacterId only for another living canonical character. Unowned property uses a gain. An owned target additionally requires authority of owner-consent, delegated-authority, adjudication or explicit-seizure supported by established context. The giver is not implicitly authorized. No ownership propagation, faction control, income, access or vehicle operation is granted. A property reward cannot invent or expand its target.
+Large scenery belongs directly under rewards/largeItems, separate from benefits and portable rewards:
+<largeItems><largeItem><name>promised scenery name</name><description>player-facing promise</description><definition><!-- Complete native scenery item fields: name, description, shortDescription, relativeLevel, rarity, type, properties, value/weight, supported flags, effects and registered mod fields; include containerContents/contained item seeds when applicable. --></definition></largeItem></largeItems>
+Each largeItem represents one scenery object; use separate entries for repeated objects. The definition omits known itemOrScenery/count/absolute level/ID: the server binds scenery/count one and freezes authored player-level mechanics. Preserve every promised crafting/processing/harvest/container role as its native flag, including combinations. No portable family is needed. Completion only makes it available for explicit delivery; never claim inventory receipt or guess a destination. Delivery later chooses any listed expanded live location, including unvisited and vehicle locations.
+</additionalRewardContracts>
+{{ questTechniqueXmlInstructions }}
+<existingQuestRewardCharacters>{% for actor in questRewardCharacterCandidates %}<character><id>{{ actor.id }}</id><name>{{ actor.name }}</name><isDead>{{ actor.isDead }}</isDead></character>{% endfor %}</existingQuestRewardCharacters>
+<existingQuestRewardProperties>{% for property in questRewardPropertyCandidates %}<property><kind>{{ property.kind }}</kind><id>{{ property.id }}</id><name>{{ property.name }}</name><ownerCharacterId>{{ property.ownerCharacterId | default('',true) }}</ownerCharacterId></property>{% endfor %}</existingQuestRewardProperties>
+
+Native Thing fields for a large-item definition are the same child-only fields shown below. Copy the inner item fields into definition; omit server-known itemOrScenery/count and any item-only portability/family fields. Preserve all promised role flags and pending container seed contents.
+<largeItemNativeFieldReference>{% include "_includes/item.njk" %}</largeItemNativeFieldReference>

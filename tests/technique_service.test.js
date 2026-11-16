@@ -1081,6 +1081,48 @@ test('Thing create commit binds grants to the new item and copies get fresh pinn
     });
 });
 
+test('cross-discipline membership stages atomically, persists, and remains idempotent', async () => {
+    await withWorld(({ actor }) => {
+        TechniqueService.addDiscipline({ id: 'discipline-second', name: 'Second Discipline', description: 'A second practice.', publicAccess: false });
+        TechniqueService.addDiscipline({ id: 'discipline-private', name: 'Private Discipline', description: 'A private practice.', publicAccess: false });
+        const raw = definition('shared-membership', mechanics({ effects: [{ id: 'heal', kind: 'healing', amount: 1 }] }));
+        raw.disciplineId = 'discipline-private';
+        TechniqueService.addDefinition(raw, { origin: 'editor' });
+        assert.deepEqual(Technique.fromJSON(raw).toJSON().disciplineIds, ['discipline-private']);
+        const group = { actor, operationId: 'membership-init', techniques: [
+            { techniqueId: raw.id, disciplineId: 'discipline-second', provenance },
+            { techniqueId: raw.id, disciplineId: 'discipline-second', provenance }
+        ] };
+        const before = TechniqueService.toJSON();
+        const prepared = TechniqueService.prepareLearningBatch([group], { origin: 'editor' });
+        assert.deepEqual(TechniqueService.toJSON(), before);
+        assert.deepEqual(TechniqueService.getPreparedLearningCatalogue(prepared).definitions.find(item => item.id === raw.id).disciplineIds, ['discipline-private', 'discipline-second']);
+        const original = actor.setTechniques;
+        let firstWrite = true;
+        actor.setTechniques = function (value) {
+            if (firstWrite) { firstWrite = false; throw new Error('membership write failure'); }
+            return original.call(this, value);
+        };
+        try { assert.throws(() => TechniqueService.commitLearningBatch(prepared), /membership write failure/); }
+        finally { actor.setTechniques = original; }
+        assert.deepEqual(TechniqueService.toJSON(), before);
+        assert.deepEqual(actor.disciplineAccess, []);
+        assert.deepEqual(actor.techniques, []);
+        TechniqueService.commitLearningBatch(TechniqueService.prepareLearningBatch([group], { origin: 'editor' }));
+        assert.equal(actor.techniques.length, 1);
+        assert.deepEqual(actor.disciplineAccess.map(entry => entry.disciplineId), ['discipline-second']);
+        const saved = TechniqueService.toJSON();
+        assert.deepEqual(saved.definitions.find(item => item.id === raw.id).disciplineIds, ['discipline-private', 'discipline-second']);
+        TechniqueService.hydrate(JSON.parse(JSON.stringify(saved)));
+        assert.deepEqual(TechniqueService.getDefinition(raw.id).disciplineIds, ['discipline-private', 'discipline-second']);
+        const outsider = new Player({ id: 'membership-outsider', name: 'Outsider', description: 'An untrained actor.' });
+        assert.throws(() => TechniqueService.learn({ actor: outsider, operationId: 'membership-denied', techniqueId: raw.id, provenance }), /access/i);
+        TechniqueService.grantDiscipline({ actor: outsider, operationId: 'membership-grant', disciplineId: 'discipline-second', provenance });
+        TechniqueService.learn({ actor: outsider, operationId: 'membership-allowed', techniqueId: raw.id, provenance });
+        assert.equal(outsider.techniques.length, 1);
+    });
+});
+
 test('initial learning stages access atomically, restores it on write failure, and rejects stale access', async () => {
     await withWorld(({ actor }) => {
         const candidate = definition('atomic-access-technique', mechanics({ effects: [{ id: 'heal', kind: 'healing', amount: 1 }] }));

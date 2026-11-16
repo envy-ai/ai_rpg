@@ -1,6 +1,9 @@
 {% include "_includes/main-quest-state.njk" %}
+{% if mainQuestFull.followHeroJourney %}{% set heroJourneyBeats = mainQuestFull.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
 <task>
 Stage {{ mainQuestStageNumber }} of the main quest is beginning. Using the main quest state and everything above:
+{% if mainQuestFull.followHeroJourney %}- The current stage is beat {{ mainQuestStageNumber }}, {{ mainQuestFull.stages[mainQuestFull.currentStageIndex].heroJourneyBeat.name }}{% if mainQuestHasNextStage %}; the following stage is beat {{ mainQuestStageNumber + 1 }}, {{ mainQuestFull.stages[mainQuestFull.currentStageIndex + 1].heroJourneyBeat.name }}{% endif %}. Use those story functions and the existing outlines without requiring the player to take a particular action.
+{% endif %}
 - Write the player-facing objective and the GM-private hidden direction for the current stage{% if mainQuestHasNextStage %}, and for the next stage so later scenes can foreshadow it{% endif %}. The objective states what the player is trying to achieve, not how.
 - List a few concrete hooks: people, places or events in the current world that could lead the player into this stage.
 - Cast unbound roles this stage needs to existing NPCs or factions when one fits (exact names); leave others unbound.

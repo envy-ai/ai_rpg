@@ -151,6 +151,7 @@ async function runTinyBrainProgram(programTemplateName, variables, responses, se
     const templateContext = { ...variables, __tinyBrainState: renderState };
     const initial = promptEnv.renderString(`{{ __tinyBrainState.programStartMarker }}{% include "${programTemplateName}" %}`, templateContext);
     const seen = [];
+    const capturedMessages = [];
     const runner = new TinyBrainPromptRunner({
         promptEnv,
         parseXMLTemplate: program => ({ systemPrompt: 'system', generationPrompt: program }),
@@ -166,6 +167,7 @@ async function runTinyBrainProgram(programTemplateName, variables, responses, se
             main_quest_check_result: Service.buildTinyBrainCheckResult
         },
         complete: async ({ messages, checkpoint }) => {
+            capturedMessages.push(...messages.map(message => message.content));
             seen.push(checkpoint.parserName + (checkpoint.parserArgs?.[0] ? `:${checkpoint.parserArgs[0]}` : ''));
             const aiResponse = responses.shift();
             assert.ok(aiResponse, `unexpected extra stage ${seen.at(-1)}`);
@@ -173,7 +175,7 @@ async function runTinyBrainProgram(programTemplateName, variables, responses, se
         }
     });
     const result = await runner.run({ initialRenderedTemplate: initial, templateContext, renderState, programTemplateName });
-    return { result, seen };
+    return { result, seen, capturedMessages };
 }
 
 test('TinyBrain generate program runs three validated stages into a full main quest', async () => {
@@ -240,7 +242,7 @@ test('config and start request validation', () => {
     assert.throws(() => Service.resolveConfig({ main_quest: { full_check_interval: 0 } }), /full_check_interval must be a whole number of 1 or more/);
     assert.throws(() => Service.resolveConfig({ main_quest: { stage_count: 0 } }), /stage_count must be a whole number of 1 or more/);
     assert.throws(() => Service.resolveConfig({ main_quest: { enabled: 'yes' } }), /enabled must be true or false/);
-    assert.deepEqual(Service.normalizeStartRequest({ goal: '  Find her. ', mode: 'auto' }), { goal: 'Find her.', mode: 'auto' });
+    assert.deepEqual(Service.normalizeStartRequest({ goal: '  Find her. ', mode: 'auto' }), { goal: 'Find her.', mode: 'auto', followHeroJourney: false });
     assert.throws(() => Service.normalizeStartRequest({ mode: 'epic' }), /mode must be one of: new, sequel, auto/);
     assert.throws(() => Service.normalizeStartRequest({ goal: 'x', extra: 1 }), /unknown field "extra"/);
 });
@@ -270,4 +272,60 @@ test('event-checker progress gate: parser, schema, and prompt wiring', () => {
         mainQuestCheckSignal: { kind: 'stage-complete', evidence: ['A key changed hands.'] }
     });
     assert.match(check, /current stage's exitCondition may have been met: A key changed hands\. Confirm this against the story/);
+});
+
+test('selected Hero’s Journey renders the ordered beat guide; ordinary generation omits it', () => {
+    const base = { playerGoal: 'Find my sister.', mode: 'new', stageCount: 12, pressureEnabled: false, previous: null };
+    const selected = env.render('_includes/main-quest-generate.njk', { mainQuestGeneration: {
+        ...base, followHeroJourney: true, heroJourneyBeats: Service.HERO_JOURNEY_BEATS
+    } });
+    const ordinary = env.render('_includes/main-quest-generate.njk', { mainQuestGeneration: {
+        ...base, stageCount: 3, followHeroJourney: false, heroJourneyBeats: []
+    } });
+    let previous = -1;
+    for (const beat of Service.HERO_JOURNEY_BEATS) {
+        const at = selected.indexOf(`name="${beat.name}"`, previous + 1);
+        assert.ok(at > previous, `beat ${beat.name} should appear in order`);
+        previous = at;
+    }
+    assert.match(selected, /Find my sister\./);
+    assert.doesNotMatch(ordinary, /Ordinary World|Return with the Elixir/);
+});
+
+test('TinyBrain Hero’s Journey plan accepts exactly twelve stage entries', async () => {
+    const ctx = { stageCount: 12, followHeroJourney: true, mode: 'new', resolvers, pressureEnabled: false };
+    const concept = '<mainQuestConcept><modeChosen>new</modeChosen><title>T</title><premise>P</premise><hiddenTruth>H</hiddenTruth><antagonist><description>A</description></antagonist></mainQuestConcept>';
+    const plan = `<mainQuestPlan><roles></roles><stages>${stageXml(12)}</stages></mainQuestPlan>`;
+    const closure = '<mainQuestClosure><endings><ending><description>a</description></ending><ending><description>b</description></ending></endings></mainQuestClosure>';
+    const { result, capturedMessages } = await runTinyBrainProgram('_includes/main-quest-generate.tinybrain.njk', {
+        mainQuestGeneration: { playerGoal: 'Find my sister.', mode: 'new', stageCount: 12, pressureEnabled: false,
+            previous: null, followHeroJourney: true, heroJourneyBeats: Service.HERO_JOURNEY_BEATS }
+    }, [concept, plan, closure], ctx);
+    const rendered = capturedMessages.join('\n');
+    assert.match(rendered, /Ordinary World/);
+    assert.match(rendered, /Return with the Elixir/);
+    assert.equal(Service.parseGenerateResponse(result.aiResponse, ctx).stages.length, 12);
+    assert.throws(() => Service.parseTinyBrainSection(`<mainQuestPlan><roles></roles><stages>${stageXml(11)}</stages></mainQuestPlan>`, 'plan', ctx), /exactly 12/);
+});
+
+test('Hero’s Journey check and stage context preserve remaining beat positions when replanning', () => {
+    const quest = new MainQuest({ title: 'T', premise: 'P', hiddenTruth: 'H',
+        antagonist: { description: 'A' }, followHeroJourney: true,
+        stages: Array.from({ length: 12 }, (_, i) => ({ title: `S${i + 1}`, outline: 'O', exitCondition: 'E' })),
+        endings: [{ description: 'A' }, { description: 'B' }] });
+    quest.currentStageIndex = 3;
+    const full = Service.buildFullPromptView(quest);
+    const ordinaryContext = env.render('_includes/main-quest-block.njk', { mainQuest: Service.buildBaseContextBlock(quest) });
+    assert.doesNotMatch(ordinaryContext, /heroJourneyReference|Ordinary World|Return with the Elixir/);
+    const check = env.render('_includes/main-quest-check.njk', { mainQuestFull: full, mainQuestCheckReason: 'manual', mainQuestPressureEnabled: false });
+    assert.match(check, /remaining beats 5 through 12/i);
+    assert.match(check, /Crossing the First Threshold/);
+    const stage = env.render('_includes/main-quest-stage.njk', { mainQuestFull: full, mainQuestStageNumber: 4,
+        mainQuestHasNextStage: true, mainQuestPressureEnabled: false });
+    assert.match(stage, /Meeting with the Mentor/);
+    assert.match(stage, /Crossing the First Threshold/);
+    const context = { mainQuest: quest, resolvers, pressureEnabled: false };
+    const response = n => `<mainQuestCheck><progress>none</progress><replan><stages>${stageXml(n)}</stages></replan></mainQuestCheck>`;
+    assert.equal(Service.parseCheckResponse(response(8), context).replan.stages.length, 8);
+    assert.throws(() => Service.parseCheckResponse(response(7), context), /exactly 8/);
 });

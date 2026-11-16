@@ -17956,3 +17956,126 @@ button.action-card-content { cursor: pointer; }
   &[aria-disabled='true'] { cursor: default; }
 }
 .thing-family-migration-resume { margin: 8px; }
+
+// Reward editors compose the shared field and row primitives inside native modals.
+.quest-edit-reward-row--typed {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+
+  > .btn { align-self: flex-start; }
+  .help-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+
+.quest-reward-fields,
+.quest-reward-novel-technique {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
+
+  > .help-text,
+  > .quest-reward-new-favor,
+  > .quest-reward-novel-technique,
+  > .techniques-editor-section { grid-column: 1 / -1; }
+
+  input, select, textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+  input[type='checkbox'] { width: auto; align-self: flex-start; }
+  label, .form-group { min-width: 0; }
+  [hidden] { display: none !important; }
+}
+
+.quest-large-item-delivery {
+  .quest-offer { width: 100%; }
+  .quest-offer__summary { flex-wrap: wrap; }
+  .quest-offer__title { min-width: 0; overflow-wrap: anywhere; }
+  .quest-offer__body > .form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin: 10px 0;
+  }
+  select { width: 100%; min-width: 0; }
+  .quest-offer__actions { flex-wrap: wrap; }
+}
+
+#locationEditOwnership,
+#regionEditOwnership {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  h4, p { margin: 0; }
+  > .btn { align-self: flex-start; }
+  > .form-group { display: flex; flex-direction: column; gap: 6px; }
+}
+
+.npc-view-favors {
+  min-width: 0;
+  > summary { cursor: pointer; font-weight: 600; margin-bottom: 10px; }
+  .faction-favor-edit-list { display: grid; gap: 12px; }
+  .faction-favor-row { min-width: 0; }
+  > .btn { margin: 6px 6px 0 0; }
+}
+
+#favorUseItemGroup {
+  min-width: 0;
+  #favorUseItemDetails { white-space: normal; overflow-wrap: anywhere; }
+  .searchable-select { min-width: 0; }
+}
+
+@media (max-width: 600px) {
+  .quest-reward-fields, .quest-reward-novel-technique { grid-template-columns: minmax(0, 1fr); }
+  .quest-large-item-delivery .quest-offer__actions .btn { width: 100%; }
+}
+
+// The quantity table composes the native modal shell and ModalStack lifecycle.
+.family-quantity-backdrop { z-index: 902; }
+.family-quantity-modal {
+    z-index: 903;
+    padding: 12px;
+    &__dialog { width: min(680px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); display: flex; flex-direction: column; }
+    &__body { overflow-y: auto; min-height: 0; }
+    &__footer { display: flex; flex-direction: column; gap: 16px; flex-shrink: 0; }
+    &__bulk, &__actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; width: 100%; }
+    &__actions { padding-top: 16px; border-top: 1px solid var(--airpg-modal-border); }
+    &__total { margin: 16px 0 8px; }
+    &__hint { font-size: .75rem; opacity: .7; margin: 0; }
+    &__error { color: #fca5a5; }
+}
+.family-quantity-table {
+    width: 100%; border-collapse: collapse; text-align: left;
+    th { font-size: .8rem; opacity: .7; padding: 8px 12px; }
+    th:last-child { text-align: right; }
+    td { padding: 12px; border-top: 1px solid var(--airpg-modal-border); }
+    .form-group { margin: 0; display: flex; flex-direction: column; gap: 5px; }
+    label { font-size: .75rem; }
+    input { width: 84px; padding: 8px; border-radius: 6px; }
+    &__available { display: block; font-size: .75rem; opacity: .7; margin-top: 4px; white-space: nowrap; }
+    &__quantity { display: flex; gap: 10px; align-items: end; justify-content: flex-end; }
+    &__shortcuts { display: flex; gap: 4px; padding-bottom: 1px; .btn { padding: 6px 9px; font-size: .75rem; min-width: 30px; } }
+}
+.thing-family-expansion__actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+.crafting-slot__family-summary { font-size: .75rem; white-space: pre-line; }
+@media (max-width: 480px) {
+    .family-quantity-modal { .modal__header, .modal__body, .modal__footer { padding: 16px; } }
+    .family-quantity-table {
+        td, th { padding: 10px 5px; } td { font-size: .85rem; } th { font-size: .72rem; }
+        input { width: 58px; } &__quantity { gap: 6px; } &__shortcuts { gap: 3px; .btn { padding: 7px 5px; min-width: 25px; } }
+    }
+}
+.family-quantity-table {
+    &__variant { display: flex; align-items: center; gap: 10px; }
+    &__icon { flex: 0 0 40px; width: 40px; height: 40px; min-height: 40px; max-height: 40px; font-size: 1.25rem; &[class*="rarity-"] { border-color: currentColor; } }
+}
+@media (max-width: 480px) {
+    .family-quantity-table { &__variant { gap: 6px; } &__icon { flex-basis: 32px; width: 32px; height: 32px; min-height: 32px; max-height: 32px; } }
+}
+@media (max-width: 380px) {
+    .family-quantity-table {
+        &__variant { min-width: 0; > span { min-width: 0; overflow-wrap: anywhere; } }
+        &__quantity { flex-direction: column; align-items: flex-end; gap: 5px; }
+        &__shortcuts { padding-bottom: 0; }
+    }
+}

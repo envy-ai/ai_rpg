@@ -43,6 +43,7 @@
         dom.modes = document.getElementById('mainQuestOfferModes');
         dom.previousTitle = document.getElementById('mainQuestOfferPreviousTitle');
         dom.goal = document.getElementById('mainQuestOfferGoal');
+        dom.heroJourney = document.getElementById('mainQuestOfferHeroJourney');
         dom.later = document.getElementById('mainQuestOfferLaterBtn');
         dom.start = document.getElementById('mainQuestOfferStartBtn');
         dom.close = document.getElementById('mainQuestOfferCloseBtn');
@@ -102,6 +103,7 @@
         const sequelOption = dom.modes.querySelector('input[value="sequel"]');
         if (sequelOption) sequelOption.disabled = !followUp;
         dom.goal.value = '';
+        dom.heroJourney.checked = false;
         dom.start.disabled = false;
         dom.later.textContent = manual ? 'Cancel' : 'Not now';
         dom.later.dataset.manual = manual ? 'true' : 'false';
@@ -125,7 +127,8 @@
     async function submitOffer(event) {
         event.preventDefault();
         const goal = dom.goal.value.trim();
-        const body = goal ? { goal } : {};
+        const body = { followHeroJourney: dom.heroJourney.checked };
+        if (goal) body.goal = goal;
         if (!dom.modes.hidden) {
             body.mode = dom.modes.querySelector('input[name="mainQuestMode"]:checked')?.value || 'auto';
         }

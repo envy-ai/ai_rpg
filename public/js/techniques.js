@@ -3,6 +3,22 @@
     const instances = new WeakMap();
     const activePanels = new Set();
     const clone = value => JSON.parse(JSON.stringify(value));
+    function groupTechniquesByDiscipline(techniques, disciplines) {
+        const known = new Map(disciplines.map(discipline => [discipline.id, discipline]));
+        const groups = new Map();
+        for (const technique of techniques) {
+            if (!Array.isArray(technique.disciplineIds) || !technique.disciplineIds.length) {
+                throw new Error(`Technique ${technique.techniqueId} must list its disciplineIds.`);
+            }
+            for (const disciplineId of new Set(technique.disciplineIds)) {
+                const discipline = known.get(disciplineId);
+                if (!discipline) throw new Error(`Technique ${technique.techniqueId} references unknown discipline ${disciplineId}.`);
+                if (!groups.has(disciplineId)) groups.set(disciplineId, { name: discipline.name, entries: [] });
+                groups.get(disciplineId).entries.push(technique);
+            }
+        }
+        return groups;
+    }
     const node = (tag, className, text) => {
         const element = document.createElement(tag);
         if (className) element.className = className;
@@ -594,6 +610,7 @@
             this.root?.classList.add('techniques-panel');
             this.version = 0;
             this.sources = new Map();
+            this.sourceViews = new Map();
             if (root) activePanels.add(this);
         }
         async load() {
@@ -601,6 +618,7 @@
             const actorId = this.actor.id;
             this.controller?.abort();
             this.controller = new AbortController();
+            this.sourceViews.clear();
             this.root.replaceChildren(node('h3', '', 'Techniques'), node('p', 'npc-view-empty', 'Loading techniques…'));
             try {
                 const data = await window.TechniqueCatalogue.load(actorId, { signal: this.controller.signal });
@@ -617,6 +635,7 @@
         render() {
             const data = this.data;
             const actorId = this.actor.id;
+            this.sourceViews.clear();
             this.root.replaceChildren();
             const header = node('div', 'techniques-actions');
             header.append(node('h3', '', 'Techniques'), button('Learn technique', () => this.learn()), button('Create technique', () => this.edit()), button('Edit catalogue revision', () => this.editCatalogue()), button('Save summon template', () => this.template()), button('Edit discipline', () => this.access()), button('New discipline', () => this.discipline()));
@@ -628,14 +647,9 @@
                 help.append(link);
                 this.root.append(help);
             }
-            const groups = new Map();
-            for (const technique of data.techniques || []) {
-                const name = technique.disciplineName || data.disciplines?.find(entry => entry.id === technique.disciplineId)?.name || technique.disciplineId;
-                if (!groups.has(technique.disciplineId)) groups.set(technique.disciplineId, { name, techniques: [] });
-                groups.get(technique.disciplineId).techniques.push(technique);
-            }
+            const groups = groupTechniquesByDiscipline(data.techniques, data.disciplines);
             if (!groups.size) this.root.append(node('p', 'npc-view-empty', 'No techniques learned yet. Your actions, training, and discoveries can unlock them automatically. Describe a specific move in chat; the game will define it when appropriate. The editing controls are optional.'));
-            for (const [disciplineId, { name, techniques }] of groups) {
+            for (const [disciplineId, { name, entries: techniques }] of groups) {
                 const heading = node('div', 'techniques-actions techniques-discipline-heading');
                 if (window.ActionImages && window.renderEntityImage) heading.append(window.ActionImages.create({ entityType: 'discipline', entityId: disciplineId, ...data.disciplineIcons?.[disciplineId], name,
                     onEditDiscipline: ({ isCurrent, ...options }) => TechniquesPanel.openDisciplineEditor({ ...options, actorId, disciplineId, panel: this,
@@ -691,10 +705,21 @@
                 actions.append(use);
             }
             if (technique.sources.length > 1) {
-                sourceChoice = choice(card, 'Executable source', [...sourceLabels.keys()], [...sourceLabels].find(([, entry]) => entry.sourceId === preference)?.[0] || '', label => renderSource.call(this, label));
+                sourceChoice = choice(card, 'Executable source', [...sourceLabels.keys()], [...sourceLabels].find(([, entry]) => entry.sourceId === preference)?.[0] || '', label => {
+                    const sourceId = sourceLabels.get(label)?.sourceId;
+                    if (sourceId) this.sources.set(technique.techniqueId, sourceId);
+                    else this.sources.delete(technique.techniqueId);
+                    for (const update of this.sourceViews.get(technique.techniqueId)) update(sourceId);
+                });
             }
             card.append(details, actions);
             renderSource.call(this, sourceChoice ? sourceChoice.getValue() : [...sourceLabels.keys()][0]);
+            if (!this.sourceViews.has(technique.techniqueId)) this.sourceViews.set(technique.techniqueId, []);
+            this.sourceViews.get(technique.techniqueId).push(sourceId => {
+                const label = [...sourceLabels].find(([, entry]) => entry.sourceId === sourceId)?.[0] || '';
+                sourceChoice?.setValue(label);
+                renderSource.call(this, label);
+            });
             return card;
         }
         dialog(title, submitLabel, build, submit, { focusCancel = false, onSuccess, returnFocus } = {}) {
@@ -1214,11 +1239,7 @@
         render() {
             if (this.disposed) return;
             const actorId = this.actor.id;
-            const groups = new Map();
-            for (const entry of this.data.techniques) {
-                if (!groups.has(entry.disciplineId)) groups.set(entry.disciplineId, { name: entry.disciplineName || entry.disciplineId, entries: [] });
-                groups.get(entry.disciplineId).entries.push(entry);
-            }
+            const groups = groupTechniquesByDiscipline(this.data.techniques, this.data.disciplines);
             this.groups = new Map([...groups].sort(([, a], [, b]) => a.name.localeCompare(b.name)));
             const focused = document.activeElement?.dataset?.disciplineId;
             let focusedControl;

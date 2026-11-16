@@ -33,7 +33,7 @@ class MainQuestCommand extends SlashCommandBase {
     }
 
     static get description() {
-        return 'Start, inspect, check or abandon the main quest.';
+        return 'Start, inspect, check, generate its current stage quest or abandon the main quest.';
     }
 
     static get args() {
@@ -45,7 +45,7 @@ class MainQuestCommand extends SlashCommandBase {
     }
 
     static get usage() {
-        return '/mainquest action=start|status|check|abandon [goal="What my character wants"] [mode=new|sequel|auto]';
+        return '/mainquest action=start|status|check|stage|abandon [goal="What my character wants"] [mode=new|sequel|auto]';
     }
 
     static async execute(interaction, args = {}) {
@@ -76,6 +76,11 @@ class MainQuestCommand extends SlashCommandBase {
         if (action === 'check') {
             const result = await runtime.runCheck({ reason: 'manual' });
             await reply(result ? `Main quest check: progress **${result.progress}**${result.stageOutcome ? ` — ${result.stageOutcome}` : ''}.` : 'There is no active main quest to check.');
+            return;
+        }
+        if (action === 'stage') {
+            const { mainQuest, stage, quest } = await runtime.generateCurrentStageQuest();
+            await reply(`Generated quest for current stage ${mainQuest.currentStageIndex + 1}, **${stage.title}**: **${quest.name}**. The stage definition and earlier progress are preserved.`);
             return;
         }
         if (action === 'abandon') {

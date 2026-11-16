@@ -1,10 +1,14 @@
 # Quest large item rewards: implementation plan
 
-Status: proposed; no runtime changes implemented. Add quest rewards called **large items** in the UI and narration, represented mechanically as scenery Things. Completion creates a durable inline chat choice for each reward: choose a region, choose a location in it, then explicitly deliver, or decline after confirmation. All outstanding choices must be resolved before the next gameplay action.
+Status: implemented and verified. See the [progress ledger](quest_rewards_implementation_progress.md) and [acceptance record](quest_rewards_implementation_verification.md) for current source and verification evidence. The contracts below remain acceptance criteria.
+
+## Domain implementation evidence
+
+Domain implementation exists in `QuestLargeItemRewardService`: detached native validation, strict reward/delivery normalization, durable entitlement upsert, canonical destination options, checked atomic delivery/decline, historical retries, pending index/guard projections and exact chat-link reconciliation. Native detached generation, quest completion, API/UI, shared admission, save/load and runtime verification are complete; the acceptance record contains the current evidence.
 
 ## Shared prerequisites
 
-Implement the [shared implementation contracts](quest_rewards_shared_implementation.md#shared-implementation-contracts) first: explicit gameplay/reward exclusion and runtime admission/drain ordering, exact sequential/full-title ID adapters, global favor identity validation where applicable, and one common `Quest.rewardBenefitResults` schema backed by authoritative domain receipts. Settlement tracking is not a mutex. Domain phases below depend on these contracts rather than introducing independent locks or result maps. All behavior remains proposed.
+Implement the [shared implementation contracts](quest_rewards_shared_implementation.md#shared-implementation-contracts) first: explicit gameplay/reward exclusion and runtime admission/drain ordering, exact sequential/full-title ID adapters, global favor identity validation where applicable, and one common `Quest.rewardBenefitResults` schema backed by authoritative domain receipts. Settlement tracking is not a mutex. Domain phases below depend on these contracts rather than introducing independent locks or result maps. Current delivery status is tracked in the [progress ledger](quest_rewards_implementation_progress.md); these contracts remain acceptance criteria.
 
 ## 1. Confirmed scope and behavior
 

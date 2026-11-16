@@ -61,10 +61,16 @@ Canonical shape:
 - Application uses `HiddenDiscovery.revealHiddenExit(...)`. It reveals only that edge; it does not reveal the reverse edge, visit or expand the destination, or grant fast travel.
 - A matching edge revealed independently before completion is an idempotent success. Summaries distinguish newly learned from already-known routes and request source-location, Region Map, World Map, and Favorites refreshes.
 
-No other benefit types or knowledge subtypes are registered yet. `service`, `favor`, `access`, general location/recipe/ability/lore knowledge, `property`, `title`, and `world-change` entries therefore fail explicitly instead of being stored as unenforced mechanics. Narrative-only promises belong in `Quest.rewardNotes`.
+The registry also supports `technique-learn`, `technique-upgrade`, `faction-favor`, `individual-favor` and `property` through their native domain adapters. Favors grant repeatable provider-qualified access; property supports direct location/region ownership. These use durable domain receipts and the shared `rewardBenefitResults` presentation map. Physical scenery uses the separate `rewardLargeItems`/`largeItemDeliveries` path. Generic `service`/`favor`, `access`, broader knowledge, `title` and `world-change` types remain unsupported; narrative-only promises belong in `Quest.rewardNotes`.
 
 ## Completion And Recovery
 
 `Events.processQuestObjectiveCompletionEntries()` applies benefits before conventional rewards. Each successfully applied benefit id is appended to `quest.appliedRewardBenefitIds` immediately. If a later benefit fails, `rewardClaimed` remains false, the earlier benefit is not rolled back, and an explicit retry skips its mutation while retaining it in the authoritative reward summary. The completed quest UI calls `POST /api/quests/:questId/retry-rewards` for this recovery path.
 
 For `party-member`, completion records success only after its hostility transition succeeds. If joining succeeded but neutralization failed, membership remains and the id stays pending; the next explicit retry resumes through the registry's already-satisfied path and repeats neutralization before any quest disposition bonuses. Later positive and negative disposition rewards use the normal first-impression rules and are never cleared afterward by this integration.
+
+## Technique handlers
+
+The registry additionally registers `technique-learn` and `technique-upgrade`, delegated to [QuestTechniqueRewards](QuestTechniqueRewards.md). Context supplies the canonical `player`, `quest`, optional `techniqueService`, and optional `assertCurrent` callback from the outer gameplay lease. Validation first recognizes an exact committed operation; satisfaction means that receipt exists, never merely that the technique is known. Both the ordinary apply path and the satisfied summary path repair a missing common result projection from the native receipt. An applied ID without its matching receipt is an explicit error.
+
+Normalization reserves supplied benefit/technique/discipline identities and rejects two technique rewards targeting the same technique in one quest. Existing party and route behavior is unchanged.

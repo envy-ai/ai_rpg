@@ -1,0 +1,9 @@
+# RewardPromptContext
+
+`build({player,location,region,regions,pendingRegions,findCharacter,characters?})` supplies compact authoritative property and individual-service facts. It returns `{properties,recipients,individualEntitlements,individualProviders,lookupTools}`. `compactProperty(kind,entity,id?,{findCharacter?})` supplies an exact safe property projection for explicit candidate directories.
+
+Normal context includes only the current location, its direct containing region and any explicit pending-region doorway target; player/party/visible-present living recipient IDs; and relevant/currently entitled individual providers. Pending regions use their future region ID and are labeled stubs. Direct owner facts remain separate from containment/faction control. Ownership uses native small summary getters and live/deceased/archived display lookup, omitting operation histories and private source evidence.
+
+Current individual entitlements include exact favor/provider IDs, native description, presence/cooldown/target/effect facts and historical provider display. Known nearby/party providers can have no definitions, enabling explicit new commitments without inventing another actor. Providers from retained entitlements remain known after moving away or archive/death. Hidden nearby actors are not added merely by location membership.
+
+The native server supplies `findCharacter` so normal context performs only relevant direct lookups and indexed per-provider definition reads. It does not enumerate the world or derive every owned property on ordinary turns. Full off-location living-recipient and live/pending-property searches are explicit read-only tool actions; full quest candidate preparation occurs at its separate authoring boundary. New context fragments use nested XML and honor each prompt's declared/disabled tool policy.

@@ -1292,6 +1292,13 @@
                     <label for="mainQuestOfferGoal">What does your character want? (optional)</label>
                     <textarea id="mainQuestOfferGoal" rows="3" maxlength="500" placeholder="Leave blank to let the story decide. Example: Find my missing sister." data-ctrl-enter-submit="#mainQuestOfferStartBtn"></textarea>
                 </div>
+                <div>
+                    <label class="modal-checkbox" for="mainQuestOfferHeroJourney">
+                        <input type="checkbox" id="mainQuestOfferHeroJourney" aria-describedby="mainQuestOfferHeroJourneyHint">
+                        <span>Follow the Hero’s Journey</span>
+                    </label>
+                    <p class="modal-checkbox-hint" id="mainQuestOfferHeroJourneyHint">Use the classic adventure structure.</p>
+                </div>
                 <div class="button-group">
                     <button type="button" class="btn btn-secondary" id="mainQuestOfferLaterBtn">Not now</button>
                     <button type="submit" class="btn btn-primary" id="mainQuestOfferStartBtn">Start now</button>
@@ -1310,13 +1317,18 @@
             </header>
             <div class="modal__body">
                 <div class="favor-menu-list" id="favorMenuList" role="list"></div>
-                <div class="favor-menu-empty" id="favorMenuEmpty" hidden>No faction thinks well enough of you to do you a favor yet.</div>
+                <div class="favor-menu-empty" id="favorMenuEmpty" hidden>No unlocked faction or individual favors are available yet.</div>
                 <form class="favor-use-form" id="favorUseForm" hidden>
                     <h3 id="favorUseTitle">Favor</h3>
                     <p class="favor-use-description" id="favorUseDescription"></p>
                     <div class="form-group" id="favorUseTargetGroup" hidden>
                         <label for="favorUseTarget" id="favorUseTargetLabel">Target</label>
                         <input type="text" id="favorUseTarget" maxlength="300" data-ctrl-enter-submit="#favorUseSubmitBtn">
+                    </div>
+                    <div id="favorUseItemGroup" class="form-group" hidden>
+                        <label>Owned charged item</label>
+                        <div id="favorUseItem" data-label="Owned charged item"></div>
+                        <p id="favorUseItemDetails" class="help-text" role="status"></p>
                     </div>
                     <div class="form-group" id="favorUseDestinationGroup" hidden>
                         <label for="favorUseDestination">Destination</label>
@@ -1732,9 +1744,18 @@
                             <div class="button-group">
                                 <button type="button" id="questEditAddPartyMemberReward" class="btn btn-secondary btn-sm">Add Party Member</button>
                                 <button type="button" id="questEditAddRouteKnowledgeReward" class="btn btn-secondary btn-sm">Add Route Knowledge</button>
+                                <button type="button" data-add-quest-benefit="technique-learn" class="btn btn-secondary btn-sm">Learn Technique</button>
+                                <button type="button" data-add-quest-benefit="technique-upgrade" class="btn btn-secondary btn-sm">Upgrade Technique</button>
+                                <button type="button" data-add-quest-benefit="faction-favor" class="btn btn-secondary btn-sm">Faction Favor</button>
+                                <button type="button" data-add-quest-benefit="individual-favor" class="btn btn-secondary btn-sm">Individual Favor</button>
+                                <button type="button" data-add-quest-benefit="property" class="btn btn-secondary btn-sm">Property</button>
                             </div>
                         </div>
                         <div id="questEditRewardBenefitsRows" class="quest-edit-reward-list" aria-label="Mechanical quest benefits"></div>
+                    </div>
+                    <div class="form-group quest-edit-reward-group">
+                        <div class="quest-edit-section-header"><label>Large Items</label><button type="button" id="questEditAddLargeItem" class="btn btn-secondary btn-sm">Add Large Item</button></div>
+                        <div id="questEditLargeItemRows" class="quest-edit-reward-list" aria-label="Large item quest rewards"></div>
                     </div>
                     <div class="form-group">
                         <label for="questEditRewardNotes">Narrative Reward Notes</label>
@@ -2253,6 +2274,8 @@
                         <ul class="npc-view-list" id="npcViewFactionList"></ul>
                         <div class="npc-view-empty" id="npcViewFactionEmpty">No faction information available.</div>
                     </section>
+                    <section class="npc-view-section" id="npcViewOwnedPropertySection"></section>
+                    <section class="npc-view-section" id="npcViewIndividualFavorsSection"></section>
                     <section class="npc-view-section" id="npcViewEquipmentSection">
                         <h4>Equipment</h4>
                         <dl class="npc-view-equipment" id="npcViewEquipment"></dl>
@@ -3243,6 +3266,7 @@
                     <label for="locationEditFaction">Controlling Faction</label>
                     <select id="locationEditFaction"></select>
                 </div>
+                <section id="locationEditOwnership" class="location-edit-section"></section>
                 {% set vehicleFormPrefix = 'locationEdit' %}
                 {% set vehicleSectionTitle = 'Vehicle Information' %}
                 {% include "_includes/vehicle-info-fields.njk" %}
@@ -3318,6 +3342,7 @@
                     <label for="regionEditFaction">Controlling Faction</label>
                     <select id="regionEditFaction" name="controllingFactionId"></select>
                 </div>
+                <section id="regionEditOwnership" class="location-edit-section"></section>
                 {% set vehicleFormPrefix = 'regionEdit' %}
                 {% set vehicleSectionTitle = 'Vehicle Information' %}
                 {% include "_includes/vehicle-info-fields.njk" %}
@@ -3484,7 +3509,11 @@
     <script src="/js/ability-attachments.js"></script>
     <script src="/js/item-catalogue.js"></script>
     <script src="/js/item-family-collections.js"></script>
+    {% if familyQuantitySelectionEnabled %}<script src="/js/item-selection-service.js"></script><script src="/js/family-quantity-picker.js"></script>{% endif %}
     <script src="/js/item-family-migration.js"></script>
+    <script src="/js/quest-reward-presentation.js"></script>
+    <script src="/js/quest-reward-editor.js"></script>
+    <script src="/js/character-property-ui.js"></script>
     <script src="/js/chat.js"></script>
     <script src="/js/mobile-adventure-nav.js"></script>
     <script defer src="/js/vehicle-overlay.js"></script>
@@ -11324,8 +11353,10 @@
                 detailItems.push({ label: 'Objects', value: location.thingIds.filter(Boolean).length });
             }
             if (factionName) {
-                detailItems.push({ label: 'Controlled By', value: factionName });
+                detailItems.push({ label: 'Controlling faction', value: factionName });
             }
+            if (location.characterOwnership) detailItems.push({ label: 'Direct character owner', value: window.CharacterPropertyUi.ownerLabel(location.characterOwnership) });
+            if (location.regionCharacterOwnership?.ownerCharacterId) detailItems.push({ label: 'Containing region owner (context only)', value: window.CharacterPropertyUi.ownerLabel(location.regionCharacterOwnership) });
             if (location?.favorite === true) {
                 detailItems.push({ label: 'Favorite', value: 'Yes' });
             }
@@ -12579,6 +12610,9 @@
         let indexedSlotViewsDisposed = false;
         let craftingSlotSession = {};
         const craftingQuantitySelectionEnabled = {% if craftingQuantitySelectionEnabled %}true{% else %}false{% endif %};
+        const familyQuantitySelectionEnabled = {% if familyQuantitySelectionEnabled %}true{% else %}false{% endif %};
+        let familySelectionEpoch = 0;
+        window.addEventListener('airpg:game-state-changed', () => { familySelectionEpoch += 1; });
         const craftingQuantitySelections = new Map();
         const craftingSlotOwners = new WeakMap();
         const moduleCandidateDialogs = new Set();
@@ -21154,7 +21188,24 @@
             }
         }
 
+        let propertyProfileController = null;
+        let individualFavorProfileController = null;
+        window.refreshCharacterOwnershipPresentation = async payload => {
+            const receipt = payload?.receipt;
+            const actorIds = new Set([...(payload?.refresh?.actorIds || []), receipt?.beforeOwnerCharacterId, receipt?.afterOwnerCharacterId, payload?.recipient?.id].filter(Boolean));
+            if (currentNpcViewId && !npcViewModal?.hasAttribute('hidden') && actorIds.has(currentNpcViewId)) {
+                propertyProfileController = window.CharacterPropertyUi.renderProfile(document.getElementById('npcViewOwnedPropertySection'), currentNpcViewId);
+            }
+            const refreshes = [];
+            if (payload?.ownership && typeof window.loadCurrentLocation === 'function') refreshes.push(Promise.resolve().then(() => window.loadCurrentLocation()));
+            if (document.querySelector('[data-tab="map"]')?.classList.contains('active')) refreshes.push(Promise.resolve().then(() => window.loadRegionMap?.(document.getElementById('mapContainer')?.dataset?.regionId || null)));
+            if (document.querySelector('[data-tab="world-map"]')?.classList.contains('active')) refreshes.push(Promise.resolve().then(() => window.loadWorldMap?.()));
+            const failures = (await Promise.allSettled(refreshes)).filter(result => result.status === 'rejected').map(result => result.reason);
+            if (failures.length) window.AIRPG_PAGE_FEEDBACK.showError(failures.length === 1 ? failures[0] : new AggregateError(failures, 'Ownership changed, but refreshing its presentation failed.', { cause: failures[0] }));
+        };
         function closeNpcViewModal() {
+            propertyProfileController?.destroy(); propertyProfileController = null;
+            individualFavorProfileController?.destroy(); individualFavorProfileController = null;
             if (!npcViewModal) {
                 return;
             }
@@ -25134,6 +25185,14 @@
 
         let itemFamilyTouchDragState = null;
         window.AIRPG_ITEM_FAMILY_COLLECTIONS.initialize({
+            familyActions: entry => familyCollectionActions(entry),
+            async assignFamilyDrop(target, entry) {
+                const slot = target?.closest?.('.crafting-slot');
+                if (!slot || !familyQuantitySelectionEnabled || !['craft', 'process'].includes(currentCraftingMode)) return false;
+                if (!craftingIsOpen) throw new Error('Open the crafting station before selecting this family.');
+                requestCraftingFamily(Number(slot.dataset.slotIndex), entry);
+                return true;
+            },
             wireTouch(card, { prepare, drop, signal }) {
                 const cancel = ({ suppressClick = false } = {}) => {
                     const state = itemFamilyTouchDragState;
@@ -25183,6 +25242,7 @@
                 if (item.barterSourceSide === 'player') return { type: 'player', id: window.currentPlayerData?.id };
                 const metadata = item.metadata || {};
                 if (metadata.containerId) return { type: 'container', id: metadata.containerId };
+                if (metadata.locationId) return { type: 'location', id: metadata.locationId };
                 if (panelKey === 'containerContents') return { type: 'container', id: currentThingContainerId };
                 if (panelKey === 'npcInventory') return { type: currentNpcInventoryNpcId === window.currentPlayerData?.id ? 'player' : 'npc', id: currentNpcInventoryNpcId };
                 if (panelKey === 'locationItems' || panelKey === 'locationScenery') return { type: 'location', id: currentLocationThingCollections.locationId || window.lastRenderedLocation?.id };
@@ -28360,12 +28420,27 @@
             return mergedItems;
         }
 
-        function openSalvageIntentModal({ mode = 'salvage', thingId = null, thing = null } = {}) {
+        async function openSalvageIntentModal({ mode = 'salvage', thingId = null, thing = null, family = null } = {}) {
             if (!salvageIntentModal || !salvageIntentBackdrop || !thingId) {
                 return;
             }
             const isHarvestMode = mode === 'harvest';
-            salvageIntentContext = { mode: isHarvestMode ? 'harvest' : 'salvage', thingId, thing };
+            let selectedMembers = null;
+            let familySnapshot = null;
+            if (!isHarvestMode && familyQuantitySelectionEnabled) {
+                try {
+                    const sourceThing = thing || thingDataCache.get(thingId);
+                    if (!sourceThing) throw new Error(`items.${thingId}: This item is no longer available. Refresh its inventory before selecting salvage quantities.`);
+                    const sourcePanel = family?.panelKey || Array.from(thingListVisibleItemsByPanelKey.entries()).find(([, items]) => items.some(item => item.id === thingId))?.[0];
+                    if (!sourcePanel) throw new Error(`items.${thingId}: The source collection is no longer available. Open the item's inventory and select salvage again.`);
+                    familySnapshot = captureFamilySelection(family || { members: [sourceThing], panelKey: sourcePanel }, { salvage: true });
+                    selectedMembers = await window.AIRPG_FAMILY_QUANTITY_PICKER.request({ items: familySnapshot.members, rarityDefinitions, renderIcon: renderFamilyQuantityIcon, name: sourceThing.name, title: 'Choose Salvage Quantities', owner: familySnapshot, validate: familySnapshot.validate });
+                    if (!selectedMembers) return;
+                    familySnapshot.validate();
+                    thing = selectedMembers[0].thing; thingId = thing.id;
+                } catch (error) { window.AIRPG_PAGE_FEEDBACK.showError(error); return; }
+            }
+            salvageIntentContext = { mode: isHarvestMode ? 'harvest' : 'salvage', thingId, thing, selectedMembers, familySnapshot };
             const fallbackName = isHarvestMode ? 'this resource' : 'this item';
             const thingName = thing?.name?.trim() || fallbackName;
 
@@ -28375,7 +28450,7 @@
             if (salvageIntentMessage) {
                 salvageIntentMessage.textContent = isHarvestMode
                     ? `Harvest from "${thingName}". Optionally describe what you hope to obtain.`
-                    : `Salvage "${thingName}". Optionally describe what you hope to recover.`;
+                    : `Salvage "${thingName}"${selectedMembers ? ` (${selectedMembers.reduce((sum, member) => sum + member.quantity, 0)} selected)` : ''}. Optionally describe what you hope to recover.`;
             }
             if (salvageIntentInput) {
                 salvageIntentInput.value = '';
@@ -28415,14 +28490,15 @@
         }
 
         async function submitSalvageIntent({ noProse = false } = {}) {
-            const { mode, thingId, thing } = salvageIntentContext || {};
+            const { mode, thingId, thing, selectedMembers, familySnapshot } = salvageIntentContext || {};
             if (!thingId) {
                 closeSalvageIntentModal();
                 return;
             }
             const notes = (salvageIntentInput?.value || '').trim();
+            try { familySnapshot?.validate(); } catch (error) { window.AIRPG_PAGE_FEEDBACK.showError(error); return; }
             closeSalvageIntentModal();
-            await submitSalvageRequest({ thingId, thing, mode, notes, noProse: Boolean(noProse) });
+            await submitSalvageRequest({ thingId, thing, mode, notes, selectedMembers, familySnapshot, noProse: Boolean(noProse) });
         }
 
         async function openCraftingModal({ mode = 'craft', sourceThing = null, targetType = null } = {}) {
@@ -28440,6 +28516,7 @@
                 } catch (_) {}
             }
 
+            window.AIRPG_FAMILY_QUANTITY_PICKER?.cancel(craftingSlotSession);
             if (barterQuantityDialogState?.owner === craftingSlotSession) closeBarterQuantityModal(null);
             craftingQuantitySelections.clear();
             const session = {};
@@ -28529,6 +28606,7 @@
             if (indexedSlotViewsDisposed || !craftingModal || !craftingModalBackdrop) {
                 return;
             }
+            window.AIRPG_FAMILY_QUANTITY_PICKER?.cancel(craftingSlotSession);
             if (barterQuantityDialogState?.owner === craftingSlotSession) closeBarterQuantityModal(null);
             craftingQuantitySelections.clear();
             window.AIRPG_MODAL_STACK.setVisible(craftingModal, false);
@@ -28797,6 +28875,14 @@
             label.textContent = `${assignedItem.selectedQuantity > 1 ? `${assignedItem.selectedQuantity}x ` : ''}${assignedItem.name || 'Item'}`;
             preview.appendChild(imageWrapper);
             preview.appendChild(label);
+            if (assignedItem.members) {
+                const summary = document.createElement('small'); summary.className = 'crafting-slot__family-summary';
+                summary.textContent = assignedItem.members.map(member => `${member.thing.rarity || 'Unspecified'} L.${member.thing.level ?? '?'} ×${member.quantity}`).join('\n');
+                preview.append(summary);
+                const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'btn btn-secondary'; edit.textContent = 'Edit quantities';
+                edit.addEventListener('click', event => { event.stopPropagation(); try { requestCraftingFamily(slotIndex, { members: assignedItem.familySnapshot.members, panelKey: assignedItem.familySnapshot.panelKey, holder: assignedItem.familySnapshot.holder }, { initialMembers: assignedItem.members }); } catch (error) { window.AIRPG_PAGE_FEEDBACK.showError(error); } }, { signal: owner.content.signal });
+                preview.append(edit);
+            }
             slotElement.appendChild(preview);
             owner.disposeTooltip = bindThingTooltip(preview, assignedItem, { signal: owner.content.signal, tooltipOwner: preview });
 
@@ -28810,6 +28896,165 @@
                 clearCraftingSlot(slotIndex);
             }, { signal: owner.content.signal });
             slotElement.appendChild(removeBtn);
+        }
+
+        function renderFamilyQuantityIcon(thing) {
+            const icon = document.createElement('div'); icon.className = 'entity-icon family-quantity-table__icon';
+            renderEntityImage({ element: icon, entityType: 'thing', entityId: thing.id, imageId: thing.imageId || null, altText: thing.name || 'Item',
+                placeholderIcon: thing.thingType === 'scenery' ? '🏞️' : '🎁', placeholderClass: 'entity-icon-placeholder location-entity-placeholder', enableLightbox: false, badges: [] });
+            applyRarityClass(icon, thing.rarity);
+            const lifetime = new AbortController();
+            const disposeTooltip = bindThingTooltip(icon, thing, { signal: lifetime.signal, tooltipOwner: icon });
+            return { element: icon, dispose() { lifetime.abort(); try { disposeTooltip?.(); } finally { window.AIRPG_WIDGETS.ImageFrame.destroyWithin(icon); } } };
+        }
+
+        function craftingAssignmentMembers(assignment) {
+            return assignment?.members || (assignment?.id ? [{ thing: assignment, quantity: assignment.selectedQuantity ?? 1 }] : []);
+        }
+
+        function familyQuantityEligible(thing, { salvage = false } = {}) {
+            if (!thing?.id || thing.hiddenFromPlayer || isInstalledModuleThing(thing) || Boolean(thing.isEquipped || thing.equippedSlot) || isCraftingNonEmptyContainer(thing)) return false;
+            if (salvage && !resolveThingBooleanFlag(thing, 'isSalvageable')) return false;
+            const containerId = thing.holder?.type === 'container' ? thing.holder.id : thing.metadata?.containerId;
+            const visited = new Set();
+            let parentId = containerId;
+            while (parentId) {
+                if (visited.has(parentId)) throw new Error(`items.${thing.id}.holder: Container ownership has a cycle. Repair the holder before selecting.`);
+                visited.add(parentId);
+                const parent = thingDataCache.get(parentId) || craftingInventoryLookup.get(parentId);
+                if (!parent) throw new Error(`items.${thing.id}.holder: Parent container ${parentId} is unavailable. Refresh its contents before selecting.`);
+                if (resolveThingBooleanFlag(parent, 'requiresCheckToOpen')) return false;
+                parentId = parent.holder?.type === 'container' ? parent.holder.id : parent.metadata?.containerId;
+            }
+            return true;
+        }
+
+        function familySelectionStillVisible(thingId, panelKey) {
+            return (thingListVisibleItemsByPanelKey.get(panelKey) || []).some(thing => thing.id === thingId);
+        }
+
+        function visibleItemFamily(thing, panelKey) {
+            const holder = window.AIRPG_ITEM_FAMILY_COLLECTIONS.holder(thing, panelKey);
+            const name = String(thing.name || '').trim().normalize('NFC').toLowerCase();
+            const members = (thingListVisibleItemsByPanelKey.get(panelKey) || []).filter(item => {
+                const candidateHolder = window.AIRPG_ITEM_FAMILY_COLLECTIONS.holder(item, panelKey);
+                return candidateHolder.type === holder.type && candidateHolder.id === holder.id && String(item.name || '').trim().normalize('NFC').toLowerCase() === name;
+            });
+            return { members, holder, panelKey };
+        }
+
+        function familySourceStillHeld(thing, panelKey) {
+            const holder = window.AIRPG_ITEM_FAMILY_COLLECTIONS.holder(thing, panelKey);
+            let ledger;
+            if (holder.type === 'container') ledger = getCraftingContainedThingIds(thingDataCache.get(holder.id));
+            else if (holder.type === 'player' && holder.id === window.currentPlayerData?.id) ledger = (typeof getLatestPlayerData === 'function' ? getLatestPlayerData() : window.currentPlayerData)?.inventory;
+            else if (holder.type === 'location' && holder.id === currentLocationThingCollections.locationId) ledger = [...(currentLocationThingCollections.items || []), ...(currentLocationThingCollections.scenery || [])];
+            else if (holder.type === 'npc') ledger = window.currentNpcData?.get(holder.id)?.inventory || (holder.id === currentNpcInventoryNpcId ? currentNpcInventory : null);
+            else return false;
+            return Array.isArray(ledger) && ledger.some(item => (typeof item === 'string' ? item : item?.id) === thing.id);
+        }
+
+        function familySelectionFingerprint(thing, panelKey) {
+            return JSON.stringify({ holder: window.AIRPG_ITEM_FAMILY_COLLECTIONS.holder(thing, panelKey), count: window.AIRPG_FAMILY_QUANTITY_PICKER.available(thing), rarity: thing.rarity, level: thing.level, name: thing.name,
+                equipped: Boolean(thing.isEquipped || thing.equippedSlot), installed: isInstalledModuleThing(thing), contents: getCraftingContainedThingIds(thing), salvageable: resolveThingBooleanFlag(thing, 'isSalvageable') });
+        }
+
+        function validateFamilySelectionMember(thingId, panelKey, expectedFingerprint, { salvage = false, requireVisible = false } = {}) {
+            const live = resolveLatestCraftingThingForSelection(thingId);
+            if (!live) throw new Error(`items.${thingId}: This source item is no longer available. Refresh the inventory and select again.`);
+            if (requireVisible && !familySelectionStillVisible(thingId, panelKey)) throw new Error(`items.${thingId}.visibility: This item is no longer in the visible selection. Refresh the inventory or adjust its filters, then select again.`);
+            if (!familySourceStillHeld(live, panelKey)) throw new Error(`items.${thingId}.holder: This item is no longer in its selected holder. Refresh the source inventory and select again.`);
+            const actualFingerprint = familySelectionFingerprint(live, panelKey);
+            if (actualFingerprint !== expectedFingerprint) {
+                const expected = JSON.parse(expectedFingerprint);
+                const actual = JSON.parse(actualFingerprint);
+                const changedField = Object.keys(expected).find(key => JSON.stringify(expected[key]) !== JSON.stringify(actual[key]));
+                throw new Error(`items.${thingId}.${changedField}: This source item's ${changedField} changed after selection. Refresh the inventory and choose the current quantities again.`);
+            }
+            if (!familyQuantityEligible(live, { salvage })) throw new Error(`items.${thingId}.eligibility: This item is no longer eligible. Unequip it, empty or unlock its container, or choose another item.`);
+            return live;
+        }
+
+        function captureFamilySelection(entry, { slotIndex = null, salvage = false } = {}) {
+            const panelKey = entry.panelKey || 'craftingInventory';
+            const source = entry.members;
+            if (!Array.isArray(source) || !source.length) throw new Error('Select a current visible item family first.');
+            const sourceHolder = entry.holder || window.AIRPG_ITEM_FAMILY_COLLECTIONS.holder(source[0], panelKey);
+            const members = source.filter(thing => familyQuantityEligible(thing, { salvage }) && (salvage || craftingInventoryLookup.has(thing.id)) && (salvage || !Array.from(craftingSlotAssignments.entries()).some(([index, assignment]) => index !== slotIndex && craftingAssignmentMembers(assignment).some(member => member.thing.id === thing.id))));
+            if (!members.length) throw new Error('No eligible unassigned items remain in this family. Unequip items, empty containers, or choose another family.');
+            for (const thing of members) {
+                const holder = window.AIRPG_ITEM_FAMILY_COLLECTIONS.holder(thing, panelKey);
+                if (holder.type !== sourceHolder.type || holder.id !== sourceHolder.id) throw new Error('Family members must belong to one real holder. Refresh the inventory and select again.');
+            }
+            const fingerprints = new Map(members.map(thing => [thing.id, familySelectionFingerprint(thing, panelKey)]));
+            const epoch = familySelectionEpoch;
+            const session = craftingSlotSession;
+            const playerId = window.currentPlayerData?.id;
+            const locationId = (lastRenderedLocation || window.lastRenderedLocation)?.id;
+            const originalAssignment = slotIndex === null ? null : craftingSlotAssignments.get(slotIndex);
+            const validate = () => {
+                if (epoch !== familySelectionEpoch || window.currentPlayerData?.id !== playerId || (lastRenderedLocation || window.lastRenderedLocation)?.id !== locationId || (slotIndex !== null && (indexedSlotViewsDisposed || !craftingIsOpen || session !== craftingSlotSession || craftingSlotAssignments.get(slotIndex) !== originalAssignment))) throw new Error('The selection session or destination slot changed. Select the family again.');
+                for (const thing of members) {
+                    validateFamilySelectionMember(thing.id, panelKey, fingerprints.get(thing.id), { salvage, requireVisible: true });
+                    if (!salvage && Array.from(craftingSlotAssignments.entries()).some(([index, assignment]) => index !== slotIndex && craftingAssignmentMembers(assignment).some(member => member.thing.id === thing.id))) throw new Error(`items.${thing.id}: This item was assigned to another slot. Select the family again.`);
+                }
+            };
+            return { members, panelKey, holder: sourceHolder, fingerprints, validate, session, epoch, playerId, locationId };
+        }
+
+        function installCraftingFamily(slotIndex, members, snapshot) {
+            snapshot.validate();
+            const replaced = craftingSlotAssignments.get(slotIndex);
+            for (const member of craftingAssignmentMembers(replaced)) markCraftingInventoryItemUsed(member.thing.id, false);
+            const representative = cloneThingRecord(members[0].thing) || { ...members[0].thing };
+            const assignment = { ...representative, members, selectedQuantity: members.reduce((sum, member) => sum + member.quantity, 0), familySnapshot: snapshot };
+            craftingSlotAssignments.set(slotIndex, assignment);
+            for (const member of members) markCraftingInventoryItemUsed(member.thing.id, true);
+            // Submission checks the installed selection, while a pending editor checks its original slot identity.
+            snapshot.validateInstalled = () => {
+                if (snapshot.epoch !== familySelectionEpoch || indexedSlotViewsDisposed || !craftingIsOpen || snapshot.session !== craftingSlotSession || craftingSlotAssignments.get(slotIndex) !== assignment || snapshot.playerId !== window.currentPlayerData?.id || snapshot.locationId !== (lastRenderedLocation || window.lastRenderedLocation)?.id) throw new Error('The crafting selection changed. Select the family again.');
+                for (const member of members) {
+                    const live = validateFamilySelectionMember(member.thing.id, snapshot.panelKey, snapshot.fingerprints.get(member.thing.id));
+                    validateCraftingSelectionQuantity(member.quantity, live);
+                }
+            };
+            const slot = craftingSlotsContainer?.querySelector(`[data-slot-index="${slotIndex}"]`);
+            if (slot) updateCraftingSlotElement(slot);
+            updateCraftingActionState();
+        }
+
+        function requestCraftingFamily(slotIndex, entry, { initialMembers = null } = {}) {
+            if (!familyQuantitySelectionEnabled || !['craft', 'process'].includes(currentCraftingMode)) return false;
+            if (craftingQuantitySelections.size) return false;
+            const snapshot = captureFamilySelection(entry, { slotIndex });
+            const selection = { session: craftingSlotSession };
+            craftingQuantitySelections.set(slotIndex, selection);
+            let result;
+            try { result = window.AIRPG_FAMILY_QUANTITY_PICKER.request({ items: snapshot.members, rarityDefinitions, renderIcon: renderFamilyQuantityIcon, name: snapshot.members[0].name,
+                title: currentCraftingMode === 'process' ? 'Choose Processing Quantities' : 'Choose Crafting Quantities', initialMembers, owner: selection.session,
+                validate: snapshot.validate
+            }); } catch (error) { craftingQuantitySelections.delete(slotIndex); throw error; }
+            result.then(members => {
+                if (!members) return;
+                if (craftingQuantitySelections.get(slotIndex) !== selection) throw new Error('The destination slot changed. Select the family again.');
+                installCraftingFamily(slotIndex, members, snapshot);
+            }).catch(error => window.AIRPG_PAGE_FEEDBACK.showError(error)).finally(() => {
+                if (craftingQuantitySelections.get(slotIndex) === selection) craftingQuantitySelections.delete(slotIndex);
+            });
+            return true;
+        }
+
+        function firstOpenCraftingSlot() {
+            for (let index = 0; index < currentCraftingSlotCount; index += 1) if (!craftingSlotAssignments.has(index)) return index;
+            throw new Error('No crafting slots are open. Remove an assignment before adding this family.');
+        }
+
+        function familyCollectionActions(entry) {
+            if (!familyQuantitySelectionEnabled) return [];
+            const actions = [];
+            if (entry.panelKey === 'craftingInventory' && ['craft', 'process'].includes(currentCraftingMode)) actions.push({ label: 'Add family', run: () => requestCraftingFamily(firstOpenCraftingSlot(), entry) });
+            if (!entry.members.some(thing => thing.barterSourceSide) && entry.members.some(thing => resolveThingBooleanFlag(thing, 'isSalvageable'))) actions.push({ label: 'Salvage family', run: () => openSalvageIntentModal({ thingId: entry.members[0].id, thing: entry.members[0], family: entry }) });
+            return actions;
         }
 
         function assignItemToCraftingSlot(slotIndex, thingId, { selectedQuantity = null } = {}) {
@@ -28833,6 +29078,10 @@
                     : 'This container';
                 alert(`${itemName} is a non-empty container. Empty this container before using it for crafting.`);
                 return false;
+            }
+            if (familyQuantitySelectionEnabled && ['craft', 'process'].includes(currentCraftingMode)) {
+                try { return requestCraftingFamily(slotIndex, { members: [sourceThing], panelKey: 'craftingInventory' }); }
+                catch (error) { craftingQuantitySelections.delete(slotIndex); window.AIRPG_PAGE_FEEDBACK.showError(error); return false; }
             }
             const quantityEnabled = craftingQuantitySelectionEnabled && ['craft', 'process'].includes(currentCraftingMode);
             if (quantityEnabled) validateCraftingSelectionQuantity(1, resolveLatestCraftingThingForSelection(thingId));
@@ -28932,6 +29181,7 @@
             const pendingSelection = craftingQuantitySelections.get(slotIndex);
             if (pendingSelection) {
                 craftingQuantitySelections.delete(slotIndex);
+                window.AIRPG_FAMILY_QUANTITY_PICKER?.cancel(pendingSelection.session);
                 if (barterQuantityDialogState?.owner === pendingSelection.session) closeBarterQuantityModal(null);
             }
             if (!craftingSlotAssignments.has(slotIndex)) {
@@ -28939,9 +29189,7 @@
             }
             const removed = craftingSlotAssignments.get(slotIndex);
             craftingSlotAssignments.delete(slotIndex);
-            if (removed?.id) {
-                markCraftingInventoryItemUsed(removed.id, false);
-            }
+            for (const member of craftingAssignmentMembers(removed)) markCraftingInventoryItemUsed(member.thing.id, false);
             const slotElement = craftingSlotsContainer?.querySelector(`[data-slot-index="${slotIndex}"]`);
             if (slotElement) {
                 updateCraftingSlotElement(slotElement);
@@ -28976,15 +29224,25 @@
                 disabledReason = 'No crafting slots are open.';
             }
 
-            return [createThingLightboxAction('crafting-add-item', 'Add item', async () => {
+            const actions = [createThingLightboxAction('crafting-add-item', 'Add item', async () => {
                 if (indexedSlotViewsDisposed || session !== craftingSlotSession || !craftingIsOpen) throw new Error('The crafting session has changed. Reopen this item in the current crafting view.');
                 if (!assignItemToFirstAvailableSlot(thingId)) {
                     throw new Error('The item could not be added to an open crafting slot.');
                 }
             }, {
+                closeBeforeRun: familyQuantitySelectionEnabled,
+                closeOnSuccess: !familyQuantitySelectionEnabled,
                 disabled: Boolean(disabledReason),
                 disabledReason
             })];
+            if (familyQuantitySelectionEnabled && ['craft', 'process'].includes(currentCraftingMode)) {
+                const family = visibleItemFamily(thing, 'craftingInventory');
+                if (family.members.length > 1) actions.push(createThingLightboxAction('crafting-add-family', 'Add family', async () => {
+                    if (session !== craftingSlotSession || !craftingIsOpen) throw new Error('The crafting session changed. Open the current family again.');
+                    requestCraftingFamily(firstOpenCraftingSlot(), family);
+                }, { closeBeforeRun: true, closeOnSuccess: false }));
+            }
+            return actions;
         }
 
         function isItemIdAssignedToAnySlot(thingId) {
@@ -28992,7 +29250,7 @@
                 return false;
             }
             for (const entry of craftingSlotAssignments.values()) {
-                if (entry?.id === thingId) {
+                if (craftingAssignmentMembers(entry).some(member => member.thing.id === thingId)) {
                     return true;
                 }
             }
@@ -29128,13 +29386,12 @@
         function buildCraftingPayload({ noProse = false } = {}) {
             const slots = Array.from(craftingSlotAssignments.entries())
                 .sort((a, b) => a[0] - b[0])
-                .map(([slotIndex, item]) => ({
-                    slotIndex,
-                    thingId: item?.id || null,
-                    ...(['craft', 'process'].includes(currentCraftingMode) && craftingQuantitySelectionEnabled ? { quantity: item.selectedQuantity } : {}),
-                    name: item?.name || null
-                }))
-                .filter(entry => entry.thingId);
+                .flatMap(([slotIndex, item]) => {
+                    item.familySnapshot?.validateInstalled();
+                    return craftingAssignmentMembers(item).map(member => ({ slotIndex, thingId: member.thing.id,
+                        ...(['craft', 'process'].includes(currentCraftingMode) && (craftingQuantitySelectionEnabled || familyQuantitySelectionEnabled) ? { quantity: member.quantity } : {}), name: member.thing.name || null }));
+                });
+            if (new Set(slots.map(slot => slot.thingId)).size !== slots.length) throw new Error('An item appears in multiple crafting slots. Remove the duplicate selection.');
 
             const payload = {
                 mode: currentCraftingMode,
@@ -29147,7 +29404,7 @@
                 itemIds: slots.map(entry => entry.thingId),
                 slots
             };
-            if (craftingQuantitySelectionEnabled && ['craft', 'process'].includes(currentCraftingMode)) {
+            if ((craftingQuantitySelectionEnabled || familyQuantitySelectionEnabled) && ['craft', 'process'].includes(currentCraftingMode)) {
                 if (craftingQuantitySelections.size) throw new Error('Finish or cancel the quantity selection before submitting crafting.');
                 for (const slot of slots) validateCraftingSelectionQuantity(slot.quantity, resolveLatestCraftingThingForSelection(slot.thingId));
             }
@@ -29282,22 +29539,22 @@
             }
         }
 
-        function buildSalvageRequestKey({ thingId, mode, noProse = false }) {
+        function buildSalvageRequestKey({ thingId, mode, noProse = false, selectedMembers = null, notes = '' }) {
             if (!thingId || typeof thingId !== 'string') {
                 return '';
             }
             const normalizedMode = mode === 'harvest' ? 'harvest' : 'salvage';
-            return `${normalizedMode}:${thingId}:${noProse ? '1' : '0'}`;
+            return JSON.stringify({ mode: normalizedMode, thingId, noProse, notes, members: selectedMembers?.map(member => [member.thing.id, member.quantity]).sort((a, b) => a[0].localeCompare(b[0])) });
         }
 
-        async function submitSalvageRequest({ thingId, thing = null, mode = 'salvage', notes = '', noProse = false } = {}) {
+        async function submitSalvageRequest({ thingId, thing = null, mode = 'salvage', notes = '', noProse = false, selectedMembers = null, familySnapshot = null } = {}) {
             const normalizedMode = mode === 'harvest' ? 'harvest' : 'salvage';
             const isHarvestMode = normalizedMode === 'harvest';
             if (!thingId) {
                 alert(`Unable to ${isHarvestMode ? 'harvest' : 'salvage'} without a valid item.`);
                 return;
             }
-            const requestKey = buildSalvageRequestKey({ thingId, mode: normalizedMode, noProse: Boolean(noProse) });
+            const requestKey = buildSalvageRequestKey({ thingId, mode: normalizedMode, noProse: Boolean(noProse), selectedMembers, notes });
             if (requestKey && salvageRequestsInFlight.has(requestKey)) {
                 return;
             }
@@ -29305,6 +29562,7 @@
                 salvageRequestsInFlight.add(requestKey);
             }
             try {
+                familySnapshot?.validate();
                 const actionLabel = isHarvestMode ? 'Harvest' : 'Salvage';
                 const payloadMode = normalizedMode;
                 const payload = {
@@ -29322,6 +29580,10 @@
                     stationThingId: null,
                     stationName: isHarvestMode ? 'Harvest Interface' : 'Salvage Interface'
                 };
+                if (!isHarvestMode && selectedMembers) {
+                    payload.slots = selectedMembers.map(member => ({ slotIndex: 0, thingId: member.thing.id, quantity: member.quantity, name: member.thing.name || null }));
+                    payload.itemIds = payload.slots.map(slot => slot.thingId);
+                }
                 if (isHarvestMode) {
                     payload.harvestItemId = thingId;
                     payload.harvestItemName = thing?.name || null;
@@ -29345,12 +29607,14 @@
                 }
                 if (!response.ok || !result?.success) {
                     const errorMessage = result?.error || `${actionLabel} failed (HTTP ${response.status})`;
-                    throw new Error(errorMessage);
+                    const error = new Error(errorMessage);
+                    if (result?.stack) error.stack = result.stack;
+                    throw error;
                 }
                 await refreshCraftingRelatedViews();
             } catch (error) {
                 console.warn('Salvage request failed:', error);
-                alert(`${mode === 'harvest' ? 'Harvest' : 'Salvage'} failed: ${error?.message || 'Unknown error'}`);
+                window.AIRPG_PAGE_FEEDBACK.showError(error);
             } finally {
                 if (requestKey) {
                     salvageRequestsInFlight.delete(requestKey);
@@ -30063,6 +30327,8 @@
             if (npcViewDescription) {
                 npcViewDescription.textContent = description;
             }
+            propertyProfileController = window.CharacterPropertyUi.renderProfile(document.getElementById('npcViewOwnedPropertySection'), latestNpc.id);
+            individualFavorProfileController = window.AIRPG_FACTION_FAVORS.renderIndividualProfile(document.getElementById('npcViewIndividualFavorsSection'), latestNpc.id);
 
             const updateTag = (element, label, value) => {
                 if (!element) {
@@ -31824,7 +32090,7 @@
 
                         const cachedNpc = npcDataCache.get(npc.id) || npc;
                         const npcName = cachedNpc?.name || 'this NPC';
-                        const confirmation = window.confirm(`Delete ${npcName}? This cannot be undone.`);
+                        const confirmation = window.confirm(`Delete ${npcName}? This cannot be undone. Any locations or regions they own will keep their recorded ownership after deletion.`);
                         if (!confirmation) {
                             return;
                         }
@@ -33598,6 +33864,7 @@
             setLocationMenuContext(targetLocation);
 
             const stubContext = getStubEditContext(targetLocation);
+            locationOwnershipEditor = window.CharacterPropertyUi.mountEditor(document.getElementById('locationEditOwnership'), stubContext?.isRegionEntryStub ? 'region' : 'location', stubContext?.isRegionEntryStub ? stubContext.targetRegionId : targetLocation.id, { contextOwner: targetLocation.regionCharacterOwnership, regionEntry: Boolean(stubContext?.isRegionEntryStub) });
             setLocationEditMode(stubContext ? 'stub' : 'location', stubContext);
             resetLocationRelocationControls();
 
@@ -33733,7 +34000,10 @@
 
         window.openStubEditModal = openStubEditModal;
 
+        let locationOwnershipEditor = null;
+        let regionOwnershipEditor = null;
         function closeLocationEditModal() {
+            locationOwnershipEditor?.destroy(); locationOwnershipEditor = null;
             if (!locationEditModal) {
                 return;
             }
@@ -33857,6 +34127,7 @@
                         throw new Error(data?.error || `HTTP ${response.status}`);
                     }
 
+                    await locationOwnershipEditor.save();
                     const updatedName = typeof data?.stub?.name === 'string' ? data.stub.name.trim() : '';
                     if (updatedName && typeof locationCache === 'object') {
                         locationCache[stubId] = updatedName;
@@ -33876,6 +34147,7 @@
                     closeLocationEditModal();
                 } catch (error) {
                     console.warn('Failed to update stub:', error);
+                    window.AIRPG_PAGE_FEEDBACK.showError(error);
                     setLocationEditStatus(`Failed to update stub: ${error?.message || 'Unknown error'}`, 'error');
                 } finally {
                     if (locationEditSaveBtn) {
@@ -33978,6 +34250,7 @@
                     throw new Error(data?.error || `HTTP ${response.status}`);
                 }
 
+                await locationOwnershipEditor.save();
                 let updatedLocation = data.location;
                 let relocationData = null;
                 if (shouldRelocateLocation) {
@@ -34041,6 +34314,7 @@
                 }
             } catch (error) {
                 console.warn('Failed to update location:', error);
+                window.AIRPG_PAGE_FEEDBACK.showError(error);
                 setLocationEditStatus(`Failed to update location: ${error?.message || 'Unknown error'}`, 'error');
             } finally {
                 if (locationEditSaveBtn) {
@@ -34796,6 +35070,7 @@
                     throw new Error(data?.error || `HTTP ${response.status}`);
                 }
 
+                regionOwnershipEditor = window.CharacterPropertyUi.mountEditor(document.getElementById('regionEditOwnership'), 'region', data.region.id || regionId);
                 if (regionEditNameInput) {
                     regionEditNameInput.value = data.region.name || '';
                 }
@@ -34860,6 +35135,7 @@
         }
 
         function closeRegionEditModal() {
+            regionOwnershipEditor?.destroy(); regionOwnershipEditor = null;
             if (!regionEditModal) {
                 return;
             }
@@ -34975,6 +35251,7 @@
                     throw new Error(data?.error || `HTTP ${response.status}`);
                 }
 
+                await regionOwnershipEditor.save();
                 setRegionEditStatus('Region updated successfully.', 'success');
                 newExitOptionsCache = null;
                 newExitRegionsById = new Map();
@@ -34998,6 +35275,7 @@
                 closeRegionEditModal();
             } catch (error) {
                 console.warn('Failed to update region:', error);
+                window.AIRPG_PAGE_FEEDBACK.showError(error);
                 setRegionEditStatus(`Failed to update region: ${error?.message || 'Unknown error'}`, 'error');
             } finally {
                 if (regionEditSaveBtn) {
@@ -35872,8 +36150,15 @@
             const locationName = (typeof targetLocation.name === 'string' && targetLocation.name.trim())
                 ? targetLocation.name.trim()
                 : targetLocation.id;
+            let inspectedOwnership;
+            try {
+                const result = await window.QuestRewardPresentation.request(`/api/character-ownership/location/${encodeURIComponent(targetLocation.id)}`);
+                inspectedOwnership = result.ownership;
+            } catch (error) {
+                window.AIRPG_PAGE_FEEDBACK.showError(error); clearLocationMenuContext(); return;
+            }
             const confirmed = window.confirm(
-                `Delete location "${locationName}"?\n\nWarning: all items, NPCs, and exits at that location (to and from) will be deleted as well.\n\nParty NPCs at that location will be moved to your current location instead of deleted.`
+                `Delete location "${locationName}"?${inspectedOwnership.ownerCharacterId ? `\n\nDirect owner: ${window.CharacterPropertyUi.ownerLabel(inspectedOwnership)}. This explicitly destroys their property.` : ''}\n\nWarning: all items, NPCs, and exits at that location (to and from) will be deleted as well.\n\nParty NPCs at that location will be moved to your current location instead of deleted.`
             );
             if (!confirmed) {
                 clearLocationMenuContext();
@@ -35890,7 +36175,9 @@
 
             try {
                 const response = await fetch(`/api/locations/${encodeURIComponent(targetLocation.id)}`, {
-                    method: 'DELETE'
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(inspectedOwnership.ownerCharacterId ? { confirmOwnedDestruction: true } : {})
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok || !data?.success) {
@@ -35916,7 +36203,7 @@
                 );
             } catch (error) {
                 console.warn('Failed to delete location:', error);
-                alert(`Failed to delete location: ${error?.message || 'Unknown error'}`);
+                window.AIRPG_PAGE_FEEDBACK.showError(error);
             } finally {
                 if (overlayVisible) {
                     hideLocationOverlay();
@@ -39233,6 +39520,7 @@
                 factions: questEditRewardFactionRows ? new window.AIRPG_WIDGETS.ReaderRows(questEditRewardFactionRows) : null,
                 dispositions: questEditRewardNpcDispositionRows ? new window.AIRPG_WIDGETS.ReaderRows(questEditRewardNpcDispositionRows) : null,
                 benefits: questEditRewardBenefitsRows ? new window.AIRPG_WIDGETS.ReaderRows(questEditRewardBenefitsRows) : null,
+                largeItems: new window.AIRPG_WIDGETS.ReaderRows(document.getElementById('questEditLargeItemRows')),
                 objectives: questEditObjectives ? new window.AIRPG_WIDGETS.ReaderRows(questEditObjectives) : null
             };
             window.addEventListener('pagehide', event => {
@@ -39949,6 +40237,7 @@
                 if (questEditRewardBenefitsRows) {
                     questEditorRows.benefits.clear();
                 }
+                questEditorRows.largeItems.clear();
                 if (questEditObjectives) {
                     questEditorRows.objectives.clear();
                 }
@@ -40148,6 +40437,7 @@
                 const removeButton = createQuestRewardRemoveButton();
                 row.appendChild(removeButton);
                 questEditorRows.benefits.add(row, () => ({ kind: 'party-member', row, npcSelect, labelInput, roleInput, descriptionInput }), { removeButton, dispose: () => rowLifetime.abort() });
+                if (window.QuestRewardPresentation.isCommitted(questBeingEdited, reward)) { for (const control of row.querySelectorAll('input, select, button')) control.disabled = true; }
 
                 populateQuestNpcSelect(npcSelect, {
                     selectedId: targetId,
@@ -40202,9 +40492,10 @@
                 const appliedIds = new Set(Array.isArray(questBeingEdited?.appliedRewardBenefitIds)
                     ? questBeingEdited.appliedRewardBenefitIds
                     : []);
-                const identityLocked = Boolean(reward.id && appliedIds.has(reward.id));
+                const identityLocked = window.QuestRewardPresentation.isCommitted(questBeingEdited, reward);
                 if (identityLocked) {
                     routeSelect.disabled = true;
+                    labelInput.disabled = true; descriptionInput.disabled = true;
                     removeButton.disabled = true;
                     removeButton.title = 'Applied reward identity cannot be changed.';
                 }
@@ -40389,6 +40680,9 @@
                         addQuestPartyMemberRewardRow();
                     }
                     routeBenefits.forEach(entry => addQuestRouteKnowledgeRewardRow(entry));
+                    benefits.filter(entry => entry.type !== 'party-member' && !(entry.type === 'knowledge' && entry.subtype === 'route')).forEach(entry => window.QuestRewardEditor.addBenefitRow(questEditorRows.benefits, entry.type, entry, quest));
+                    questEditorRows.largeItems.clear();
+                    (quest.rewardLargeItems || []).forEach(entry => window.QuestRewardEditor.addLargeRow(questEditorRows.largeItems, entry, quest));
                 }
                 if (questEditRewardNotes) {
                     questEditRewardNotes.value = Array.isArray(quest.rewardNotes)
@@ -40556,7 +40850,7 @@
                     content.appendChild(objectiveSection);
                 }
 
-                if (rewardParts.length || rewardItems.length || rewardFactionReputation.length || rewardNpcDispositions.length || rewardBenefits.length || rewardNotes.length) {
+                if (rewardParts.length || rewardItems.length || rewardFactionReputation.length || rewardNpcDispositions.length || rewardBenefits.length || quest.rewardLargeItems?.length || rewardNotes.length) {
                     const rewardSection = document.createElement('div');
                     rewardSection.className = 'quest-rewards';
                     const heading = document.createElement('h4');
@@ -40637,11 +40931,15 @@
                                 item.append(document.createTextNode(' '), viewRouteButton);
                             }
                         } else {
-                            item.textContent = entry.type === 'party-member'
-                                ? `Party member: ${entry.label}${role}`
-                                : entry.label;
+                            item.textContent = window.QuestRewardPresentation.describeBenefit(entry, quest.rewardBenefitResults?.[entry.id]);
                         }
                         list.appendChild(item);
+                    });
+                    (quest.rewardLargeItems || []).forEach(reward => {
+                        const item = document.createElement('li');
+                        const delivery = Object.values(quest.largeItemDeliveries || {}).find(record => record.rewardId === reward.id);
+                        item.textContent = `Large item: ${reward.name}${reward.description ? ` — ${reward.description}` : ''} · ${delivery?.result?.display?.summary || (delivery?.status === 'pending' ? 'Delivery choice pending in Adventure' : delivery?.status || 'Choose delivery location on completion')}`;
+                        list.append(item);
                     });
                     rewardNotes.forEach(note => {
                         const item = document.createElement('li');
@@ -40976,7 +41274,7 @@
                         description: row.descriptionInput?.value?.trim() || null
                     };
                 }).filter(Boolean);
-                return [...partyBenefits, ...routeBenefits];
+                return [...partyBenefits, ...routeBenefits, ...ownedRows.filter(row => row.kind === 'typed').map(row => row.read())];
             };
 
             const gatherQuestRewardNotes = () => (
@@ -40984,6 +41282,9 @@
                     ? questEditRewardNotes.value.split(/\r?\n/).map(note => note.trim()).filter(Boolean)
                     : (Array.isArray(questBeingEdited?.rewardNotes) ? questBeingEdited.rewardNotes.slice() : [])
             );
+
+            questEditForm.querySelectorAll('[data-add-quest-benefit]').forEach(button => button.addEventListener('click', () => window.QuestRewardEditor.addBenefitRow(questEditorRows.benefits, button.dataset.addQuestBenefit, {}, questBeingEdited)));
+            document.getElementById('questEditAddLargeItem').addEventListener('click', () => window.QuestRewardEditor.addLargeRow(questEditorRows.largeItems, {}, questBeingEdited));
 
             if (questEditAddRewardItem) {
                 questEditAddRewardItem.addEventListener('click', (event) => {
@@ -41046,40 +41347,54 @@
                 questEditBackdrop.addEventListener('click', () => window.AIRPG_MODAL_STACK.requestDismiss(questEditModal, { reason: 'backdrop' }));
             }
 
+            let questEditSavePending = false;
             if (questEditForm) {
                 questEditForm.addEventListener('submit', async (event) => {
                     event.preventDefault();
-                    if (questDisplayDisposed) return;
+                    if (questDisplayDisposed || questEditSavePending) return;
                     if (!questBeingEdited || !questBeingEdited.id) {
                         window.alert('No quest selected to edit.');
                         return;
                     }
-                    const objectives = gatherObjectives();
-                    const payload = {
-                        questId: questBeingEdited.id,
-                        name: questEditName ? questEditName.value.trim() : questBeingEdited.name,
-                        giverName: questEditGiverName ? questEditGiverName.value.trim() : (questBeingEdited.giverName || questBeingEdited.giver || ''),
-                        paused: questEditPaused ? questEditPaused.checked : Boolean(questBeingEdited.paused),
-                        rewardClaimed: questEditRewardClaimed ? questEditRewardClaimed.checked : Boolean(questBeingEdited.rewardClaimed),
-                        description: questEditDescription ? questEditDescription.value : questBeingEdited.description,
-                        secretNotes: questEditSecretNotes ? questEditSecretNotes.value : questBeingEdited.secretNotes,
-                        rewardCurrency: questEditRewardCurrency ? Number(questEditRewardCurrency.value) : questBeingEdited.rewardCurrency,
-                        rewardItems: gatherQuestRewardItems(),
-                        rewardFactionReputation: gatherQuestFactionRewards(),
-                        rewardNpcDispositions: gatherQuestNpcDispositionRewards(),
-                        rewardBenefits: gatherQuestRewardBenefits(),
-                        rewardNotes: gatherQuestRewardNotes(),
-                        objectives
-                    };
-                    const rewardXpValue = questEditRewardXp ? questEditRewardXp.value.trim() : questBeingEdited.rewardXp;
-                    if (rewardXpValue !== '' && rewardXpValue != null) {
-                        payload.rewardXp = Number(rewardXpValue);
-                    }
-                    if (questEditRelativeLevel && !questEditRelativeLevel.disabled && questEditRelativeLevel.value.trim() !== '') {
-                        payload.relativeLevel = Number(questEditRelativeLevel.value.trim());
-                    }
-
+                    const editingQuest = questBeingEdited;
+                    questEditSavePending = true;
+                    window.AIRPG_MODAL_STACK.setPending(questEditModal, true);
+                    const saveButton = questEditForm.querySelector('button[type=submit]');
+                    if (saveButton) saveButton.disabled = true;
                     try {
+                        for (const row of [...questEditorRows.benefits.read().filter(row => row.kind === 'typed'), ...questEditorRows.largeItems.read()]) await row.prepare();
+                    } catch (error) {
+                        questEditSavePending = false; window.AIRPG_MODAL_STACK.setPending(questEditModal, false); if (saveButton) saveButton.disabled = false;
+                        window.AIRPG_PAGE_FEEDBACK.showError(error, { returnFocus: saveButton }); return;
+                    }
+                    if (questDisplayDisposed || questBeingEdited !== editingQuest) { questEditSavePending = false; window.AIRPG_MODAL_STACK.setPending(questEditModal, false); if (saveButton) saveButton.disabled = false; return; }
+                    try {
+                        const objectives = gatherObjectives();
+                        const payload = {
+                            questId: questBeingEdited.id,
+                            name: questEditName ? questEditName.value.trim() : questBeingEdited.name,
+                            giverName: questEditGiverName ? questEditGiverName.value.trim() : (questBeingEdited.giverName || questBeingEdited.giver || ''),
+                            paused: questEditPaused ? questEditPaused.checked : Boolean(questBeingEdited.paused),
+                            rewardClaimed: questEditRewardClaimed ? questEditRewardClaimed.checked : Boolean(questBeingEdited.rewardClaimed),
+                            description: questEditDescription ? questEditDescription.value : questBeingEdited.description,
+                            secretNotes: questEditSecretNotes ? questEditSecretNotes.value : questBeingEdited.secretNotes,
+                            rewardCurrency: questEditRewardCurrency ? Number(questEditRewardCurrency.value) : questBeingEdited.rewardCurrency,
+                            rewardItems: gatherQuestRewardItems(),
+                            rewardFactionReputation: gatherQuestFactionRewards(),
+                            rewardNpcDispositions: gatherQuestNpcDispositionRewards(),
+                            rewardBenefits: gatherQuestRewardBenefits(),
+                            rewardLargeItems: questEditorRows.largeItems.read().map(row => row.read()),
+                            rewardNotes: gatherQuestRewardNotes(),
+                            objectives
+                        };
+                        const rewardXpValue = questEditRewardXp ? questEditRewardXp.value.trim() : questBeingEdited.rewardXp;
+                        if (rewardXpValue !== '' && rewardXpValue != null) {
+                            payload.rewardXp = Number(rewardXpValue);
+                        }
+                        if (questEditRelativeLevel && !questEditRelativeLevel.disabled && questEditRelativeLevel.value.trim() !== '') {
+                            payload.relativeLevel = Number(questEditRelativeLevel.value.trim());
+                        }
+
                         const response = await fetch('/api/quest/edit', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -41098,7 +41413,7 @@
                         if (questDisplayDisposed) return;
                         console.error('Failed to edit quest:', error);
                         window.AIRPG_PAGE_FEEDBACK.showError(error, { returnFocus: questEditName });
-                    }
+                    } finally { questEditSavePending = false; window.AIRPG_MODAL_STACK.setPending(questEditModal, false); if (saveButton) saveButton.disabled = false; }
                 });
             }
         }

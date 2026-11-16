@@ -10,7 +10,7 @@
 {% for role in mainQuestFull.roles %}    <role><key>{{ role.key }}</key><description>{{ role.description }}</description>{% if role.boundTo %}<boundTo>{{ role.boundTo.type }}: {{ role.boundTo.name or role.boundTo.id }}</boundTo>{% else %}<boundTo>unbound</boundTo>{% endif %}</role>
 {% endfor %}  </roles>{% endif %}
   <stages count="{{ mainQuestFull.stageCount }}">
-{% for stage in mainQuestFull.stages %}    <stage number="{{ stage.number }}" status="{{ stage.status }}"{% if stage.isCurrent %} current="true"{% endif %}>
+{% for stage in mainQuestFull.stages %}    <stage number="{{ stage.number }}" status="{{ stage.status }}"{% if stage.isCurrent %} current="true"{% endif %}{% if stage.heroJourneyBeat %} heroJourneyBeat="{{ stage.heroJourneyBeat.name }}"{% endif %}>
       <title>{{ stage.title }}</title>
       <outline>{{ stage.outline }}</outline>
       <exitCondition>{{ stage.exitCondition }}</exitCondition>

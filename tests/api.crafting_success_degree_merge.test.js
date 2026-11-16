@@ -104,6 +104,45 @@ const baseOutcomeXml = `
   </craftingResults>
 </response>`;
 
+test('salvage outputs bind each result to an explicitly selected source tier', async () => {
+    const { parseCraftingResultsResponse, restore } = loadParseCraftingResultsResponse();
+    const salvageSourceGroups = [{ id: 'salvage_group_1', level: 2 }, { id: 'salvage_group_2', level: 12 }];
+    const xml = groups => `<response><craftingResults><result><level>success</level><itemsConsumed/><itemsRecovered>${groups.map(group => `<item><name>Iron bar</name><count>1</count><rarity>Common</rarity>${group}</item>`).join('')}</itemsRecovered><timeTaken>10 minutes</timeTaken></result></craftingResults></response>`;
+    try {
+        const result = (await parseCraftingResultsResponse(xml(['<sourceGroupId>salvage_group_2</sourceGroupId>', '<sourceGroupId>salvage_group_1</sourceGroupId>']), { salvageSourceGroups })).get('success');
+        assert.deepEqual(Array.from(result.itemsRecovered, item => item.level), [12, 2]);
+        for (const group of ['', '<sourceGroupId/>', '<sourceGroupId> </sourceGroupId>', '<sourceGroupId>unknown</sourceGroupId>', '<sourceGroupId><id>salvage_group_1</id></sourceGroupId>', '<sourceGroupId>salvage_group_1</sourceGroupId><sourceGroupId>salvage_group_2</sourceGroupId>']) {
+            await assert.rejects(parseCraftingResultsResponse(xml([group]), { salvageSourceGroups }), /itemsRecovered\.item\[0\]\.sourceGroupId/);
+        }
+    } finally { restore(); }
+});
+
+test('batch salvage degree outputs never inherit fields positionally from another output', async () => {
+    const { parseCraftingResultsResponse, restore } = loadParseCraftingResultsResponse();
+    const salvageSourceGroups = [{ id: 'salvage_group_1', level: 2 }, { id: 'salvage_group_2', level: 12 }];
+    const output = (group, name, rarity) => `<item><sourceGroupId>${group}</sourceGroupId>${name ? `<name>${name}</name>` : ''}${rarity ? `<rarity>${rarity}</rarity>` : ''}<count>1</count></item>`;
+    const wrap = (level, contents) => `<response><craftingResults><result><level>${level}</level>${contents}</result></craftingResults></response>`;
+    const base = wrap('success', `<itemsConsumed/><itemsRecovered>${output('salvage_group_1', 'Low ore', 'Common')}${output('salvage_group_2', 'High ore', 'Rare')}</itemsRecovered><timeTaken>10 minutes</timeTaken>`);
+    const options = { baseOutcomeXml: base, salvageSourceGroups };
+    try {
+        const reordered = wrap('critical_success', `<itemsConsumed><item><thingId>source_1</thingId><quantity>1</quantity></item></itemsConsumed><itemsRecovered>${output('salvage_group_2', 'High ore', 'Rare')}${output('salvage_group_1', 'Low ore', 'Common')}</itemsRecovered>`);
+        const result = (await parseCraftingResultsResponse(reordered, options)).get('critical_success');
+        assert.deepEqual(Array.from(result.itemsRecovered, item => [item.name, item.rarity, item.level]), [['High ore', 'rare', 12], ['Low ore', 'common', 2]]);
+        const partials = [
+            output('salvage_group_2', '', ''),
+            output('salvage_group_2', 'High ore', ''),
+            output('salvage_group_2', 'First high', 'Rare') + output('salvage_group_2', '', '')
+        ];
+        for (const outputs of partials) {
+            const degree = wrap('critical_success', `<itemsConsumed><item><thingId>source_1</thingId><quantity>1</quantity></item></itemsConsumed><itemsRecovered>${outputs}</itemsRecovered>`);
+            await assert.rejects(parseCraftingResultsResponse(degree, options), /name|rarity/i);
+        }
+        const omitted = wrap('critical_success', '<itemsConsumed><item><thingId>source_1</thingId><quantity>1</quantity></item></itemsConsumed>');
+        const inherited = (await parseCraftingResultsResponse(omitted, options)).get('critical_success');
+        assert.deepEqual(Array.from(inherited.itemsRecovered, item => [item.name, item.level]), [['Low ore', 2], ['High ore', 12]]);
+    } finally { restore(); }
+});
+
 test('craft result XML preserves selected source IDs, quantities and output stack counts', async () => {
     const { parseCraftingResultsResponse, restore } = loadParseCraftingResultsResponse();
     try {

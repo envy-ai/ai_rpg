@@ -1,0 +1,7 @@
+# QuestRewardResults
+
+One strict version-1 projection codec is shared by receipt-backed quest benefits. `normalize(record,expected)` validates a detached record and optional expected `benefitId,type,questId,actorId,requestFingerprint`. `normalizeMap(value,{questId?,actorId?,benefits?})` validates stable map keys and associated benefit types. Only an omitted legacy map becomes empty; present non-maps reject. `set(quest,record)` installs an immutable matching projection; `get(quest,benefitId)` returns a detached validated copy.
+
+Every record contains `version:1,benefitId,type,questId,actorId,requestFingerprint,operation:{domain,operationId},outcome,display`. Common outcomes are `applied` and `already-satisfied`. Display requires `label` and `summary`, with optional `domainOutcome` and typed refresh metadata. Technique display owns historical technique/discipline names and IDs, access/learning/catalogue flags and before/after revisions. Favor/service display supports qualified provider, favor ID/name and recipient. Property display supports property kind/ID/name and recipient. Unknown populated fields reject.
+
+This map is an immutable fulfillment/presentation snapshot, never an ownership/access or upgrade journal. Domain services must lookup their authoritative receipts before live eligibility checks and repair missing projections before recording applied benefit IDs. Clearing a map cannot undo a domain receipt or authorize replay.

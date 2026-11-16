@@ -7,3 +7,5 @@ Ability IDs use `actorId:abilityId`; the actor registry and that exact persisted
 Writes call `Player.updateAbilityImage` or `TechniqueService.setIcon` / `setDisciplineIcon`. Neither rewrites mechanical records, personal revisions, catalogue revisions, or pinned equipment. The shared server image job path additionally checks its runtime generation before attachment and validates action-icon attachment before reporting completion. No automatic image generation is performed by this module.
 
 Discipline facades read the current canonical name/description and independent `disciplineIcons` metadata. Renaming a discipline preserves its existing artwork and prompt until an explicit regeneration or upload; an edited final prompt remains a presentation write.
+
+Favors also use this adapter. Existing faction favors retain their bare favor ID. Individual favors use `individual:providerCharacterId:favorId`, validate that exact provider tuple and pin the technique catalogue's native world epoch so a reload invalidates pending writes. Their facade reads the live provider name or retained identity snapshot and updates only native catalogue image metadata.

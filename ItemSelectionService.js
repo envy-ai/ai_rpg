@@ -110,4 +110,5 @@ class ItemSelectionService {
     }
 }
 
-module.exports = ItemSelectionService;
+if (typeof module !== 'undefined' && module.exports) module.exports = ItemSelectionService;
+else if (typeof window !== 'undefined') window.ItemSelectionService = ItemSelectionService;

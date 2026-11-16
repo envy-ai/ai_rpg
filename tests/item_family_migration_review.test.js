@@ -386,3 +386,81 @@ test('signed review permits timestamp-only changes to eligible and skipped recor
     const forged = structuredClone(draft); forged.source.members[0].thing.description = 'Forged source.';
     assert.throws(() => Migration.rebasePresentationChanges(forged, current), /fingerprint|snapshot/i);
 });
+
+test('saved review rebases checked anchor initialization and repricing while preserving choices', () => {
+    const Globals = require('../Globals.js');
+    const oldConfig = Globals.config;
+    Globals.config = { formulas: { items: { value: 'base_price * (5 + level) / (5 + base_level)' } } };
+    try {
+        const family = { id: 'itemfamily_bound', name: 'Bound Lamp', minimumRarity: rarity, maximumRarity: rarity,
+            rarities: [rarity], variants: [{ name: 'Bound Lamp', rarity, itemOrScenery: 'item', description: 'A lamp.', value: 100, unscaledAttributeBonuses: [] }] };
+        const bound = new Thing({ id: 'bound_review', name: family.name, description: 'A lamp.', thingType: 'item', rarity, level: 5,
+            unscaledAttributeBonuses: [], metadata: { itemFamilyId: family.id, value: 100 } }).toJSON();
+        const make = (id, bonus) => new Thing({ id, name: 'Conflicting Lamp', description: 'A lamp.', thingType: 'item', rarity, level: 2,
+            attributeBonuses: [{ attribute: 'strength', bonus }], unscaledAttributeBonuses: [{ attribute: 'strength', bonus }] }).toJSON();
+        const records = [bound, make('review_one', 1), make('review_two', 2)];
+        const options = { things: records, families: [family], rarityDefinitions: rarities,
+            resolveHolder: () => ({ type: 'player', id: 'player' }), gameEpoch: 1, sourceSaveFingerprint: null };
+        options.sourceSaveFingerprint = Migration.audit({ ...options, gameEpoch: null }).sourceFingerprint;
+        let draft = Migration.createDraft(Migration.audit(options));
+        const group = draft.groups.find(entry => entry.members.some(member => member.thingId === 'review_one'));
+        draft = Migration.setKeeper(draft, group.groupId, 'review_one');
+        draft = Migration.setLock(draft, 'review_two', true);
+        const [batch] = Migration.planRenameBatches(draft);
+        draft = Migration.applyRenameResponse(draft, batch, '<itemRenames><item><thingId>review_two</thingId><name>Distinct Lamp</name></item></itemRenames>');
+        const member = draft.groups.find(entry => entry.groupId === group.groupId).members.find(entry => entry.thingId === 'review_two');
+        member.designFingerprint = 'legacy-design-fingerprint';
+        const candidate = draft.renameCandidates.find(entry => entry.thingId === 'review_two');
+        candidate.contextFingerprint = require('node:crypto').createHash('sha256').update(JSON.stringify({ designFingerprint: member.designFingerprint, locked: member.locked, thingId: member.thingId })).digest('hex');
+        const attempts = candidate.attempts;
+        const anchoredFamily = { ...family, valueAnchors: { [rarity]: { basePrice: 100, baseLevel: 5 } } };
+        const updated = structuredClone(records);
+        updated[0].metadata.itemValueAnchor = { basePrice: 100, baseLevel: 5 };
+        const current = Migration.audit({ ...options, things: updated, families: [anchoredFamily] });
+        const rebased = Migration.rebasePresentationChanges(draft, current);
+        assert.equal(rebased.groups.find(entry => entry.groupId === group.groupId).keeperThingId, 'review_one');
+        assert.ok(rebased.groups.find(entry => entry.groupId === group.groupId).members.find(entry => entry.thingId === 'review_two').locked);
+        assert.equal(rebased.renameCandidates.find(entry => entry.thingId === 'review_two').proposedName, 'Distinct Lamp');
+        assert.equal(rebased.renameCandidates.find(entry => entry.thingId === 'review_two').attempts, attempts);
+        Globals.config = { formulas: { items: { value: 'base_price * 2' } } };
+        const repriced = structuredClone(updated); repriced[0].metadata.value = 200;
+        const savedOptions = { ...options, things: updated, families: [anchoredFamily], sourceSaveFingerprint: null };
+        savedOptions.sourceSaveFingerprint = Migration.audit({ ...savedOptions, gameEpoch: null }).sourceFingerprint;
+        let savedDraft = Migration.createDraft(Migration.audit(savedOptions));
+        savedDraft = Migration.setKeeper(savedDraft, group.groupId, 'review_one');
+        const repricedDraft = Migration.rebasePresentationChanges(savedDraft, Migration.audit({ ...savedOptions, things: repriced }));
+        assert.equal(repricedDraft.groups.find(entry => entry.groupId === group.groupId).keeperThingId, 'review_one');
+        const changed = structuredClone(updated); changed[0].description = 'Changed mechanics.';
+        assert.throws(() => Migration.rebasePresentationChanges(draft, Migration.audit({ ...options, things: changed, families: [anchoredFamily] })), /changed|stale/i);
+    } finally { Globals.config = oldConfig; }
+});
+
+for (const order of ['description-first', 'price-first']) test(`saved review permits ${order} presentation completion with checked repricing`, () => {
+    const Globals = require('../Globals.js');
+    const oldConfig = Globals.config;
+    Globals.config = { formulas: { items: { value: 'base_price * (5 + level) / (5 + base_level)' } } };
+    try {
+        const [family] = ItemCatalogue.commitFamilies([{ name: 'Mixed Lamp', minimumRarity: rarity, maximumRarity: rarity,
+            rarities: [rarity], variants: [{ name: 'Mixed Lamp', rarity, itemOrScenery: 'item', description: 'A lamp.', value: 100, unscaledAttributeBonuses: [] }],
+            valueAnchors: { [rarity]: { basePrice: 100, baseLevel: 5 } } }]);
+        const bound = new Thing({ id: 'mixed_bound', name: family.name, description: 'A lamp.', thingType: 'item', rarity, level: 5,
+            unscaledAttributeBonuses: [], metadata: { itemFamilyId: family.id, value: 100, itemValueAnchor: { basePrice: 100, baseLevel: 5 } } });
+        bound.metadata = { ...bound.metadata, itemReuseFingerprint: require('node:crypto').createHash('sha256').update(JSON.stringify(ItemCatalogue.blueprintFrom(bound))).digest('hex') };
+        const make = (id, bonus) => new Thing({ id, name: 'Review Device', description: 'A device.', thingType: 'item', rarity, level: 2,
+            attributeBonuses: [{ attribute: 'strength', bonus }], unscaledAttributeBonuses: [{ attribute: 'strength', bonus }] });
+        const things = [bound, make('mixed_one', 1), make('mixed_two', 2)];
+        const options = { things, rarityDefinitions: rarities, resolveHolder: () => ({ type: 'player', id: 'player' }), gameEpoch: 1, sourceSaveFingerprint: null };
+        options.sourceSaveFingerprint = Migration.audit({ ...options, gameEpoch: null }).sourceFingerprint;
+        let draft = Migration.createDraft(Migration.audit(options));
+        const group = draft.groups.find(entry => entry.members.some(member => member.thingId === 'mixed_one'));
+        draft = Migration.setKeeper(draft, group.groupId, 'mixed_one');
+        const reprice = () => ItemCatalogue.initializeValueAnchors(things, { config: { formulas: { items: { value: 'base_price * 2' } } } });
+        Globals.config = { formulas: { items: { value: 'base_price * 2' } } };
+        if (order === 'description-first') { bound.shortDescription = 'A small lamp.'; reprice(); }
+        else { reprice(); bound.shortDescription = 'A small lamp.'; }
+        const rebased = Migration.rebasePresentationChanges(draft, Migration.audit(options));
+        assert.equal(rebased.groups.find(entry => entry.groupId === group.groupId).keeperThingId, 'mixed_one');
+        assert.equal(bound.metadata.value, 200);
+        assert.equal(bound.shortDescription, 'A small lamp.');
+    } finally { Globals.config = oldConfig; }
+});

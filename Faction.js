@@ -1,4 +1,5 @@
 const IdGenerator = require('./IdGenerator.js');
+const FavorIdentityRegistry = require('./FavorIdentityRegistry.js');
 const { normalizeFavorList, cloneFavor } = require('./FactionFavor.js');
 
 class Faction {
@@ -236,6 +237,7 @@ class Faction {
     this.#lastUpdated = this.#createdAt;
 
     if (register) {
+      FavorIdentityRegistry.replaceProvider('faction', this.#id, this.#favors);
       Faction.#indexById.set(this.#id, this);
       Faction.#indexByName.set(this.#name.toLowerCase(), this);
     }
@@ -336,11 +338,21 @@ class Faction {
     this.#lastUpdated = new Date().toISOString();
   }
 
+  #reconcileRemovedFavorAccess(nextFavors) {
+    const ids = new Set(nextFavors.map(favor => favor.id));
+    const removed = this.#favors.filter(favor => !ids.has(favor.id));
+    if (!removed.length) return;
+    for (const actor of require('./Player.js').getAll()) for (const favor of removed) { actor.removeFactionFavorGrant(favor.id); actor.removeFavorUsage(favor.id); }
+  }
+
   set favors(value) {
-    this.#favors = normalizeFavorList(value, {
+    const favors = normalizeFavorList(value, {
       tiers: this.#reputationTiers,
       factionName: this.#name
     });
+    FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
+    this.#reconcileRemovedFavorAccess(favors);
+    this.#favors = favors;
     this.#lastUpdated = new Date().toISOString();
   }
 
@@ -348,7 +360,9 @@ class Faction {
   setReputationTiersAndFavors(tiersValue, favorsValue) {
     const tiers = Faction.#normalizeReputationTiers(tiersValue);
     const favors = normalizeFavorList(favorsValue, { tiers, factionName: this.#name });
+    FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
     this.#reputationTiers = tiers;
+    this.#reconcileRemovedFavorAccess(favors);
     this.#favors = favors;
     this.#lastUpdated = new Date().toISOString();
   }
@@ -377,7 +391,10 @@ class Faction {
     if (Object.prototype.hasOwnProperty.call(updates, 'cooldown')) {
       delete next[index].cooldownMinutes;
     }
-    this.#favors = normalizeFavorList(next, { tiers: this.#reputationTiers, factionName: this.#name });
+    const favors = normalizeFavorList(next, { tiers: this.#reputationTiers, factionName: this.#name });
+    FavorIdentityRegistry.replaceProvider('faction', this.#id, favors);
+    this.#reconcileRemovedFavorAccess(favors);
+    this.#favors = favors;
     this.#lastUpdated = new Date().toISOString();
     return cloneFavor(this.#favors[index]);
   }
@@ -388,6 +405,8 @@ class Faction {
       return false;
     }
     this.#favors.splice(index, 1);
+    FavorIdentityRegistry.retire(favorId);
+    for (const actor of require('./Player.js').getAll()) { actor.removeFactionFavorGrant(favorId); actor.removeFavorUsage(favorId); }
     this.#lastUpdated = new Date().toISOString();
     return true;
   }
@@ -553,13 +572,11 @@ class Faction {
     if (typeof favorId !== 'string' || !favorId.trim()) {
       return null;
     }
-    const normalizedId = favorId.trim();
-    for (const faction of Faction.#indexById.values()) {
-      const favor = faction.getFavor(normalizedId);
-      if (favor) {
-        return { faction, favor };
-      }
-    }
+    const identity = FavorIdentityRegistry.get(favorId.trim());
+    if (!identity || identity.providerKind !== 'faction') return null;
+    const faction = Faction.getById(identity.providerId);
+    const favor = faction?.getFavor(favorId.trim());
+    if (favor) return { faction, favor };
     return null;
   }
 
@@ -572,12 +589,15 @@ class Faction {
     if (!faction) {
       return false;
     }
+    FavorIdentityRegistry.retireProvider('faction', faction.id);
+    for (const actor of require('./Player.js').getAll()) for (const favor of faction.favors) { actor.removeFactionFavorGrant(favor.id); actor.removeFavorUsage(favor.id); }
     Faction.#indexById.delete(faction.id);
     Faction.#indexByName.delete(faction.name.toLowerCase());
     return true;
   }
 
   static clear() {
+    for (const id of Faction.#indexById.keys()) FavorIdentityRegistry.retireProvider('faction', id);
     Faction.#indexById.clear();
     Faction.#indexByName.clear();
   }

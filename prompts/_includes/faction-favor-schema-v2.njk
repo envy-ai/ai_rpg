@@ -1,0 +1,27 @@
+    <favors>
+      <favor>
+        <name>Favor Name</name>
+        <shortDescription>One sentence.</shortDescription>
+        <description>Two or three sentences.</description>
+        <availability>
+          <kind>reputation|quest-grant (preserve quest-grant only when replacing an existing quest-grant favor)</kind>
+          <minThreshold>Reputation only: exact positive tier threshold. Omit this element for quest-grant.</minThreshold>
+        </availability>
+        <cooldown>3 days</cooldown>
+        <requiresTarget>true|false</requiresTarget>
+        <targetPrompt>Hint for the target, or empty.</targetPrompt>
+        <presence>anywhere|faction-presence</presence>
+        <effect>
+          <type>none|{% for effect in favorEffectTypes %}{{ effect.type }}{% if not loop.last %}|{% endif %}{% endfor %}</type>
+          <itemName>grant-item only</itemName>
+          <itemDescription>grant-item only</itemDescription>
+          <contentsSource>grant-item only: target to fill a container with the player's requested item, or empty</contentsSource>
+          <amount>grant-currency, or refill-item with mode amount only</amount>
+          <magnitude>heal only: small|medium|large|all</magnitude>
+          <mode>refill-item only: full|amount</mode>
+          <needBars>
+            <needBar><name>restore-needs only, e.g. Rest</name><percentage>100</percentage></needBar>
+          </needBars>
+        </effect>
+      </favor>
+    </favors>

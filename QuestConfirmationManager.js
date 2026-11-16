@@ -1,6 +1,7 @@
 const IdGenerator = require('./IdGenerator.js');
 const Player = require('./Player.js');
 const Quest = require('./Quest.js');
+const QuestRewardPreview = require('./QuestRewardPreview.js');
 const { resolveQuestDispositionRewardDelta } = require('./quest_disposition_reward_delta.js');
 
 class QuestConfirmationManager {
@@ -34,6 +35,8 @@ class QuestConfirmationManager {
             originLocationLevel: questCandidate.originLocationLevel,
             relativeLevel: questCandidate.relativeLevel,
             level: questCandidate.level,
+            rewardBenefits: questCandidate.rewardBenefits,
+            rewardLargeItems: questCandidate.rewardLargeItems,
             rewardXp: questCandidate.rewardXp });
         const confirmationId = IdGenerator.nextSequential('quest_offer');
         const record = {
@@ -204,7 +207,8 @@ class QuestConfirmationManager {
             }
             const preview = this.#normalizeQuestPayload({ ...(raw.preview || quest),
                 originLocationLevel: quest.originLocationLevel, relativeLevel: quest.relativeLevel,
-                level: quest.level, rewardXp: quest.rewardXp });
+                level: quest.level, rewardXp: quest.rewardXp,
+                rewardBenefits: quest.rewardBenefits, rewardLargeItems: quest.rewardLargeItems });
             const createdAt = this.#requiredString(raw.createdAt, `Saved quest confirmation "${confirmationId}" is missing createdAt.`);
             if (Number.isNaN(Date.parse(createdAt))) {
                 throw new Error(`Saved quest confirmation "${confirmationId}" has an invalid createdAt timestamp.`);
@@ -289,8 +293,13 @@ class QuestConfirmationManager {
         candidate.rewardFactionReputation = candidate.rewardFactionReputation && typeof candidate.rewardFactionReputation === 'object'
             ? candidate.rewardFactionReputation : {};
         candidate.rewardNpcDispositions = Array.isArray(candidate.rewardNpcDispositions) ? candidate.rewardNpcDispositions : [];
-        candidate.rewardBenefits = Array.isArray(candidate.rewardBenefits) ? candidate.rewardBenefits : [];
-        candidate.rewardNotes = Array.isArray(candidate.rewardNotes) ? candidate.rewardNotes : [];
+        candidate.rewardBenefits = Quest.normalizeRewardBenefits(candidate.rewardBenefits);
+        candidate.rewardNotes = Quest.normalizeRewardNotes(candidate.rewardNotes);
+        candidate.rewardLargeItems = Quest.normalizeRewardLargeItems(candidate.rewardLargeItems);
+        candidate.rewardBenefitResults = Quest.normalizeRewardBenefitResults(candidate.rewardBenefitResults,
+            { questId: candidate.id, benefits: candidate.rewardBenefits });
+        candidate.largeItemDeliveries = Quest.normalizeLargeItemDeliveries(candidate.largeItemDeliveries,
+            { questId: candidate.id, rewardLargeItems: candidate.rewardLargeItems });
         return candidate;
     }
 
@@ -353,27 +362,8 @@ class QuestConfirmationManager {
             })
             : Object.entries(quest.rewardFactionReputation || {}).map(([name, points]) => ({ name, points: Number(points) }))
                 .filter(entry => entry.name && Number.isFinite(entry.points) && entry.points !== 0);
-        const rewardBenefits = mapArray(quest.rewardBenefits, entry => {
-            const id = safeString(entry?.id);
-            const type = safeString(entry?.type);
-            const targetId = safeString(entry?.targetId);
-            const label = safeString(entry?.label);
-            if (!id || !type || !targetId || !label) return null;
-            if (type === 'knowledge') {
-                const subtype = safeString(entry.subtype);
-                const sourceLocationId = safeString(entry.sourceLocationId);
-                const destinationLocationId = safeString(entry.destinationLocationId);
-                return subtype === 'route' && sourceLocationId && destinationLocationId
-                    ? {
-                        id, type, subtype, targetId, sourceLocationId, destinationLocationId, label,
-                        sourceLocationName: safeString(entry.sourceLocationName) || sourceLocationId,
-                        destinationLocationName: safeString(entry.destinationLocationName) || destinationLocationId,
-                        description: safeString(entry.description) || null
-                    }
-                    : null;
-            }
-            return { id, type, targetId, label, description: safeString(entry.description) || null, role: safeString(entry.role) || null };
-        });
+        const rewardBenefits = (quest.rewardBenefits || []).map(QuestRewardPreview.benefit);
+        const rewardLargeItems = (quest.rewardLargeItems || []).map(QuestRewardPreview.largeItem);
         return {
             id: safeString(quest.id),
             ...Quest.normalizeLevelData(quest),
@@ -387,6 +377,7 @@ class QuestConfirmationManager {
             rewardFactionReputation,
             rewardNpcDispositions,
             rewardBenefits,
+            rewardLargeItems,
             rewardNotes: mapArray(quest.rewardNotes, entry => safeString(entry) || null),
             objectives
         };

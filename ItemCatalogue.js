@@ -160,7 +160,7 @@ class ItemCatalogue {
   static familyFingerprint(family) {
     if (!family || typeof family !== 'object') throw new Error('Item family fingerprint requires a family.');
     return this.#key({ id: family.id, name: family.name, rarities: family.rarities,
-      variants: family.variants });
+      variants: family.variants, ...(family.valueAnchors ? { valueAnchors: family.valueAnchors } : {}) });
   }
   static validateFamilyData(family, { requireId = true } = {}) {
     const fail = message => { throw new Error(`itemCatalogue.families: ${message}`); };
@@ -179,6 +179,13 @@ class ItemCatalogue {
     }
     if (family.minimumRarity !== family.rarities[0] || family.maximumRarity !== family.rarities[family.rarities.length - 1]) fail('minimumRarity and maximumRarity must match the ends of the saved rarity range.');
     if (!Array.isArray(family.variants) || family.variants.length !== family.rarities.length) fail('variants must contain exactly one item for every saved rarity.');
+    if (family.valueAnchors !== undefined) {
+      if (!family.valueAnchors || typeof family.valueAnchors !== 'object' || Array.isArray(family.valueAnchors)) fail('valueAnchors must be a rarity-keyed object of observed price/level anchors.');
+      for (const [rarity, anchor] of Object.entries(family.valueAnchors)) {
+        if (!family.rarities.includes(rarity)) fail(`valueAnchors.${rarity} must refer to a saved rarity tier.`);
+        require('./utils/item-value-formula.js').normalizeItemValueAnchor(anchor, `itemCatalogue.families.${family.name}.valueAnchors.${rarity}`);
+      }
+    }
     if (family.imageByRarity !== undefined) {
       if (!family.imageByRarity || typeof family.imageByRarity !== 'object' || Array.isArray(family.imageByRarity)) {
         fail('imageByRarity must be a rarity-keyed object.');
@@ -236,6 +243,11 @@ class ItemCatalogue {
           throw new Error(`Item family "${family.name}" has incompatible simultaneous extensions; combine the missing tiers before commit.`);
         }
         const originalByRarity = new Map(original.variants.map(variant => [variant.rarity, variant]));
+        for (const [rarity, anchor] of Object.entries(original.valueAnchors || {})) {
+          if (this.#key(family.valueAnchors?.[rarity]) !== this.#key(anchor)) {
+            throw new Error(`Item family "${family.name}" valueAnchors.${rarity} is immutable; preserve its original observed price and level.`);
+          }
+        }
         for (const [rarity, variant] of originalByRarity) {
           const proposed = family.variants.find(entry => entry.rarity === rarity);
           if (!proposed || this.#key(proposed) !== this.#key(variant)) {
@@ -267,6 +279,50 @@ class ItemCatalogue {
     });
     for (const family of prepared) this.#families.set(family.id, family);
     return prepared.map(clone);
+  }
+  static prepareValueAnchors(things, { config = require('./Globals.js').config } = {}) {
+    const values = things instanceof Map ? [...things.values()] : [...things];
+    const service = require('./ItemValueService.js');
+    const byFamily = new Map();
+    for (const thing of values) {
+      const familyId = thing.thingType === 'item' ? thing.metadata?.itemFamilyId : null;
+      if (!familyId) continue;
+      if (!byFamily.has(familyId)) byFamily.set(familyId, []);
+      byFamily.get(familyId).push(thing);
+    }
+    const preparedFamilies = this.getFamilies().map(family => service.withFamilyAnchors(family,
+      byFamily.get(family.id) || []));
+    const familiesById = new Map(preparedFamilies.map(family => [family.id, family]));
+    const updates = [];
+    for (const family of preparedFamilies) this.validateFamilyData(family);
+    for (const thing of values) {
+      const anchor = familiesById.get(thing.metadata?.itemFamilyId)?.valueAnchors?.[String(thing.rarity).toLowerCase()];
+      if (!anchor || !Number.isSafeInteger(thing.level) || thing.level < 1) continue;
+      service.applyAnchor({ level: thing.level, metadata: thing.metadata }, anchor, config);
+      updates.push({ thing, anchor });
+    }
+    const generation = this.#generation;
+    return { commit: () => {
+      if (generation !== this.#generation) throw new Error('Item value initialization cannot commit after the game changed; prepare anchors for the current world.');
+      for (const family of preparedFamilies) this.#families.set(family.id, clone(family));
+      for (const { thing, anchor } of updates) thing.setItemValueAnchor(anchor, config);
+      return updates.length;
+    } };
+  }
+  static initializeValueAnchors(things, options = {}) {
+    return this.prepareValueAnchors(things, options).commit();
+  }
+  static publishValueAnchor(familyId, rarity, anchor) {
+    const family = this.getFamilyById(familyId);
+    if (!family || !family.rarities.includes(rarity)) throw new Error(`thing.metadata.itemFamilyId ${familyId} has no ${rarity} tier for its price anchor; preserve its canonical binding.`);
+    const normalized = require('./utils/item-value-formula.js').normalizeItemValueAnchor(anchor);
+    if (family.valueAnchors?.[rarity]) {
+      if (this.#key(family.valueAnchors[rarity]) !== this.#key(normalized)) throw new Error(`thing.metadata.itemValueAnchor conflicts with family ${familyId} ${rarity}; preserve the saved family anchor.`);
+      return;
+    }
+    const next = { ...family, valueAnchors: { ...(family.valueAnchors || {}), [rarity]: normalized } };
+    this.validateFamilyData(next);
+    this.#families.set(familyId, next);
   }
   static rollbackFamilyCommit(committed, previousFamilies = []) {
     if (!Array.isArray(committed) || !Array.isArray(previousFamilies)) throw new TypeError('Family rollback requires committed and previous family arrays.');

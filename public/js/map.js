@@ -422,7 +422,7 @@ function renderMap(region, options = {}) {
 
   const titleEl = document.getElementById('mapTitle');
   if (titleEl) {
-    titleEl.textContent = region.regionName || 'Region Map';
+    titleEl.textContent = window.CharacterPropertyUi.mapLabel(region.regionName || 'Region Map', region.characterOwnership);
   }
 
   const cy = ensureCytoscape(container);
@@ -448,6 +448,7 @@ function renderMap(region, options = {}) {
     });
   }
 
+  window.CharacterPropertyUi.bindMapOwnership(cy, getRegionGraphHost(container));
   const locationIdSet = new Set((region.locations || []).map(loc => loc.id));
   const vehicleOverlayNodes = [];
   const vehicleOverlayTargets = new Set();
@@ -462,7 +463,10 @@ function renderMap(region, options = {}) {
   const nodes = region.locations.map(loc => {
     const data = {
       id: loc.id,
-      label: loc.name,
+      name: loc.name,
+      label: window.CharacterPropertyUi.mapLabel(loc.name, loc.characterOwnership),
+      characterOwnership: loc.characterOwnership,
+      regionCharacterOwnership: loc.regionCharacterOwnership,
       isStub: Boolean(loc.isStub),
       visited: Boolean(loc.visited),
       isVehicle: Boolean(loc.isVehicle),
@@ -1224,15 +1228,17 @@ function renderMap(region, options = {}) {
     return result.stub;
   };
 
-  const deleteStub = async (stubId) => {
+  const deleteStub = async (stubId, { confirmOwnedDestruction = false } = {}) => {
     const response = await fetch(`/api/stubs/${encodeURIComponent(stubId)}`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId: window.AIRPG_CLIENT_ID || null })
+      body: JSON.stringify({ clientId: window.AIRPG_CLIENT_ID || null, ...(confirmOwnedDestruction ? { confirmOwnedDestruction: true } : {}) })
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || !result?.success) {
-      throw new Error(result?.error || `Failed to delete stub '${stubId}'`);
+      const error = new Error(result?.error || `Failed to delete stub '${stubId}'`);
+      if (result?.stack) error.stack = result.stack;
+      throw error;
     }
     return result;
   };
@@ -1474,21 +1480,30 @@ function renderMap(region, options = {}) {
       try {
         const info = await fetchStubInfo(stubId);
         const npcList = Array.isArray(info?.npcs) ? info.npcs : [];
+        const ownershipOptions = await window.QuestRewardPresentation.request('/api/character-ownership/options');
+        const directProperty = ownershipOptions.properties.find(property => property.kind === 'location' && property.id === stubId);
+        if (!directProperty) throw new Error(`Stub ${stubId} is missing its canonical ownership record. Refresh before deleting it.`);
+        const pendingRegion = ownershipOptions.properties.find(property => property.kind === 'region' && property.id === info.targetRegionId && property.isStub);
+        const owners = [
+          ...(directProperty.owner?.ownerCharacterId ? [`Stub location direct owner: ${window.CharacterPropertyUi.ownerLabel(directProperty.owner)}`] : []),
+          ...(pendingRegion?.owner?.ownerCharacterId ? [`Pending region ${pendingRegion.name} · ${pendingRegion.id} direct owner: ${window.CharacterPropertyUi.ownerLabel(pendingRegion.owner)}`] : [])
+        ];
+        const owned = owners.length ? `\n\n${owners.join('\n')}\nThis explicitly destroys the named owners’ property.` : '';
         if (npcList.length) {
           const npcNames = npcList.map(npc => `- ${npc.name || npc.id}`).join('\n');
           const confirmed = window.confirm(
-            `This stub has NPCs present:\n${npcNames}\n\nDeleting the stub will remove these NPCs and all connected exits. Continue?`
+            `This stub has NPCs present:\n${npcNames}${owned}\n\nDeleting the stub will remove these NPCs and all connected exits. Continue?`
           );
           if (!confirmed) {
             return;
           }
         } else {
-          const confirmed = window.confirm('Delete this stub and all connected exits?');
+          const confirmed = window.confirm(`Delete this stub and all connected exits?${owned}`);
           if (!confirmed) {
             return;
           }
         }
-        await deleteStub(stubId);
+        await deleteStub(stubId, { confirmOwnedDestruction: owners.length > 0 });
         const connected = node.connectedEdges();
         if (connected && connected.length) {
           cyInstance.remove(connected);
@@ -1496,7 +1511,7 @@ function renderMap(region, options = {}) {
         cyInstance.remove(node);
         runLayout();
       } catch (error) {
-        window.alert(error?.message || 'Failed to delete stub');
+        window.AIRPG_PAGE_FEEDBACK.showError(error);
       } finally {
         closeEdgeMenu();
       }

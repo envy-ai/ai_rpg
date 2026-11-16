@@ -1,3 +1,4 @@
+const CharacterOwnershipState = require('./CharacterOwnershipState.js');
 const Player = require('./Player.js');
 const Utils = require('./Utils.js');
 const StatusEffectList = require('./status_effect_list.js');
@@ -39,6 +40,7 @@ class Location {
   #randomEvents;
   #regionId;
   #controllingFactionId;
+  #characterOwnership;
   #vehicleInfo;
   #lastVisitedTime = null; // Minute timestamp of last visit by player
   #characterConcepts = [];
@@ -318,7 +320,7 @@ class Location {
    * @param {string} [options.imageId] - Image ID for generated location scene (defaults to null)
    * @param {string} [options.imagePrompt] - Stored final image prompt (defaults to blank)
    */
-  constructor({ description, shortDescription = null, baseLevel = 1, dangerLevel = 1, id = null, imageId = null, imagePrompt = '', imageVariants = null, name = null, isStub = false, stubMetadata = null, hasGeneratedStubs = false, statusEffects = [], npcIds = [], thingIds = [], generationHints = null, randomEvents = [], regionId = null, controllingFactionId = null, vehicleInfo = null, checkRegionId = true, visited = false, favorite = false, lastVisitedTime = null, characterConcepts = [], enemyConcepts = [] } = {}) {
+  constructor({ description, shortDescription = null, baseLevel = 1, dangerLevel = 1, id = null, imageId = null, imagePrompt = '', imageVariants = null, name = null, isStub = false, stubMetadata = null, hasGeneratedStubs = false, statusEffects = [], npcIds = [], thingIds = [], generationHints = null, randomEvents = [], regionId = null, controllingFactionId = null, characterOwnership = undefined, vehicleInfo = null, checkRegionId = true, visited = false, favorite = false, lastVisitedTime = null, characterConcepts = [], enemyConcepts = [] } = {}) {
     const creatingStub = Boolean(isStub);
 
     if (!creatingStub) {
@@ -357,6 +359,7 @@ class Location {
     }
 
     // Initialize private fields
+    this.#characterOwnership = CharacterOwnershipState.reserve(characterOwnership);
     this.#id = id || Location.#generateId(name);
     IdGenerator.register('location', this.#id);
     this.#description = typeof description === 'string' ? description.trim() : null;
@@ -879,6 +882,19 @@ class Location {
   get region() {
     return Region.get(this.#regionId) || null;
   }
+
+  get characterOwnership() { return CharacterOwnershipState.clone(this.#characterOwnership); }
+  getCharacterOwnershipSummary() {
+    return { ownerCharacterId: this.#characterOwnership.ownerCharacterId,
+      ownerIdentity: CharacterOwnershipState.clone(this.#characterOwnership.ownerIdentity),
+      revision: this.#characterOwnership.revision };
+  }
+  get ownerCharacterId() { return this.#characterOwnership.ownerCharacterId; }
+  _commitCharacterOwnership(next, expectedRevision) {
+    if (this.#characterOwnership.revision !== expectedRevision) throw new Error('characterOwnership.revision changed; refresh the property before retrying.');
+    this.#characterOwnership = CharacterOwnershipState.normalize(next);
+  }
+  _restoreCharacterOwnership(previous) { this.#characterOwnership = CharacterOwnershipState.normalize(previous); }
 
   get controllingFactionId() {
     return this.#controllingFactionId;
@@ -1580,6 +1596,7 @@ class Location {
       imageVariants: this.imageVariants,
       regionId: this.#regionId,
       controllingFactionId: this.#controllingFactionId,
+      characterOwnership: this.characterOwnership,
       isVehicle: this.isVehicle,
       vehicleInfo: this.vehicleInfo,
       exitCount: this.#exits.size,
@@ -1602,7 +1619,7 @@ class Location {
    * Get detailed information about the location
    * @returns {Object} - Detailed location information
    */
-  getDetails() {
+  getDetails({ includeOwnershipHistory = true } = {}) {
     const exits = {};
     for (const [direction, exit] of this.#exits) {
       exits[direction] = {
@@ -1640,6 +1657,7 @@ class Location {
       exits: exits,
       regionId: this.#regionId,
       controllingFactionId: this.#controllingFactionId,
+      characterOwnership: includeOwnershipHistory ? this.characterOwnership : this.getCharacterOwnershipSummary(),
       isVehicle: this.isVehicle,
       vehicleInfo: this.vehicleInfo,
       createdAt: this.#createdAt.toISOString(),

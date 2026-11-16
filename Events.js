@@ -63,6 +63,8 @@ function snapshotItemQuantityForSummary(thing, quantity = thing.count) {
     return { ...snapshotItemForSummary(thing), quantity };
 }
 
+function assertAdmittedRewardRuntime() { if (Globals.getRewardGameplayContext?.()) Globals.assertRewardGameplayCurrent(); }
+
 const BASE_TIMEOUT_MS = 120000;
 const DEFAULT_STATUS_DURATION = 3;
 const MAJOR_STATUS_DURATION = 5;
@@ -78,6 +80,9 @@ const MYSTERY_BOX_UPDATE_CHAT_TOOLS = CHAT_TOOL_DEFINITIONS.filter((toolDefiniti
 );
 
 const TINY_BRAIN_EVENT_TAG_TO_KEY = Object.freeze({
+    gainOwnership: "ownership_change",
+    transferOwnership: "ownership_change",
+    individualFavor: "individual_favor",
     reloadItem: "reload_item",
     chargeAdjust: "charge_adjust",
     techniqueChange: "technique_change",
@@ -241,6 +246,9 @@ const TINY_BRAIN_EVENT_STAGE_DEFINITIONS = Object.freeze([
         instructions:
             "Extract authoritative reveals of listed hidden things and exits first, then lasting scene/location changes, newly discovered exits, first appearances of inanimate things, and arrivals or departures of existing inanimate things. Never use an appearance or new-exit tag to duplicate an existing hidden record.",
         tags: Object.freeze([
+            "gainOwnership",
+            "transferOwnership",
+            "individualFavor",
             "revealHiddenThing",
             "revealHiddenExit",
             "newExitDiscovered",
@@ -344,6 +352,8 @@ const TINY_BRAIN_EVENT_SECTION_KINDS = new Set([
 ]);
 
 const EVENT_PROMPT_ORDER = [
+    [{key:"ownership_change",prompt:`Did the supplied prose complete a grant or transfer of a location/region to an exact existing living character? Return child-only <events><gainOwnership><targetKind>location or region</targetKind><targetId>exact existing property ID</targetId><recipientCharacterId>exact existing character ID</recipientCharacterId><reason>completed story evidence</reason></gainOwnership></events>, or transferOwnership with the same fields plus authority owner-consent, delegated-authority, adjudication or explicit-seizure. Preserve chronological order across both tags. No completed ownership change means <events/>. Mere presence, promises, death and aspirations are insufficient. Never invent IDs, authority or inheritance.`}],
+    [{key:"individual_favor",prompt:`Did an exact living individual commit a permanent repeatable service entitlement? Return <events><individualFavor><providerCharacterId>exact provider ID</providerCharacterId><existingFavor><favorId>exact provider favor ID</favorId></existingFavor><reason>explicit completed repeatable commitment</reason></individualFavor></events>. A newFavor branch instead contains complete nested native favor content/effect, never IDs or serialized JSON. Omit beneficiaryCharacterId when the player is the known recipient. One-time help or an unfulfilled future promise is not an entitlement; return <events/>.`}],
     [{ key: "reload_item", prompt: `Did an actor load an exact amount of loose compatible ammunition into one owned discrete charged item? Return child-only XML <events><reloadItem><actorId>exact actor ID</actorId><itemId>exact target item ID</itemId><ammoItemId>exact loose ammunition item ID</ammoItemId><amount>positive whole quantity actually loaded</amount></reloadItem></events>. No loading means <events/>. Do not invent ammunition, use other source stacks, duplicate inventory consumption, or refill continuous batteries through ammunition loading. Only report completed loading, never intent.` }],
     [{ key: "charge_adjust", prompt: `Did an independently justified action refill, drain or set an existing item charge pool? Return child-only XML <events><chargeAdjust><actorId>exact owner actor ID</actorId><itemId>exact target ID</itemId><amount>exact resulting nonnegative amount within capacity</amount><reason>actual completed cause</reason></chargeAdjust></events>. No independent change means <events/>. Do not infer recharge, convert fuel, create a pool, or repeat charge already paid by an authoritative technique/attack/reload. For an exact committed mutation use chargeReceipt/operationId and chargeReceipt/mutationId (or techniqueReceipt for exact technique charge cost); unrelated changes remain independent.` }],
     [{ key: "technique_change", prompt: `Did a concrete completed lesson, teaching item, discovery, training or story milestone grant a technique or justify a personal improvement? Return child-only XML <techniqueChanges><techniqueChange><kind>learn, improve or evidence</kind><actorId>canonical actor ID</actorId><techniqueId>known technique ID</techniqueId><provenance><kind>actual training/story source</kind><reason>actual qualifying facts</reason></provenance></techniqueChange></techniqueChanges>. A new learn uses one shared discipline group instead of outer techniqueId: parent disciplineId OR new parent metadata, then techniques/technique/candidate with nested mechanics and no IDs/provenance or child disciplineId. For improve use nested improvement/stepId and evidenceIds/evidenceId, or complete custom mechanics. Evidence uses evidence/kind and evidence/description. Use actual canonical IDs and facts; learning does not force a cast, and improvement needs unused evidence. Never repeat committed changes. Empty techniqueChanges means none.` }],
@@ -546,7 +556,7 @@ const EVENT_PROMPT_ORDER = [
         },
         {
             key: "heal_recover",
-            prompt: `Did anyone heal or recover health? If so, answer in the format "[character] → [small|medium|large|all] → [reason]". If there are multiple characters, separate multiple entries with vertical bars. Otherwise, answer N/A. Health recovery from natural regeneration, food, resting tends to be small or medium, whereas healing from potions, spells, bed rest, or medical treatment tends to be medium or large. Consider the context of the event, the skill of the healer (if applicable), the rarity and properties of any healing items used, etc.`,
+            prompt: `Did anyone heal or recover health? Return child-only XML <events><healRecover><characterName>exact actor name</characterName><magnitude>small, medium, large or all</magnitude><reason>completed cause</reason></healRecover></events>. For already-applied favor healing include its exact favorReceipt operationId/mutationId/actorId/amount actual delta; never repeat that mutation. Unrelated healing remains independent. If there are multiple characters, separate multiple entries with vertical bars. Otherwise, answer N/A. Health recovery from natural regeneration, food, resting tends to be small or medium, whereas healing from potions, spells, bed rest, or medical treatment tends to be medium or large. Consider the context of the event, the skill of the healer (if applicable), the rarity and properties of any healing items used, etc.`,
         },
         /*{
             key: "needbar_change",
@@ -4067,6 +4077,8 @@ class Events {
             questObjectivesCompleted: [],
             itemTriggeredStatusChanges: [],
             suppressedStatusEffectChanges: [],
+            ownershipChanges: [],
+            individualFavorChanges: [],
             techniqueChanges: [],
             itemChargeChanges: [],
             techniqueUses: [],
@@ -4119,6 +4131,8 @@ class Events {
         mergeArray("completedQuestObjectives", "questObjectivesCompleted");
         mergeArray("itemTriggeredStatusChanges");
         mergeArray("suppressedStatusEffectChanges");
+        mergeArray("ownershipChanges");
+        mergeArray("individualFavorChanges");
         mergeArray("techniqueChanges");
         mergeArray("itemChargeChanges");
         mergeArray("techniqueUses");
@@ -4350,10 +4364,19 @@ class Events {
         const eventCheckHiddenNpcNames = this._getEventCheckHiddenNpcNames(location);
         const eventCheckHiddenThingTargets = this._getEventCheckHiddenThingTargets(location);
         const eventCheckHiddenExitTargets = this._getEventCheckHiddenExitTargets(location);
+        const rewardOwnershipContext = require('./RewardPromptContext.js').build({
+            player: currentPlayer, location, region,
+            regions: this._deps?.regions, pendingRegions: this._deps?.pendingRegionStubs,
+            findCharacter: id => Player.getById(id)
+        });
         const templateContext = {
             ...baseContext,
             committedTechniqueResults: (baseContext.committedTechniqueResults || []).map(projectTechniqueReceiptReport),
-            promptType: "events-xml",
+            promptType: "events-xml-rewards-v2",
+            rewardEventSchemaV2: true,
+            rewardOwnershipContext,
+            rewardCharacterCandidates: rewardOwnershipContext.recipients,
+            rewardPropertyCandidates: rewardOwnershipContext.properties,
             textToCheck,
             actionText: normalizedActionText,
             shortStringTrackerMaxWords: Tracker.shortStringMaxWords(),
@@ -4409,7 +4432,7 @@ class Events {
             });
         }
         const tinyBrain = useTinyBrainEventChecks
-            ? configureTinyBrainPromptContext(templateContext, "event_checks")
+            ? configureTinyBrainPromptContext(templateContext, "event_checks_rewards_v2")
             : null;
         const rendered = promptEnv.render("base-context.xml.njk", templateContext);
 
@@ -4800,6 +4823,8 @@ class Events {
                                 dispositionChanges: followup.dispositionChanges,
                                 factionReputationChanges:
                                     followup.factionReputationChanges,
+                                ownershipChanges: followup.ownershipChanges,
+                                individualFavorChanges: followup.individualFavorChanges,
                                 dangerLevelChanges: followup.dangerLevelChanges,
                                 questsAwarded: followup.questsAwarded,
                                 pendingQuestOffers: followup.pendingQuestOffers,
@@ -4854,6 +4879,8 @@ class Events {
             questsAwarded: accumulator.questsAwarded,
             pendingQuestOffers: accumulator.pendingQuestOffers,
             followupResults,
+            ownershipChanges: accumulator.ownershipChanges,
+            individualFavorChanges: accumulator.individualFavorChanges,
             techniqueChanges: accumulator.techniqueChanges,
             itemChargeChanges: accumulator.itemChargeChanges,
             techniqueUses: accumulator.techniqueUses,
@@ -5315,6 +5342,8 @@ class Events {
         let pendingQuestOffers = [];
         let questRewards = [];
         let questObjectivesCompleted = [];
+        let ownershipChanges = [];
+        let individualFavorChanges = [];
         let techniqueChanges = [];
         let itemChargeChanges = [];
         let itemTriggeredStatusChanges = [];
@@ -5354,6 +5383,8 @@ class Events {
                 _originatedFromEventChecks: true,
             });
 
+            ownershipChanges = outcomeContext.ownershipChanges || [];
+            individualFavorChanges = outcomeContext.individualFavorChanges || [];
             techniqueChanges = outcomeContext.techniqueChanges || [];
             playerMovementParticipants = outcomeContext.playerMovementParticipants || null;
             playerMovementDestinationName = outcomeContext.playerMovementDestinationName || null;
@@ -5602,6 +5633,8 @@ class Events {
                                 ...followup.factionReputationChanges,
                             );
                         }
+                        if (Array.isArray(followup.ownershipChanges)) ownershipChanges.push(...followup.ownershipChanges);
+                        if (Array.isArray(followup.individualFavorChanges)) individualFavorChanges.push(...followup.individualFavorChanges);
                         if (
                             Array.isArray(followup.dangerLevelChanges) &&
                             followup.dangerLevelChanges.length
@@ -5683,6 +5716,8 @@ class Events {
             raw: cleaned,
             html,
             structured,
+            ownershipChanges,
+            individualFavorChanges,
             techniqueChanges,
             itemChargeChanges,
             experienceAwards,
@@ -6163,7 +6198,11 @@ class Events {
             this.logQuestRewardTrace(rewardStage, questTrace);
             let rewardApplicationComplete = false;
             try {
+                assertAdmittedRewardRuntime();
                 Globals.sealQuestOfferDecisions?.({ questId: quest.id });
+                const largeService=this._deps?.questLargeItemRewardService||Globals.questLargeItemRewardService;
+                if ((quest.rewardLargeItems||[]).length&&!largeService) throw new Error('Quest large-item delivery service is unavailable.');
+                const largeDeliveries=largeService?largeService.upsertEntitlements({player,quest,parentId:context.parentId||null,locationId:player.currentLocation}):[];
                 const rewardBenefits = Quest.normalizeRewardBenefits(quest.rewardBenefits);
                 const appliedBenefitIds = new Set(
                     Quest.normalizeAppliedRewardBenefitIds(quest.appliedRewardBenefitIds),
@@ -6173,8 +6212,11 @@ class Events {
                     const benefitContext = {
                         player,
                         quest,
-                        findActorById: this._deps?.findActorById,
-                        findLocationById: this._deps?.findLocationById,
+                        assertCurrent: assertAdmittedRewardRuntime,
+                        findActorById: this._deps?.findActorById || (id => Player.getById(id)),
+                        findFactionById: this._deps?.findFactionById || (id => Faction.getById(id)),
+                        findLocationById: this._deps?.findLocationById || (id => Location.get(id)),
+                        ownershipService: this._deps?.characterOwnershipService || Globals.characterOwnershipService,
                     };
                     if (appliedBenefitIds.has(rewardBenefit.id)) {
                         appliedBenefitResults.push(
@@ -6195,6 +6237,14 @@ class Events {
                     quest.appliedRewardBenefitIds = Array.from(appliedBenefitIds);
                     appliedBenefitResults.push(applied.summary);
                     context.questRewardBenefitResults.push(applied.summary);
+                    if (applied.summary?.refresh?.properties) {
+                        Globals.emitToClient(null, 'character_ownership_updated', { reason: 'quest_reward', questId: quest.id, property: applied.summary.property, recipient: applied.summary.recipient, refresh: applied.summary.refresh });
+                        Globals.emitToClient(null, 'chat_history_updated', { reason: 'quest_property_reward', locationRefreshRequested: true, relationshipGraphRefreshRequested: true, ownershipRefreshRequested: true });
+                        context.locationRefreshRequested = true;
+                    }
+                    if (applied.summary?.refresh?.favors) {
+                        Globals.emitToClient(null, 'factions_updated', { reason: 'quest_favor_granted', questId: quest.id, providerKind: applied.summary.providerKind, providerId: applied.summary.factionId || applied.summary.providerCharacterId, actorIds: applied.summary.refresh.actorIds || [] });
+                    }
                     if (Array.isArray(applied.summary?.refresh?.locationIds)
                         && applied.summary.refresh.locationIds.includes(player.currentLocation)) {
                         context.locationRefreshRequested = true;
@@ -6278,6 +6328,7 @@ class Events {
                             },
                         },
                     });
+                    assertAdmittedRewardRuntime();
                     if (!Array.isArray(createdItems) || createdItems.length !== 1) {
                         throw new Error(
                             `Quest "${quest.name}" reward item "${requestedItemName}" did not generate exactly once.`,
@@ -6295,6 +6346,7 @@ class Events {
                     grantedItemSummaries.push(grantItemSummary(createdItems[0]));
                 }
     
+                assertAdmittedRewardRuntime();
                 if (rewardCurrency > 0) {
                     if (typeof player.adjustCurrency !== "function") {
                         throw new Error(
@@ -6396,10 +6448,12 @@ class Events {
                     rewardSummaryEntries.push({ kind, text, ...(metadata ? { metadata } : {}) });
                 };
                 appliedBenefitResults.forEach((benefit) => {
-                    if (typeof benefit?.rewardLine === "string" && benefit.rewardLine.trim()) {
-                        addRewardLine('benefit', benefit.rewardLine.trim());
+                    const line=benefit?.rewardLine||benefit?.summary;
+                    if (typeof line === "string" && line.trim()) {
+                        addRewardLine('benefit', line.trim());
                     }
                 });
+                for (const delivery of largeDeliveries) addRewardLine('large_item', `${delivery.reward.name} is available for delivery.`, {deliveryId:delivery.id});
                 grantedItemSummaries.forEach((itemSummary) => {
                     addRewardLine('item', itemSummary.text, itemSummary.metadata);
                 });
@@ -7528,6 +7582,8 @@ class Events {
             const registeredEvent = acceptRegisteredXmlEvents
                 ? knownRegisteredEvent
                 : null;
+            if (require('./FavorReceiptEvents.js').suppress(node,tagName)) continue;
+            if (ItemChargeEvents.suppressReferencedMutation(node,tagName)) continue;
             if (TechniqueEvents.suppressReferencedMutation(node, tagName)) continue;
             if (tagName === "revealHiddenNpc" && authoritativeHiddenNpcNameSet) {
                 const emittedName = this._getXmlDirectChildText(node, "npcName");
@@ -8878,8 +8934,14 @@ class Events {
     static _mapXmlEventNodeToLegacyRaw(node) {
         const sourceTagName = node?.tagName;
         const tagName = this._resolveCoreXmlEventTag(sourceTagName) || sourceTagName;
+        if (require('./FavorReceiptEvents.js').suppress(node,tagName)) return null;
+        if (ItemChargeEvents.suppressReferencedMutation(node,tagName)) return null;
         if (TechniqueEvents.suppressReferencedMutation(node, tagName)) return null;
         switch (tagName) {
+            case 'gainOwnership':
+            case 'transferOwnership': { const command=require('./PropertyRewardEvents.js').parseOwnership(node);return {key:'ownership_change',raw:`@ownership:${Buffer.from(JSON.stringify(command)).toString('base64')}`}; }
+            case 'individualFavor': {const command=require('./FactionFavorXml.js').parseGrantNode(node,{providerKind:'individual',event:true});return {key:'individual_favor',raw:`@favorgrant:${Buffer.from(JSON.stringify(command)).toString('base64')}`};}
+
             case "reloadItem":
             case "chargeAdjust": {
                 const command = ItemChargeEvents.parse(node, tagName);
@@ -10094,7 +10156,7 @@ class Events {
                         .filter(entry => !entries.includes(entry))
                         .map(entry => ({ entry, error })));
                 }
-                if (key === "danger_level_change") {
+                if (key === "danger_level_change" || key === "ownership_change" || key === "individual_favor") {
                     error.eventType = key;
                     throw error;
                 }
@@ -10738,6 +10800,8 @@ class Events {
 
     static _buildParsers() {
         return {
+            ownership_change: raw=>require('./PropertyRewardEvents.js').parseRaw(raw,'ownership'),
+            individual_favor: raw=>require('./PropertyRewardEvents.js').parseRaw(raw,'favor'),
             reload_item: raw => this._parseChargeEventRaw(raw, 'reloadItem'),
             charge_adjust: raw => this._parseChargeEventRaw(raw, 'chargeAdjust'),
             technique_change: raw => {
@@ -11508,8 +11572,8 @@ class Events {
                         };
                     })
                     .filter(Boolean),
-            heal_recover: (raw) =>
-                splitPipeList(raw)
+            heal_recover: (raw) => require('./FavorReceiptEvents.js').parseGrouped(raw, legacy =>
+                splitPipeList(legacy)
                     .map((entry) => {
                         const parts = splitArrowParts(entry, 3);
                         if (!parts.length) {
@@ -11529,7 +11593,7 @@ class Events {
                             effect: effect ? effect.trim() : null,
                         };
                     })
-                    .filter(Boolean),
+                    .filter(Boolean)),
             needbar_change: (raw) =>
                 splitPipeList(raw)
                     .map((entry) => {
@@ -12909,6 +12973,8 @@ class Events {
 
     static _buildHandlers() {
         return {
+            ownership_change: function(entries=[],context={}) {return require('./PropertyRewardEvents.js').applyOwnership(entries,context);},
+            individual_favor: function(entries=[],context={}) {return require('./PropertyRewardEvents.js').applyIndividualFavors(entries,context);},
             reload_item: async function (entries = [], context = {}) {
                 for (const command of entries) ItemChargeEvents.apply(command, context);
             },
@@ -13535,11 +13601,14 @@ class Events {
 
                     const renderedTemplate = promptEnv.render("base-context.xml.njk", {
                         ...baseContext,
-                        promptType: "quest-generate",
+                        promptType: "quest-generate-rewards-v2",
                         shortDescription: questSummary,
                         quest: questSeed,
                         questOriginLocationLevel: entryOriginLocationLevel,
                         eligibleRouteKnowledgeRewards,
+                        questTechniqueXmlInstructions: require('./TechniqueXml.js').getTechniqueXmlInstructions(),
+                        questRewardCharacterCandidates: Player.getAll().map(actor=>({id:actor.id,name:actor.name,isDead:actor.isDead})),
+                        questRewardPropertyCandidates: [...Location.getAll().map(entity=>({kind:'location',id:entity.id,name:entity.name,ownerCharacterId:entity.ownerCharacterId})),...Region.getAll().map(entity=>({kind:'region',id:entity.id,name:entity.name,ownerCharacterId:entity.ownerCharacterId})),...Array.from(this._deps?.pendingRegionStubs || [], ([id,entity])=>require('./RewardPromptContext.js').compactProperty('region',{...entity,isStub:true},id))],
                     });
 
                     if (
@@ -13572,7 +13641,7 @@ class Events {
                     ];
 
                     let validatedQuestDraft = null;
-                    const prepareQuestResponse = (response) => {
+                    const prepareQuestResponse = async (response) => {
                         const questData = Events._parseQuestXml(response, { factionReputationRewards });
                         const questName = questData.name || Events._generateQuestName(questSummary);
                         const matchedQuest = !questLine && typeof player.getQuestByName === "function"
@@ -13605,6 +13674,11 @@ class Events {
                                     contextLabel: `Generated quest "${questName}" reward benefit`,
                                 }),
                             ),
+                            rewardLargeItems: await Promise.all((questData.rewardLargeItems||[]).map(seed=>{
+                                const service=this._deps?.questLargeItemRewardService||Globals.questLargeItemRewardService;
+                                if (!service) throw new Error('Quest large-item preparation service is unavailable.');
+                                return service.prepareReward(seed,{player,location});
+                            })),
                             rewardNotes: Quest.normalizeRewardNotes(questData.rewardNotes),
                         };
                     };
@@ -13615,9 +13689,9 @@ class Events {
                         timeoutMs: baseTimeout,
                         expectedXmlRootTag: "quest",
                         responseValidationRetryFeedback: true,
-                        responseValidator: response => {
+                        responseValidator: async response => {
                             validatedQuestDraft = null;
-                            validatedQuestDraft = prepareQuestResponse(response);
+                            validatedQuestDraft = await prepareQuestResponse(response);
                         },
                         throwOnError: true,
                     };
@@ -13652,9 +13726,10 @@ class Events {
                     if (!validatedQuestDraft) {
                         throw new Error("Quest generation completed without a validated quest response.");
                     }
+                    assertAdmittedRewardRuntime();
                     const {
                         questData, levelData, questName, questDescription, rewardItems, rewardCurrency, rewardXp,
-                        rewardFactionReputation, rewardNpcDispositions, rewardBenefits, rewardNotes,
+                        rewardFactionReputation, rewardNpcDispositions, rewardBenefits, rewardLargeItems, rewardNotes,
                     } = validatedQuestDraft;
 
                     const questOptions = {
@@ -13663,6 +13738,7 @@ class Events {
                         description: questDescription,
                         secretNotes: questData.secretNotes || "",
                         rewardItems,
+                        rewardLargeItems,
                         rewardCurrency,
                         rewardXp,
                         rewardFactionReputation,
@@ -13716,12 +13792,14 @@ class Events {
                             : null;
 
                     if (existingQuest) {
+                        require('./QuestRewardStateGuard.js').assertEditable(existingQuest,{rewardBenefits,rewardLargeItems},{player});
                         Globals.sealQuestOfferDecisions?.({ questId: existingQuest.id });
                         existingQuest.relativeLevel = levelData.relativeLevel;
                         existingQuest.description = questDescription;
                         if (typeof questData.secretNotes === "string") {
                             existingQuest.secretNotes = questData.secretNotes;
                         }
+                        existingQuest.rewardLargeItems = rewardLargeItems;
                         existingQuest.rewardItems = rewardItems.slice();
                         existingQuest.rewardCurrency = rewardCurrency;
                         existingQuest.rewardXp = rewardXp;
@@ -13859,6 +13937,7 @@ class Events {
                         summary: questSummary,
                         giver: questOptions.giverName || questOptions.giver?.name || "",
                         rewardItems,
+                        rewardLargeItems: rewardLargeItems.map(reward=>require('./QuestLargeItemRewardService.js').previewReward(reward)),
                         rewardCurrency,
                         rewardXp,
                         rewardFactionReputation: Events._toQuestFactionRewardPreviewEntries(
@@ -18927,11 +19006,22 @@ class Events {
         }
 
         const targetsById = new Map();
-        const resolved = rawBenefits.map((entry, index) => {
+        const techniquePrepared=require('./QuestTechniqueRewards.js').prepareAll(rawBenefits,{player});
+        const resolved = techniquePrepared.map((entry, index) => {
             if (!entry || typeof entry !== "object") {
                 throw new Error(`${contextLabel} entry ${index + 1} must be an object.`);
             }
             const type = typeof entry.type === "string" ? entry.type.trim() : "";
+            if (['technique-learn','technique-upgrade'].includes(type)) return require('./QuestTechniqueRewards.js').prepare(entry,{player});
+            if (['faction-favor','individual-favor'].includes(type)) {
+                const {type:ignored,...proposal}=entry;
+                return require(type==='faction-favor'?'./QuestFactionFavorRewards.js':'./QuestIndividualFavorRewards.js').prepare(proposal,{player,findActorById:id=>Player.getById(id),findFactionById:id=>Faction.getById(id),source:{...(proposal.reason?{reason:proposal.reason}:type==='faction-favor'?{reason:proposal.description||'Quest repeatable favor commitment'}:{})}});
+            }
+            if (type==='property') {
+                const {authority,reason,...proposal}=entry;
+                proposal.id ||= require('./RewardIdAllocator.js').allocate('quest_reward_benefit');
+                return require('./QuestPropertyRewards.js').prepareEntry(proposal,{player,ownershipService:this._deps?.characterOwnershipService||Globals.characterOwnershipService,ownershipSource:{source:'quest',reason:reason||proposal.description||proposal.label||'Quest property reward',...(authority?{authority}:{})}});
+            }
             if (type === "party-member") {
                 const targetName = typeof entry.targetName === "string"
                     ? entry.targetName.trim()
@@ -18992,8 +19082,16 @@ class Events {
             throw new Error(`${contextLabel} entry ${index + 1} has unsupported type or subtype "${type || "missing"}/${entry.subtype || "missing"}".`);
         });
 
+        const promised=new Set();
+        for (const entry of resolved) {
+            const key=entry.type.startsWith('technique-')?`technique:${entry.targetId}`:entry.type==='property'?`property:${entry.subtype}:${entry.targetId}`:['faction-favor','individual-favor'].includes(entry.type)?`favor:${entry.type}:${entry.factionId||entry.providerCharacterId}:${entry.targetId}:${entry.beneficiaryCharacterId}`:null;
+            if (key&&promised.has(key)) throw new Error(`${contextLabel} duplicates ${key}; keep one immutable promise per target.`);
+            if (key) promised.add(key);
+        }
         return questRewardBenefitRegistry.validateAll(resolved, {
             player,
+            findFactionById: id => Faction.getById(id),
+            ownershipService: this._deps?.characterOwnershipService || Globals.characterOwnershipService,
             findActorById: (id) => {
                 if (targetsById.has(id)) {
                     return targetsById.get(id);
@@ -19172,17 +19270,38 @@ class Events {
                 throw new Error(parserError.textContent || "Unknown XML parsing error");
             }
 
-            const questNode = doc.getElementsByTagName("quest")[0];
-            if (!questNode) {
+            const questNode = doc.documentElement;
+            if (!questNode || questNode.tagName !== "quest") {
                 throw new Error("Expected a <quest> XML root.");
             }
 
-            const getText = (tag) =>
-                questNode.getElementsByTagName(tag)[0]?.textContent?.trim() || "";
-
-            const rewardsNode = questNode.getElementsByTagName("rewards")[0] || null;
+            // Keep nested technique/scenery fields inside their own reward branch.
+            // Reuse the event pipeline's element traversal rather than descendant
+            // queries, which can otherwise turn a candidate's <item> into a gift.
+            const children = (node, tag) => this._getXmlElementChildren(node)
+                .filter(child => !tag || child.tagName === tag);
+            const child = (node, tag, path = "quest") => {
+                const matches = children(node, tag);
+                if (matches.length > 1) {
+                    throw new Error(`${path}.${tag}: expected at most one <${tag}>; combine its contents into a single element.`);
+                }
+                const result = matches[0] || null;
+                if (result?.attributes?.length) {
+                    throw new Error(`${path}.${tag}: attributes are not supported; use the documented nested XML fields.`);
+                }
+                return result;
+            };
+            const text = (node, tag, path = "quest") => {
+                const scalar = child(node, tag, path);
+                if (scalar && children(scalar).length) {
+                    throw new Error(`${path}.${tag}: expected scalar text; remove nested elements.`);
+                }
+                return scalar?.textContent?.trim() || "";
+            };
+            const getText = tag => text(questNode, tag);
+            const rewardsNode = child(questNode, "rewards");
             const rewardItems = rewardsNode
-                ? Array.from(rewardsNode.getElementsByTagName("item"))
+                ? children(rewardsNode, "item")
                     .flatMap((node) => {
                         const children = Array.from(node.childNodes || []).filter(child => child.nodeType === 1);
                         const isEmptyPlaceholder = !node.textContent?.trim()
@@ -19193,8 +19312,8 @@ class Events {
                         if (isEmptyPlaceholder) {
                             return [];
                         }
-                        const name = node.getElementsByTagName("name")[0]?.textContent?.trim() || "";
-                        const description = node.getElementsByTagName("description")[0]?.textContent?.trim() || "";
+                        const name = text(node, "name", "quest.rewards.item");
+                        const description = text(node, "description", "quest.rewards.item");
                         if (!name || !description) {
                             throw new Error(
                                 "Each quest reward <item> must contain non-empty <name> and <description> tags.",
@@ -19206,7 +19325,7 @@ class Events {
 
             let rewardCurrency = 0;
             if (rewardsNode) {
-                const currencyNode = rewardsNode.getElementsByTagName("currency")[0];
+                const currencyNode = child(rewardsNode, "currency", "quest.rewards");
                 if (currencyNode) {
                     const currencyText = currencyNode.textContent?.trim() || "";
                     const currencyMatch = currencyText.match(/-?\d+/);
@@ -19219,7 +19338,7 @@ class Events {
             const relativeLevel = Quest.normalizeInteger(getText("relativeLevel"),
                 "quest.relativeLevel", { required: true });
             const rewardXp = Quest.normalizeInteger(
-                rewardsNode?.getElementsByTagName("xp")[0]?.textContent?.trim(),
+                text(rewardsNode, "xp", "quest.rewards"),
                 "quest.rewards.xp", { required: true, minimum: 0 });
 
             const hasFactionRewardEntries = Array.from(rewardsNode?.childNodes || []).some(node => (
@@ -19234,39 +19353,39 @@ class Events {
 
             const rewardNpcDispositions = [];
             if (rewardsNode) {
-                const npcDispositionsNode = rewardsNode.getElementsByTagName("npcDispositions")[0] || null;
+                const npcDispositionsNode = child(rewardsNode, "npcDispositions", "quest.rewards");
                 const npcRewardNodes = npcDispositionsNode
-                    ? Array.from(npcDispositionsNode.getElementsByTagName("npc"))
+                    ? children(npcDispositionsNode, "npc")
                     : [];
 
                 for (const npcNode of npcRewardNodes) {
-                    const npcName = npcNode.getElementsByTagName("name")[0]?.textContent?.trim() || "";
+                    const npcName = text(npcNode, "name", "quest.rewards.npcDispositions.npc");
                     if (!npcName) {
                         console.warn("Quest reward NPC disposition entry missing <name>; skipping.");
                         continue;
                     }
 
-                    const dispositionContainer = npcNode.getElementsByTagName("dispositionsTowardsPlayer")[0] || null;
+                    const dispositionContainer = child(npcNode, "dispositionsTowardsPlayer", "quest.rewards.npcDispositions.npc");
                     const dispositionNodes = dispositionContainer
-                        ? Array.from(dispositionContainer.getElementsByTagName("disposition"))
-                        : Array.from(npcNode.getElementsByTagName("disposition"));
+                        ? children(dispositionContainer, "disposition")
+                        : children(npcNode, "disposition");
                     const dispositions = [];
 
                     for (const dispositionNode of dispositionNodes) {
-                        const type = dispositionNode.getElementsByTagName("type")[0]?.textContent?.trim() || "";
+                        const type = text(dispositionNode, "type", "quest.rewards.npcDispositions.disposition") || "";
                         if (!type) {
                             console.warn(`Quest reward NPC disposition for "${npcName}" missing <type>; skipping.`);
                             continue;
                         }
 
-                        const intensityText = dispositionNode.getElementsByTagName("intensity")[0]?.textContent?.trim() || "";
+                        const intensityText = text(dispositionNode, "intensity", "quest.rewards.npcDispositions.disposition") || "";
                         const intensity = Number.parseInt(intensityText, 10);
                         if (!Number.isFinite(intensity) || intensity === 0) {
                             console.warn(`Quest reward NPC disposition for "${npcName}" ${type} missing numeric intensity; skipping.`);
                             continue;
                         }
 
-                        const reason = dispositionNode.getElementsByTagName("reason")[0]?.textContent?.trim() || null;
+                        const reason = text(dispositionNode, "reason", "quest.rewards.npcDispositions.disposition") || null;
                         dispositions.push({
                             type,
                             intensity,
@@ -19285,81 +19404,67 @@ class Events {
 
             const rewardBenefits = [];
             const benefitsNode = rewardsNode
-                ? rewardsNode.getElementsByTagName("benefits")[0] || null
+                ? child(rewardsNode, "benefits", "quest.rewards")
                 : null;
             if (benefitsNode) {
-                const directChildren = (node) => Array.from(node?.childNodes || [])
-                    .filter(child => child?.nodeType === 1);
-                const benefitChildren = directChildren(benefitsNode);
-                const unexpectedBenefit = benefitChildren.find(node => !["partyMember", "knowledgeRoute"].includes(node.tagName));
-                if (unexpectedBenefit) {
-                    throw new Error(`Quest <benefits> contains unsupported <${unexpectedBenefit.tagName}>.`);
+                const favorXml = require('./FactionFavorXml.js');
+                const techniqueXml = require('./TechniqueXml.js');
+                const stagedDisciplines = TechniqueService.getDisciplines().slice();
+                for (const node of children(benefitsNode)) {
+                    const path = `quest.rewards.benefits.${node.tagName}`;
+                    if (node.attributes.length) throw new Error(`${path} forbids attributes; use nested elements.`);
+                    if (node.tagName === 'partyMember') {
+                        const fields = favorXml.fields(node, ['npcName','label','description','role'], path);
+                        const name = favorXml.scalar(fields.npcName, `${path}.npcName`);
+                        if (!name) throw new Error(`${path}.npcName is required.`);
+                        rewardBenefits.push({type:'party-member',targetName:name,label:favorXml.scalar(fields.label,`${path}.label`)||name,description:favorXml.scalar(fields.description,`${path}.description`)||null,role:favorXml.scalar(fields.role,`${path}.role`)||null});
+                    } else if (node.tagName === 'knowledgeRoute') {
+                        const fields=favorXml.fields(node,['sourceLocationId','exitId','destinationLocationId','label','description'],path);
+                        const raw={type:'knowledge',subtype:'route'};
+                        for (const [tag,key] of [['sourceLocationId','sourceLocationId'],['exitId','targetId'],['destinationLocationId','destinationLocationId'],['label','label']]) { raw[key]=favorXml.scalar(fields[tag],`${path}.${tag}`); if (!raw[key]) throw new Error(`${path}.${tag} is required.`); }
+                        raw.description=favorXml.scalar(fields.description,`${path}.description`)||null;
+                        rewardBenefits.push(raw);
+                    } else if (node.tagName === 'techniqueLearn') {
+                        const fields=favorXml.fields(node,['techniqueId','definitionRevision','discipline','label','description'],path);
+                        if (Boolean(fields.techniqueId) === Boolean(fields.discipline)) throw new Error(`${path} requires exactly one techniqueId or discipline branch.`);
+                        const raw={type:'technique-learn',label:favorXml.scalar(fields.label,`${path}.label`)||undefined,description:favorXml.scalar(fields.description,`${path}.description`)||undefined};
+                        if (fields.discipline) { const group=techniqueXml.parseTechniqueDisciplineGroupXml(fields.discipline,{disciplines:stagedDisciplines,maxTechniques:1}); if (group.candidateDiscipline&&!stagedDisciplines.some(d=>d.id===group.disciplineId)) stagedDisciplines.push(group.candidateDiscipline); Object.assign(raw,group.techniques[0]); }
+                        else { raw.techniqueId=favorXml.scalar(fields.techniqueId,`${path}.techniqueId`); const value=favorXml.scalar(fields.definitionRevision,`${path}.definitionRevision`); if (value) raw.definitionRevision=Quest.normalizeInteger(value,`${path}.definitionRevision`,{required:true,minimum:1}); }
+                        rewardBenefits.push(raw);
+                    } else if (node.tagName === 'techniqueUpgrade') {
+                        const raw=techniqueXml.parseTechniqueXmlValue(node,{techniqueId:'text',label:'text',description:'text',improvement:{stepId:'text',effectId:'text',reason:'text'},customChange:{kind:'text',effectId:'text',costIndex:'number',amount:'number'}},path);
+                        rewardBenefits.push({...raw,type:'technique-upgrade'});
+                    } else if (['factionFavor','individualFavor'].includes(node.tagName)) {
+                        rewardBenefits.push({...favorXml.parseGrantNode(node,{providerKind:node.tagName==='factionFavor'?'faction':'individual',path}),type:node.tagName==='factionFavor'?'faction-favor':'individual-favor'});
+                    } else if (node.tagName === 'property') {
+                        const fields=favorXml.fields(node,['subtype','targetId','recipientCharacterId','label','description','authority','reason'],path),raw={type:'property'};
+                        for (const key of Object.keys(fields)) { const value=favorXml.scalar(fields[key],`${path}.${key}`); if (value) raw[key]=value; }
+                        rewardBenefits.push(raw);
+                    } else throw new Error(`${path} is unsupported; use partyMember, knowledgeRoute, techniqueLearn, techniqueUpgrade, factionFavor, individualFavor or property.`);
                 }
-                for (const partyMemberNode of benefitChildren.filter(node => node.tagName === "partyMember")) {
-                    const npcName = partyMemberNode.getElementsByTagName("npcName")[0]?.textContent?.trim() || "";
-                    if (!npcName) {
-                        throw new Error("Quest party-member reward is missing <npcName>.");
-                    }
-                    rewardBenefits.push({
-                        type: "party-member",
-                        targetName: npcName,
-                        label: partyMemberNode.getElementsByTagName("label")[0]?.textContent?.trim() || npcName,
-                        description: partyMemberNode.getElementsByTagName("description")[0]?.textContent?.trim() || null,
-                        role: partyMemberNode.getElementsByTagName("role")[0]?.textContent?.trim() || null,
-                    });
-                }
-                for (const routeNode of benefitChildren.filter(node => node.tagName === "knowledgeRoute")) {
-                    const allowedChildren = new Set([
-                        "sourceLocationId",
-                        "exitId",
-                        "destinationLocationId",
-                        "label",
-                        "description"
-                    ]);
-                    const routeChildren = directChildren(routeNode);
-                    const unexpected = routeChildren.find(node => !allowedChildren.has(node.tagName));
-                    if (unexpected) {
-                        throw new Error(`Quest <knowledgeRoute> contains unexpected <${unexpected.tagName}>.`);
-                    }
-                    const readExactlyOne = (tagName, { allowEmpty = false } = {}) => {
-                        const matches = routeChildren.filter(node => node.tagName === tagName);
-                        if (matches.length !== 1) {
-                            throw new Error(`Quest <knowledgeRoute> requires exactly one <${tagName}>.`);
-                        }
-                        const value = matches[0].textContent?.trim() || "";
-                        if (!allowEmpty && !value) {
-                            throw new Error(`Quest <knowledgeRoute> <${tagName}> must be non-empty.`);
-                        }
-                        return value;
-                    };
-                    const descriptionNodes = routeChildren.filter(node => node.tagName === "description");
-                    if (descriptionNodes.length > 1) {
-                        throw new Error("Quest <knowledgeRoute> may contain at most one <description>.");
-                    }
-                    rewardBenefits.push({
-                        type: "knowledge",
-                        subtype: "route",
-                        sourceLocationId: readExactlyOne("sourceLocationId"),
-                        targetId: readExactlyOne("exitId"),
-                        destinationLocationId: readExactlyOne("destinationLocationId"),
-                        label: readExactlyOne("label"),
-                        description: descriptionNodes[0]?.textContent?.trim() || null,
-                    });
-                }
+            }
+            const rewardLargeItems=[];
+            const largeItemsNode=rewardsNode?child(rewardsNode,'largeItems','quest.rewards'):null;
+            if (largeItemsNode) for (const node of children(largeItemsNode)) {
+                if (node.tagName!=='largeItem') throw new Error(`quest.rewards.largeItems.${node.tagName} is unsupported; use largeItem entries.`);
+                const fields=require('./FactionFavorXml.js').fields(node,['name','description','definition'],'quest.rewards.largeItems.largeItem');
+                if (!fields.definition) throw new Error('quest.rewards.largeItems.largeItem.definition is required; provide complete native scenery fields.');
+                rewardLargeItems.push({name:text(node,'name','quest.rewards.largeItems.largeItem'),description:text(node,'description','quest.rewards.largeItems.largeItem'),definitionXml:new (require('@xmldom/xmldom').XMLSerializer)().serializeToString(fields.definition)});
             }
 
             const notesNode = rewardsNode
-                ? rewardsNode.getElementsByTagName("notes")[0] || null
+                ? child(rewardsNode, "notes", "quest.rewards")
                 : null;
             const rewardNotes = notesNode
-                ? Array.from(notesNode.getElementsByTagName("note"))
+                ? children(notesNode, "note")
                     .map(node => node.textContent?.trim() || "")
                     .filter(Boolean)
                 : [];
 
-            const objectives = Array.from(questNode.getElementsByTagName("objective"))
+            const objectivesNode = child(questNode, "objectives");
+            const objectives = children(objectivesNode, "objective")
                 .map((node) => {
-                    const descriptionNode = node.getElementsByTagName("description")[0];
+                    const descriptionNode = child(node, "description", "quest.objectives.objective");
                     const description = descriptionNode
                         ? descriptionNode.textContent?.trim()
                         : node.textContent?.trim() || "";
@@ -19393,6 +19498,7 @@ class Events {
                 rewardFactionReputation,
                 rewardNpcDispositions,
                 rewardBenefits,
+                rewardLargeItems,
                 rewardNotes,
             };
         } catch (error) {
@@ -20472,17 +20578,7 @@ class Events {
     }
 
     static _estimateHealingAmount(magnitude, actor) {
-        const max = Number(actor.maxHealth) || 10;
-        switch ((magnitude || "").toLowerCase()) {
-            case "all":
-                return Math.max(1, max);
-            case "large":
-                return Math.max(1, Math.round(max * 0.75));
-            case "medium":
-                return Math.max(1, Math.round(max * 0.5));
-            default:
-                return Math.max(1, Math.round(max * 0.25));
-        }
+        return require('./HealingAmount.js')(magnitude, actor);
     }
 
     static _severityToDamage(severity, context = {}) {

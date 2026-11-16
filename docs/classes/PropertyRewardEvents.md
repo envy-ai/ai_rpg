@@ -1,0 +1,9 @@
+# PropertyRewardEvents
+
+The module decodes strict XML ownership changes and individual repeatable-favor grants and applies them through canonical domain services. Standard, TinyBrain and grouped extraction share these decoders.
+
+`parseOwnership(node)` accepts gainOwnership/transferOwnership with exact location/region target and living recipient IDs plus completed evidence. Transfer requires established authority; gain forbids a transfer authority branch. Duplicate fields, attributes, nested scalar content and unsupported fields reject. An optional ownershipReceipt verifies the exact operation fingerprint, property and recipient before replay; it cannot suppress an unrelated change.
+
+`parseRaw(raw,kind)` supports native private event transport and child-only grouped events XML. `applyOwnership(entries,context)` prepares one source-ordered gain/transfer stream against successive detached ownership snapshots. `applyIndividualFavors` uses the shared favor grant preparation/commit service with exact provider qualification. Both require a saved EventReprocessor pass and call acceptDomainCommands before mutation. Saved command IDs and preconditions survive partial retries; changed source candidates reject instead of allocating replacement commands. Followups use the existing deterministic chargeEventScope child identity to keep source scopes distinct.
+
+Authoritative ownership/favor result arrays pass through [RewardEventPresentation](RewardEventPresentation.md) before API or event-summary presentation. Historical display keeps exact operation references and identity snapshots while omitting private source passages and detached prepared definitions. Native summary adapters handle ordinary, NPC/random, travel-section, additional-effect and reprocessed results with the same safe rows; parsed gain/transfer/grant proposals are never treated as proof of mutation.

@@ -2,8 +2,8 @@
 
 Weapon facts retain exact equipped item IDs and their current mechanics. Utility
 destinations and summon-template descriptors are deduplicated once in the compact
-`utilityCatalog`; actor records retain their eligible existing summons and dead
-targets. Conflicting canonical descriptors reject instead of silently choosing
+`utilityCatalog`; ordinary actor records retain their eligible existing summons and dead
+targets. Starting-technique authoring omits `summonActors` entirely; its service projection also skips that enumeration. Destinations, saved templates and dead targets remain available, and native inline typed templates can describe new summoned creatures. Conflicting canonical descriptors reject instead of silently choosing
 one. Runtime selections reference these IDs without repeating computed values.
 
 `TechniquePromptContext.js` builds prompt-only projections without changing saved
@@ -26,6 +26,18 @@ digest, conflicting variable metadata, duplicate actor variable keys, invalid
 canonical definitions, and nonfinite values raise an error. No actor, technique,
 or source count is capped.
 
+Starting-technique generation alone calls
+`compactTechniquePromptContext(fullContexts,{startingTechniqueSources:true})`.
+Its actor `<techniques>` field is a Markdown list rather than the detailed
+source-mechanics tree. Each line keeps the canonical technique ID, name, stored
+short description when present, learned status, every equipment/status grant's
+item or status identity (and originating ability identity when known), and
+current availability. Concurrent grants from the same item or status also show
+their distinct source IDs. It does not include full description, mechanics,
+costs, revisions or effect payloads. Text is escaped for Markdown and then by
+the existing XML renderer. Other callers retain the detailed projection by
+default; native catalogue and learning validation still use complete mechanics.
+
 `compactTechniqueActorFacts(actorFacts,{includeFormulaFacts=true})` retains
 qualification, health/incapacity, and ability identities/descriptions. The
 default also retains level, actual skills and attribute modifiers. Main authoring
@@ -45,14 +57,15 @@ lookups. Broad prompt-facing catalogues use
 `buildTechniqueCatalogueOutlineGroups` from [TechniqueSelectionContext](TechniqueSelectionContext.md),
 retaining only ID, name and stored short description under each discipline.
 
-[StartingTechniques](StartingTechniques.md) uses these compact projections for
+[StartingTechniques](StartingTechniques.md) uses the focused projection for
 both response modes and renders targeted facts as nested XML after the ordinary
 shared base context. It uses the shared
 [catalogue summary](TechniqueSelectionContext.md#ability-catalogue-lookup) as
 nested XML for every public identity, with exact ID/name and stored short
 description only.
-The actor-owned and granted source mechanics remain complete; there is no
-catalogue cap or change to authoritative validation.
+Each starting conversation projects only its current actor. Actor formula, resource and policy facts remain complete; utility facts retain destinations, saved summon templates and dead targets while omitting the unbounded existing-NPC summon list. Source
+mechanics remain authoritative in the service, with no catalogue cap or change
+to validation.
 
 The shared base context uses lightweight per-character Markdown repertoire lists
 from `TechniqueService.getTechniqueSummaries`, with names and `shortDescription`.

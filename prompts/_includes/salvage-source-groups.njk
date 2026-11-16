@@ -1,0 +1,13 @@
+Selected salvage source groups:
+{% for group in salvageSourceGroups %}
+- Group {{ group.id }}: rarity {{ group.rarity }}, absolute level {{ group.level }}, total selected quantity {{ group.quantity }}.
+{% for input in group.inputs %}  - {{ input.name }}; thingId {{ input.thingId }}; selected quantity {{ input.quantity }}. {{ input.description }}
+{% endfor %}
+{% endfor %}
+Judge one salvage attempt and one skill check for this complete selection. Calculate each rarity/level group's recovered yield independently, proportional to that group's selected quantity. A higher-quality group cannot improve another group's yield or quality. Every recovered output item must include <sourceGroupId> with its exact supplying group ID; keep outputs from different groups separate, even when their names match. The host derives absolute output levels from the supplying group; do not author absolute levels. Do not combine groups under a single output or borrow a higher group's level.
+
+All selected quantities are consumed at every success/failure degree; unselected stock remains. This consumption is already known: prefer <itemsConsumed/>. If you populate it, include every selected source exactly once using <item><thingId>exact source ID</thingId><quantity>full selected quantity</quantity></item>. Never return itemName consumption records or partial salvage consumption. Higher success may improve recovered quantity or quality, and never preserves selected sources.
+
+Use one <timeTaken> for the entire batch. Account for all selected units and the actual batch process, rather than quoting the duration or output of one unit. Return only the required result contract; do not repeat the known source-group definitions in your response.
+
+When revising a success-degree outcome, each explicit recovered <item> must supply its complete sourceGroupId, name and rarity. Item fields never inherit by position or from another source group. Omit count for one and relativeLevel for zero. To preserve all base recovered outputs unchanged, omit the complete <itemsRecovered> wrapper; to recover nothing, return <itemsRecovered/>.

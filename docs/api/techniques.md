@@ -2,6 +2,11 @@
 
 All routes use authoritative `Player` and `TechniqueService` state. Invalid requests return `{error, stack}` for the existing error modal.
 
+Technique catalogue definitions and available technique entries expose `disciplineIds`
+for all associated disciplines, retaining `disciplineId` as the original primary
+identity. Each available technique appears once in the API with one learned state;
+clients group it under each membership without creating additional learned copies.
+
 Panel responses include `balanceAuthoring`, the applicable managed healing recipe,
 actual skill/attribute choices, resource profiles and configured improvement steps.
 Authoring endpoints use a server-owned editor origin. A managed revision must
@@ -18,8 +23,8 @@ or authored mechanics, never the calculated preview values.
 | `GET /api/techniques?actor=ID&catalog=true` | Defaults to the current player. Returns actor identity/control flags, explicit discipline access, disciplines, separate `disciplineIcons[id]` presentation metadata, `disciplineEditContext`, grouped available/blocked techniques and their pinned sources, visible colocated targets, and authoritative formula facts. `catalog=true` additionally returns definitions for the existing authoring UI. Only the current player's panel has `canUse: true`. |
 | `PUT /api/techniques/access` | `{actorId, disciplineAccess}` replaces explicitly authored access after validating referenced disciplines. |
 | `PUT /api/techniques/disciplines` | Atomic combined editor save: `{actorId,edits:[{id,name,description}],accessIds:[id],accessReason?,expected}`. `accessIds` is the actor's complete explicit-access set. `expected` is the original GET `disciplineEditContext`. Returns the usual panel payload plus `disciplinesChanged` and `accessChanged`. Only names/descriptions are shared edits; existing access provenance is retained and only new grants require a reason. Unknown/duplicate IDs, malformed fields or stale baselines reject without partial metadata/access changes. |
-| `POST /api/techniques/disciplines` | Creates a strict discipline with a shared first-three-word name ID and collision suffix when no ID is supplied, or returns the existing complete-normalized-title canonical discipline without overwriting its metadata/access rules. Ambiguous canonical titles reject. |
-| `POST /api/techniques/catalog` | Creates one strict definition with revision mechanics. Missing ID uses the shared first-three-word technique-name allocator with numeric collision suffixes. New candidate `unique` is rejected with removal guidance; actors may share the definition ID. |
+| `POST /api/techniques/disciplines` | Creates a strict discipline with exactly `discipline_` plus its complete normalized title when no ID is supplied, or returns the existing complete-normalized-title canonical discipline without overwriting its metadata/access rules. Ambiguous titles and conflicting IDs reject. |
+| `POST /api/techniques/catalog` | Creates one strict definition with revision mechanics. Missing ID uses the shared sequential `technique` allocator; supplied IDs remain unchanged. New candidate `unique` is rejected with removal guidance; actors may share the definition ID. |
 | `POST /api/techniques/preview` | `{actorId, mechanics}` validates and evaluates a draft revision's costs/effects/formulas without learning, spending or applying effects. Returns the resolved `mechanics` plus costs and optional failure costs. |
 | `POST /api/techniques/:id/use-preview` | `{actorId,sourceId?,targetIds,weaponItemId?,utilitySelections?}` returns authoritative selected-source costs, failure costs, target count, resolved effects and selected weapon without a roll or mutation. Area `perTarget` costs and native weapon charge payment appear here. |
 | `PUT /api/techniques/:id/catalog` | `{actorId,mechanics,expectedCatalogRevision,convertToCustom?}` appends one shared catalogue revision after an exact latest-revision guard. It does not repin existing owners or grants. |

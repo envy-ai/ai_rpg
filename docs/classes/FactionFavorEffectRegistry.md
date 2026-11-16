@@ -13,3 +13,11 @@ Typed, engine-guaranteed effects that a [faction favor](FactionFavor.md) may car
 Static API: `types`, `has(type)`, `get(type)`, `describeAll()`, `normalize(effect, label)`.
 
 For target-sourced deliveries, native generation reports the newly committed crate and contents to the effect through optional `onCreated` callbacks. If generation or hydration fails, the effect deletes only those owned Things, contents first, without starting cooldown. The contents generator also rolls back its batch and restores pending seeds if its post-commit bookkeeping fails. A failed cleanup raises an `AggregateError` with the original failure and cleanup errors.
+
+## Shared healing and refill guarantees
+
+The single registry serves faction and individual providers. `heal` requires `{magnitude: small|medium|large|all}`, snapshots living beneficiary health/max-health, rechecks before native `modifyHealth`, and reports requested/calculated/actual healing. `HealingAmount.js` contains the native magnitude calculation shared with Events. Full-health zero-change recovery is valid; no resurrection/status removal occurs.
+
+`refill-item` requires `{mode: full}` or `{mode: amount, amount: positiveNumber}` plus the activation's exact owned `itemId`. Native ownership includes correctly linked installed modules. Preparation snapshots the existing single charge pool and parent identity, uses checked native decimal addition, and rejects over-capacity/discrete fractional requests. Commit calls native absolute `ItemChargeService.adjust`; it creates no pool/capacity and consumes no loose ammo. Receipts expose exact native operation, actor/item, before/after, units and actual delta.
+
+Item creation metadata carries `providerKind`, `providerId`, and `favorId`, retaining faction metadata for faction providers. Other service effects remain ordinary permitted LLM/event/tool outcomes. [FavorService](FavorService.md) owns activation receipts, cooldown and rollback across all guarantees.

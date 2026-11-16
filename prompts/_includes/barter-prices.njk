@@ -12,6 +12,7 @@
     <currency>{{ barter.player.currency | default(0, true) }}</currency>
   </player>
   <stockGeneration>
+    {% if barter.config.itemValueScaling %}<itemAbsoluteLevel>{{ barter.config.stockItemLevel | xmlText }}</itemAbsoluteLevel>{% endif %}
     <minimumNewItems>{{ barter.config.generatedStockMin }}</minimumNewItems>
     <maximumNewItems>{{ barter.config.generatedStockMax }}</maximumNewItems>
     <refreshingStock>{{ "true" if barter.config.refreshingStock else "false" }}</refreshingStock>
@@ -89,6 +90,7 @@ If this is a haggle pass, react to the player's offer and the opposed check resu
 Merchant type characters will tend to buy low and sell high, although they may be more flexible on prices during a haggle. Non-merchant characters may have more idiosyncratic and less profit-driven pricing, and may be more likely to refuse to buy or sell certain items at any price. Their prices will vary a lot depending on their attitude toward the player (some may be very charitable, others may be exploitative or predatory), their needs (e.g., a starving character might be willing to pay more for food and refuse to buy non-food items, while a lonely character might be willing to pay more for items that provide social interaction or emotional comfort), and the situation (e.g., a character who is desperate to escape a dangerous location might be willing to pay more for transportation or protective items). A skilled merchant, on the other hand, is more likely to base their prices on the *player's* needs than their own, although this varies based on their personality and morality as well. (Good merchants may *reduce* prices for items the player needs, while exploitative merchants might *raise* prices for those items.) In short: Use your judgement. This system is in place to make barter interesting and personal.
 
 When generating new stock items, consider the character's personality, needs, and situation. A practical and resourceful character might have useful tools, supplies, or salvaged items. A more whimsical or eccentric character might have oddities, curiosities, or handmade crafts. A wealthy and status-conscious character might have luxury goods or rare treasures. Always provide a short reason for why the character has each item in their inventory or barter stock.
+{% if barter.config.itemValueScaling %}New stock is created at the supplied itemAbsoluteLevel. Its value and merchant sell price are actual per-unit amounts at that already-known level, including its rarity; do not provide a level-1 baseline, apply a level formula again, or repeat the level in your response. An existing saved item's canonical value remains authoritative even if your new-stock value estimate differs; your explicit sell quote is your own pricing decision. Existing-item and haggle quotes use the listed actual standardValue and must not receive another level multiplier.{% endif %}
 
 </task>
 

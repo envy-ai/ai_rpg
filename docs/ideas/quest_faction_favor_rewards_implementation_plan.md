@@ -1,10 +1,10 @@
 # Quest faction favor rewards: implementation plan
 
-Status: proposed; no runtime changes implemented. This extends the existing [faction favor system](../classes/FactionFavorService.md) through [typed quest benefits](../classes/QuestRewardBenefitRegistry.md). It supersedes the generic callable-debt proposal in [quest nonmaterial rewards](quest_nonmaterial_rewards_plan.md) for quest-awarded faction favors.
+Status: implemented and verified. See the [progress ledger](quest_rewards_implementation_progress.md) and [acceptance record](quest_rewards_implementation_verification.md) for current source and verification evidence. The contracts below remain acceptance criteria.
 
 ## Shared prerequisites
 
-Implement the [shared implementation contracts](quest_rewards_shared_implementation.md#shared-implementation-contracts) first: explicit gameplay/reward exclusion and runtime admission/drain ordering, exact sequential/full-title ID adapters, global favor identity validation where applicable, and one common `Quest.rewardBenefitResults` schema backed by authoritative domain receipts. Settlement tracking is not a mutex. Domain phases below depend on these contracts rather than introducing independent locks or result maps. All behavior remains proposed.
+Implement the [shared implementation contracts](quest_rewards_shared_implementation.md#shared-implementation-contracts) first: explicit gameplay/reward exclusion and runtime admission/drain ordering, exact sequential/full-title ID adapters, global favor identity validation where applicable, and one common `Quest.rewardBenefitResults` schema backed by authoritative domain receipts. Settlement tracking is not a mutex. Domain phases below depend on these contracts rather than introducing independent locks or result maps. Current delivery status is tracked in the [progress ledger](quest_rewards_implementation_progress.md); these contracts remain acceptance criteria.
 
 ## Confirmed result and behavior
 

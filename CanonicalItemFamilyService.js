@@ -27,7 +27,7 @@ const INTRINSIC_METADATA = new Set([
     'rarity', 'itemType', 'itemTypeDetail', 'value', 'weight', 'properties', 'slot',
     'attributeBonuses', 'unscaledAttributeBonuses', 'causeStatusEffectOnTarget',
     'causeStatusEffectOnEquipper', 'itemReuseFamilyName', 'itemReuseFingerprint',
-    'itemFamilyId', 'level'
+    'itemFamilyId', 'level', 'itemValueAnchor'
 ]);
 
 function readRecord(value) {
@@ -48,7 +48,7 @@ function resolveFamily({ name, familyId = null, catalogue = ItemCatalogue }) {
     return byId || matches[0] || null;
 }
 
-function materialize({ family, rarity, absoluteLevel, instance = {}, scaleBonuses }) {
+function materialize({ family, rarity, absoluteLevel, instance = {}, scaleBonuses, initializeValueAnchor = true }) {
     if (!family || !Array.isArray(family.variants) || typeof scaleBonuses !== 'function') {
         throw new TypeError('Canonical materialization requires a saved family and native bonus scaler.');
     }
@@ -130,6 +130,9 @@ function materialize({ family, rarity, absoluteLevel, instance = {}, scaleBonuse
         attributeBonuses: clone(data.attributeBonuses),
         unscaledAttributeBonuses: clone(rawBonuses)
     });
+    const anchor = family.valueAnchors?.[rarity] || (initializeValueAnchor
+        ? require('./ItemValueService.js').observedAnchor({ level: absoluteLevel, metadata: { value: variant.value } }) : null);
+    if (anchor) require('./ItemValueService.js').applyAnchor(data, anchor);
     const slotClearingPatch = Object.fromEntries(fields.filter(field => field.builtIn === false
         && field.clearThingSlotWhenPresent === true
         && ThingFieldRegistry.hasMeaningfulValue(data[field.fieldName]))
@@ -163,7 +166,12 @@ function assertCanonicalCandidate({ thing, candidate, catalogue = ItemCatalogue,
         throw new Error(`thing.metadata.itemFamilyId is missing on legacy item ${JSON.stringify(after.name)}; review its canonical family before changing intrinsic fields.`);
     }
     const expectedData = materialize({ family, rarity: after.rarity,
-        absoluteLevel: after.level, instance: after, scaleBonuses });
+        absoluteLevel: after.level, instance: after, scaleBonuses,
+        initializeValueAnchor: after.metadata?.itemValueAnchor !== undefined });
+    const expectedAnchor = expectedData.metadata?.itemValueAnchor;
+    if (!equal(after.metadata?.itemValueAnchor, expectedAnchor)) {
+        throw new Error(`thing.metadata.itemValueAnchor conflicts with canonical family ${family.id} ${after.rarity}; preserve its original observed price and level.`);
+    }
     const expected = require('./Thing.js').fromJSON(expectedData, { register: false });
     if (!equal(catalogue.blueprintFrom(after), catalogue.blueprintFrom(expected))) {
         throw new Error(`thing.canonicalBase for ${JSON.stringify(after.name)} differs from family ${family.id} at ${after.rarity} level ${after.level}; use its exact canonical variant or author a distinct new family name before applying permanent changes.`);
@@ -187,7 +195,7 @@ function prepareCanonicalUpdate({ thing, candidate, catalogue = ItemCatalogue, s
     if (otherChanged) {
         throw new Error(`thing.${otherChanged} changes beyond rarity/level; author a distinct canonical family name before applying this permanent change.`);
     }
-    const metadataFields = new Set(['rarity', 'level', 'attributeBonuses', 'unscaledAttributeBonuses']);
+    const metadataFields = new Set(['rarity', 'level', 'attributeBonuses', 'unscaledAttributeBonuses', 'value', 'itemValueAnchor']);
     const beforeMetadata = before.metadata || {};
     const afterMetadata = after.metadata || {};
     const changedMetadata = Object.keys({ ...beforeMetadata, ...afterMetadata }).find(field =>

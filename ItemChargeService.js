@@ -46,6 +46,12 @@ class ItemChargeService {
         this.#operations.set(operationId, record);
         return clone(result);
     }
+    /** Capture only one operation for a surrounding native domain transaction. */
+    static captureOperationRollback(operationId) {
+        if (typeof operationId !== 'string' || !operationId.trim()) throw new Error('captureOperationRollback requires an exact operationId.');
+        const previous = this.#operations.get(operationId);
+        return () => { if (previous) this.#operations.set(operationId, clone(previous)); else this.#operations.delete(operationId); };
+    }
     static snapshot() { return this.toJSON(); }
     static restoreSnapshot(snapshot) { this.validateState(snapshot); this.#operations = new Map(snapshot.operations.map(record => [record.operationId, clone(record)])); }
     static preflightSpend({ actor, itemId, amount, operationId = null }) {

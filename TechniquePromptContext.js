@@ -19,9 +19,71 @@ function compactTechnique(technique) {
     };
 }
 
+const markdownText = value => String(value).replace(/\s+/g, ' ').trim().replace(/[\\`*_{}\[\]()#!|>~]/g, '\\$&');
+const markdownId = (value, path) => {
+    if (typeof value !== 'string' || !value.trim()) {
+        throw new Error(`${path} requires a nonempty saved ID. Restore the native source identity before starting-technique authoring.`);
+    }
+    if (!/[\[\]`\r\n]/.test(value)) return `[${value}]`;
+    const longestRun = Math.max(0, ...[...value.matchAll(/`+/g)].map(match => match[0].length));
+    const delimiter = '`'.repeat(longestRun + 1);
+    const padding = /^`|`$|^\s|\s$/.test(value) ? ' ' : '';
+    return `${delimiter}${padding}${value}${padding}${delimiter}`;
+};
+const unavailableNote = source => {
+    if (source.available !== false) return '';
+    const reasons = [...new Set((source.blockers || []).map(markdownText).filter(Boolean))];
+    return ` (currently unavailable${reasons.length ? `: ${reasons.join('; ')}` : ''})`;
+};
+
+function renderStartingTechniqueSources(techniques) {
+    if (!Array.isArray(techniques)) throw new TypeError('Starting technique sources must be an array.');
+    return techniques.map((technique, techniqueIndex) => {
+        if (!technique?.techniqueId || !technique?.name || !Array.isArray(technique.sources)) {
+            throw new Error('Starting technique source requires techniqueId, name, and sources.');
+        }
+        const clauses = [];
+        const sourceKeys = new Map();
+        const techniqueId = markdownId(technique.techniqueId, `techniques[${techniqueIndex}].techniqueId`);
+        for (const [sourceIndex, source] of technique.sources.entries()) {
+            if (source.sourceKind === 'learned') {
+                clauses.push(`Learned${unavailableNote(source)}`);
+                continue;
+            }
+            const kind = source.sourceKind;
+            if (kind !== 'equipment' && kind !== 'status') {
+                throw new Error(`techniques[${techniqueIndex}].sources[${sourceIndex}].sourceKind is ${JSON.stringify(kind)}; use learned, equipment, or status from a native technique source.`);
+            }
+            const id = kind === 'equipment' ? source.itemId : kind === 'status' ? source.statusId : null;
+            const name = kind === 'equipment' ? source.itemName : kind === 'status' ? source.statusName : null;
+            if (!id || !name || !source.sourceId) throw new Error(`techniques[${techniqueIndex}].sources[${sourceIndex}] lacks its ${kind} ID, name, or sourceId; restore the native grant identity before starting-technique authoring.`);
+            const sourceId = markdownId(source.sourceId, `techniques[${techniqueIndex}].sources[${sourceIndex}].sourceId`);
+            const label = kind === 'equipment' ? 'item' : kind === 'status' ? 'status' : null;
+            const key = `${kind}:${id}`;
+            sourceKeys.set(key, (sourceKeys.get(key) || 0) + 1);
+            let clause = `Granted by ${label} “${markdownText(name)}” ${markdownId(id, `techniques[${techniqueIndex}].sources[${sourceIndex}].${kind === 'equipment' ? 'itemId' : 'statusId'}`)}`;
+            if (source.abilityId) {
+                if (!source.abilityName) throw new Error(`techniques[${techniqueIndex}].sources[${sourceIndex}].abilityName is required with abilityId; restore the native ability source name.`);
+                clause += ` from ability “${markdownText(source.abilityName)}” ${markdownId(source.abilityId, `techniques[${techniqueIndex}].sources[${sourceIndex}].abilityId`)}`;
+            }
+            clause += unavailableNote(source);
+            clauses.push({ key, sourceId, text: clause });
+        }
+        const renderedClauses = clauses.map(clause => typeof clause === 'string' ? clause :
+            `${clause.text}${sourceKeys.get(clause.key) > 1 ? ` (source ${clause.sourceId})` : ''}`);
+        if (!renderedClauses.length) throw new Error(`techniques[${techniqueIndex}].sources is empty; restore at least one learned or active grant source.`);
+        if (!technique.sources.some(source => source.sourceKind === 'learned')) renderedClauses.push('not learned');
+        if (technique.available === false && technique.sources.some(source => source.available !== false)) renderedClauses.push('Currently unavailable');
+        const shortDescription = typeof technique.shortDescription === 'string' ? markdownText(technique.shortDescription) : '';
+        const purpose = shortDescription ? ` — ${shortDescription}${/[.!?]$/.test(shortDescription) ? '' : '.'}` : '';
+        return `* ${markdownText(technique.name)} ${techniqueId}${purpose} ${renderedClauses.join('; ')}.`;
+    }).join('\n');
+}
+
 /** Prompt-only projection. Persisted mechanics and client/editor DTOs stay complete. */
-function compactTechniquePromptContext(contexts) {
+function compactTechniquePromptContext(contexts, { startingTechniqueSources = false } = {}) {
     if (!Array.isArray(contexts)) throw new TypeError('Technique prompt contexts must be an array.');
+    if (typeof startingTechniqueSources !== 'boolean') throw new TypeError('startingTechniqueSources must be a boolean.');
     const balancePolicies = {};
     const formulaVariableSchema = new Map();
     const utilityDestinations = new Map();
@@ -69,7 +131,7 @@ function compactTechniquePromptContext(contexts) {
             chargeItems: clone(context.chargeItems || []),
             weaponItems: clone(context.weaponItems || []),
             utilityContext: {
-                summonActors: clone(context.utilityContext?.summonActors || []),
+                ...(!startingTechniqueSources ? { summonActors: clone(context.utilityContext?.summonActors || []) } : {}),
                 deadTargets: clone(context.utilityContext?.deadTargets || [])
             },
             formulaVariables,
@@ -78,7 +140,7 @@ function compactTechniquePromptContext(contexts) {
                 resourceProfiles: clone(authoring.resourceProfiles)
             },
             disciplineAccess: clone(context.disciplineAccess),
-            techniques: context.techniques.map(compactTechnique)
+            techniques: startingTechniqueSources ? renderStartingTechniqueSources(context.techniques) : context.techniques.map(compactTechnique)
         };
     });
     return { balancePolicies, formulaVariableSchema: [...formulaVariableSchema.values()], utilityCatalog: { destinations: [...utilityDestinations.values()], summonTemplates: [...summonTemplates.values()] }, actors };
@@ -111,4 +173,4 @@ function compactTechniqueCatalogue(definitions) {
     });
 }
 
-module.exports = { compactTechniquePromptContext, compactTechniqueActorFacts, compactTechniqueCatalogue };
+module.exports = { compactTechniquePromptContext, compactTechniqueActorFacts, compactTechniqueCatalogue, renderStartingTechniqueSources };

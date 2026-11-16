@@ -25,6 +25,25 @@ function resolveActionIconTarget(entityType, entityId, { players } = {}) {
         };
         update = values => { read(); actor.updateAbilityImage(abilityId, values); };
     } else if (entityType === 'favor') {
+        const parts = id.split(':');
+        if (parts[0] === 'individual') {
+            if (parts.length !== 3 || parts.some(part => !part)) throw new Error('Individual favor image entityId must be individual:providerCharacterId:favorId.');
+            const [, providerId, favorId] = parts;
+            const catalogue = require('./IndividualFavor.js');
+            const epoch = TechniqueService.getRuntimeEpoch();
+            read = () => {
+                if (TechniqueService.getRuntimeEpoch() !== epoch) throw new Error(`Individual favor icon target '${id}' changed because the game was reloaded.`);
+                const favor = catalogue.get(favorId);
+                if (!favor || favor.providerCharacterId !== providerId) throw new Error(`Individual favor '${favorId}' was not found on provider '${providerId}'.`);
+                const provider = players ? players.get(providerId) : Player.getById(providerId);
+                return { ...favor, providerKind: 'individual', providerId, providerName: provider?.name || favor.providerIdentity.name };
+            };
+            update = values => {
+                const { providerKind, providerId: ignoredId, providerName, ...favor } = read();
+                catalogue.set({ ...favor, ...values });
+            };
+        } else {
+        if (parts.length !== 1) throw new Error('Faction favor image entityId must be its exact favor ID; individual favors use individual:providerCharacterId:favorId.');
         const found = Faction.findFavor(id);
         if (!found) throw new Error(`Favor '${id}' was not found.`);
         const faction = found.faction;
@@ -35,6 +54,7 @@ function resolveActionIconTarget(entityType, entityId, { players } = {}) {
             return { ...favor, factionId: faction.id, factionName: faction.name, factionShortDescription: faction.shortDescription || '' };
         };
         update = values => { read(); faction.setFavor(id, values); };
+        }
     } else {
         const epoch = TechniqueService.getRuntimeEpoch();
         const discipline = entityType === 'discipline';

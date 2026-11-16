@@ -48,7 +48,7 @@ Request:
 - Body:
   - `questId` (required)
   - Optional scalar fields: `name`, `description`, `secretNotes`, `rewardCurrency`, `rewardXp`, `relativeLevel`, `rewardClaimed`, `paused`, `giverName`
-  - Optional collection fields: `rewardItems`, `rewardFactionReputation`, `rewardNpcDispositions`, `rewardBenefits`, `rewardNotes`, `objectives`
+  - Optional collection fields: `rewardItems`, `rewardFactionReputation`, `rewardNpcDispositions`, `rewardBenefits`, `rewardLargeItems`, `rewardNotes`, `objectives`
 
 Field behavior:
 - `questId` must identify a quest on the current player.
@@ -61,7 +61,8 @@ Field behavior:
 - `rewardClaimed` is stored as a boolean. Setting it true prevents the completion pipeline from granting that quest's completion rewards.
 - `giverName`, when supplied, is trimmed and stored as display metadata. The edit route does not resolve or rewrite `giverId`.
 - `objectives`, when supplied, replaces the quest objective list. Each entry must include a non-empty `description` and may include `id`, `completed`, and `optional`.
-- `rewardBenefits` must be an array of registered typed entries. Supported entries are `party-member` (`{ id, type: "party-member", targetId, label, description?, role? }`) and exact route knowledge (`{ id: "knowledge-route:<sourceLocationId>:<exitId>", type: "knowledge", subtype: "route", sourceLocationId, targetId: exitId, destinationLocationId, label, description? }`). Party targets must be living NPCs. Route targets must be existing outgoing hidden exits from hydrated source locations and must retain their pinned destination. Unsupported types/subtypes and missing/retargeted targets fail with 400. An already-applied benefit cannot be removed or have any identity field changed.
+- `rewardBenefits` supports `party-member`, exact `knowledge/route`, `technique-learn`, `technique-upgrade`, `faction-favor`, `individual-favor` and `property`. Party targets must be living NPCs; route targets pin an existing directed hidden exit and its destination. Receipt-backed types require canonical server preparation through [QuestRewardApi](../classes/QuestRewardApi.md). Unchanged public rows merge with the exact saved private promise by stable ID. Committed mechanical identities cannot change, including a domain commit whose applied-ID bookkeeping was interrupted. Unsupported or retargeted entries fail with correction guidance.
+- `rewardLargeItems` carries server-prepared detached scenery promises. Once a delivery entitlement exists, its full definition and identity are immutable. Delivery records, result maps and applied-ID bookkeeping are server-owned, separate from editable reward descriptions.
 - `rewardNotes` accepts an array of non-empty strings or newline-separated text. Notes are narrative-only and perform no mutation.
 
 `rewardFactionReputation` formats:
@@ -89,7 +90,7 @@ Response:
 
 Returns authoritative choices for typed quest-benefit editors.
 
-- Response: `{ success: true, routeKnowledge }`.
+- Response includes `routeKnowledge`, canonical technique/discipline references and learned upgrade choices, qualified favor providers/definitions, property candidates and recipients. See [QuestRewardApi](../classes/QuestRewardApi.md) for the complete authoring contract.
 - `routeKnowledge` contains one row per currently hidden outgoing exit: `{ sourceLocationId, sourceLocationName, targetId, direction, destinationLocationId, destinationLocationName, label }`, sorted for stable display.
 - Missing destinations are treated as corrupt graph state and return 500. The endpoint never invents or accepts free-form route ids.
 
@@ -187,3 +188,5 @@ The current player serializer exposes active quests as `player.quests` and compl
 Decided inline offers carry `decisionRevisable: true` until a valid gameplay action starts. Both choices remain visible, with the current choice disabled. The next ordinary gameplay turn, direct travel, plausible craft/location modification, checked container action, or nonzero manual clock change sets this flag false and retires the private revision record. Invalid/blocked preflight requests, information/meta prompts, comments, and save/load do not themselves close the window. A later failure after action execution begins does not reopen it.
 
 Editing, abandoning, progressing, or claiming rewards for one accepted quest seals only that quest's decision before mutation. This also applies to quest/objective mutation tools inside meta prompts. Granted rewards are never undone. A defensive changed-snapshot rejection locks the offer and returns an explicit stack-bearing error. Existing finalized offers without retained complete candidates remain final; they cannot be recovered from their public preview.
+
+Prepared technique/favor/property/large-item authoring, exact delivery decisions and safe editor DTOs are documented in [QuestRewardApi](../classes/QuestRewardApi.md). Unchanged public reward rows merge with canonical private state by stable ID; changed promises require a server preparation result. Committed benefits expose separate committedRewardBenefitIds and cannot be removed or mechanically rewritten, including interrupted applied-ID bookkeeping. Quest deletion/main-quest abandonment reject pending large-item deliveries. Final delivery does not invoke reward application again.

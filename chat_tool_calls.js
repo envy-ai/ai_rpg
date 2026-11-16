@@ -32,6 +32,9 @@ const StatusEffect = require('./StatusEffect.js');
 const { buildSkillCheckOutcomeToolContent } = require('./utils/skill-check-outcome-guidance.js');
 const { validateHiddenDiscoveryPair } = require('./HiddenDiscovery.js');
 const TechniqueSelectionContext = require('./TechniqueSelectionContext.js');
+const RewardToolOperations = require('./RewardToolOperations.js');
+const RewardOwnershipPresentation = require('./CharacterOwnershipPresentation.js');
+const RewardState = require('./CharacterOwnershipState.js');
 
 const MORE_INFO_MAX_MATCHES = 50;
 const CACHED_CHECK_TOOL_CALL_NOTE = 'You already made this tool call. Do not re-run tool calls for the same checks that you made in earlier drafts.';
@@ -57,6 +60,8 @@ const CHAT_TOOLS_THAT_MAY_LAUNCH_PROMPTS = new Set([
     'upsertFactionFields'
 ]);
 const MUTATING_CHAT_TOOL_NAMES = new Set([
+    'changeCharacterOwnership',
+    'grantIndividualFavor',
     'useTechnique',
     'editChatLogEntry',
     'regexReplace',
@@ -90,6 +95,7 @@ const MUTATING_CHAT_TOOL_NAMES = new Set([
     'alterLocation'
 ]);
 const TINY_BRAIN_LOOKUP_TOOL_NAMES = new Set([
+    'getCharacterOwnership', 'listOwnershipCandidates', 'listIndividualFavorProviders',
     'moreInfo', 'getHistory', 'getFullScene', 'listMysteryBoxes',
     'findMysteryBoxes', 'getMysteryBox', 'listMysteryThreads',
     'getMysteryThread', 'listLocationEntities', 'getTravelTime',
@@ -330,6 +336,7 @@ const ADMIN_UPDATE_OBJECT_FIELD_NAMES_BY_TYPE = Object.freeze({
         'rewardFactionReputation',
         'rewardNpcDispositions',
         'rewardBenefits',
+        'rewardLargeItems',
         'rewardNotes',
         'rewardClaimed',
         'secretNotes',
@@ -360,7 +367,15 @@ const UPDATE_OBJECT_FIELD_NAMES_BY_TYPE = Object.freeze(Object.fromEntries(
         Object.freeze(fieldNames.filter(fieldName => fieldName !== 'shortDescription'))
     ])
 ));
+const OWNERSHIP_SEED_TOOL_SCHEMA = Object.freeze({type:'object',description:'Optional explicit initial direct owner; never inferred from occupancy, a containing region or faction control. Requires established seed/story evidence and an exact existing living character ID.',properties:{ownerCharacterId:{type:'string'},reason:{type:'string',description:'Required actual established ownership evidence, not an aspiration or future promise.'}},required:['ownerCharacterId','reason'],additionalProperties:false});
+
 const CHAT_TOOL_DEFINITIONS = Object.freeze([
+    {type:'function',function:{name:'changeCharacterOwnership',description:'Complete a supported direct location/region ownership gain or transfer through the authoritative checked service. Use exact existing IDs. Gain requires unowned property; transfer needs established owner-consent, delegated-authority, adjudication or explicit-seizure. Death, occupancy, discussion or an unfulfilled promise do not qualify. The server binds owner/revision; no force, inheritance or administrative release.',parameters:{type:'object',properties:{command:{type:'string',enum:['gain','transfer']},targetKind:{type:'string',enum:['location','region']},targetId:{type:'string'},recipientCharacterId:{type:'string'},authority:{type:'string',enum:['owner-consent','delegated-authority','adjudication','explicit-seizure']},reason:{type:'string',description:'Required grounded evidence for the completed change.'}},required:['command','targetKind','targetId','recipientCharacterId','reason'],additionalProperties:false}}},
+    {type:'function',function:{name:'getCharacterOwnership',description:'Read safe direct ownership for one exact live location/region or canonical pending region ID. Does not expand, discover, visit or mutate anything. Names are display facts; inspect exact IDs before changing ownership.',parameters:{type:'object',properties:{targetKind:{type:'string',enum:['location','region']},targetId:{type:'string'}},required:['targetKind','targetId'],additionalProperties:false}}},
+    {type:'function',function:{name:'listOwnershipCandidates',description:'Read exact canonical location/region IDs, including pending regions and location stubs, and living player/NPC recipient IDs including off-location characters. Optional queries narrow this explicit lookup. No expansion, visits, discovery or ownership propagation.',parameters:{type:'object',properties:{targetKind:{type:'string',enum:['location','region']},propertyQuery:{type:'string'},characterQuery:{type:'string'}},additionalProperties:false}}},
+    {type:'function',function:{name:'listIndividualFavorProviders',description:'Read known individual favor definitions and the exact beneficiary current repeatable entitlements, including archived/deceased provider display. Optional providerCharacterId selects one exact provider. This is inspection only, not grant or activation.',parameters:{type:'object',properties:{providerCharacterId:{type:'string'},beneficiaryCharacterId:{type:'string'}},additionalProperties:false}}},
+    {type:'function',function:{name:'grantIndividualFavor',description:'Grant a permanent repeatable individual service entitlement established by actual story facts. Choose exactly one existingFavorId or complete nested <newFavor> XML, using ordinary native favor fields/effects and no IDs/provider/receipts inside that definition. One-time assistance and unfulfilled promises do not qualify. Optional beneficiary defaults to the known player. This grants access only; it does not activate or apply service effects.',parameters:{type:'object',properties:{providerCharacterId:{type:'string'},beneficiaryCharacterId:{type:'string'},existingFavorId:{type:'string'},newFavorXml:{type:'string',description:'Exactly one <newFavor> native XML definition with name,shortDescription,description,cooldownMinutes,requiresTarget, optional targetPrompt/presence and effect. No JSON, IDs or arbitrary tool calls.'},reason:{type:'string',description:'Required established permanent repeatable commitment evidence.'}},required:['providerCharacterId','reason'],additionalProperties:false}}},
+
     { type: 'function', function: { name: 'useTechnique', description: 'Resolve a known, discoverable catalogue or qualified novel technique before narrating outcomes. Look up actor/technique names with getTechniqueDetails before choosing source pins, targets and outcomes; its read-only XML supplies canonical IDs and mechanics. Catalogue discovery adds discoveryIntent. For the main player action, qualified novel attempts supply disciplineXml containing one XML discipline group with exactly one child technique, and omit new IDs for engine assignment. Other prompt families may use known techniques only. Follow the shared automatic authoring contract; never duplicate effects as ordinary attacks.', parameters: { type: 'object', properties: { actor: { type: 'string' }, techniqueId: { type: 'string' }, sourceId: { type: 'string' }, targetIds: { type: 'array', items: { type: 'string' }, minItems: 1 }, weaponItemId: { type: 'string', description: 'Exact equipped weapon ID for weapon-based damage; required when several weapons qualify.' }, utilitySelections: { type: 'object', description: 'Utility choices keyed by the saved effect ID. Supply only required choices from the provided canonical facts.', additionalProperties: { type: 'object', properties: { destinationId: { type: 'string' }, actorId: { type: 'string' }, templateId: { type: 'string' } }, additionalProperties: false } }, operationId: { type: 'string', description: 'Reference an existing committed same-turn attempt only; never invent an ID.' }, newAttempt: { type: 'boolean', description: 'True only for a deliberate additional attempt; mutually exclusive with operationId.' }, intent: { type: 'string' }, discoveryIntent: { type: 'string' }, disciplineXml: { type: 'string', description: 'One shared XML <discipline> group: existing disciplineId OR new name/description/accessRequirements/publicAccess, followed by techniques containing exactly one technique/candidate. Child candidates omit disciplineId, id and provenance. No JSON payload inside XML.' } }, required: ['actor', 'targetIds', 'intent'], additionalProperties: false } } },
     {
         type: 'function',
@@ -874,6 +889,7 @@ const CHAT_TOOL_DEFINITIONS = Object.freeze([
             parameters: {
                 type: 'object',
                 properties: {
+                    ownership: OWNERSHIP_SEED_TOOL_SCHEMA,
                     regionName: {
                         type: 'string',
                         description: 'Name for the new region stub.'
@@ -916,6 +932,7 @@ const CHAT_TOOL_DEFINITIONS = Object.freeze([
             parameters: {
                 type: 'object',
                 properties: {
+                    ownership: OWNERSHIP_SEED_TOOL_SCHEMA,
                     locationName: {
                         type: 'string',
                         description: 'Name for the destination location stub.'
@@ -958,6 +975,7 @@ const CHAT_TOOL_DEFINITIONS = Object.freeze([
             parameters: {
                 type: 'object',
                 properties: {
+                    ownership: OWNERSHIP_SEED_TOOL_SCHEMA,
                     fromLocation: {
                         type: 'string',
                         description: 'Origin location ID or name.'
@@ -4763,6 +4781,124 @@ const createChatToolRuntime = ({
         return resolved;
     };
 
+    const ownershipService = () => {
+        const service=Globals.characterOwnershipService;
+        if (!service) throw new Error('Canonical character ownership service is unavailable in this tool scope.');
+        return service;
+    };
+    const rewardOperations=new RewardToolOperations({getHistory:getChatHistory,getPlayer:getCurrentPlayer,
+        appendEntry:entry=>Globals.appendChatEntry(entry),
+        assertCurrent:()=>{if (typeof Globals.assertRewardGameplayCurrent!=='function') throw new Error('Reward tools require admitted native gameplay mutation ownership.');Globals.assertRewardGameplayCurrent();}});
+    const optionalRewardText=(value,path)=>value===undefined||value===null||(typeof value==='string'&&!value.trim())?null:RewardState.text(value,path);
+    const rememberRewardResult=(kind,value)=>{
+        const current=Globals.getRewardGameplayContext?.();
+        if (!current) throw new Error('Committed reward tool result lost its canonical gameplay source context.');
+        const key=kind==='ownership'?'committedOwnershipResults':'committedIndividualFavorGrantResults';
+        current[key] ||= new Map();current[key].set(value.operationId,value);
+    };
+    const ownershipToolResult=receipt=>{
+        const safe=require('./RewardEventPresentation.js').safeOwnership(receipt);
+        rememberRewardResult('ownership',safe);
+        Globals.emitToClient(null,'character_ownership_updated',{receipt:safe});
+        return {content:['<characterOwnershipResult>',...renderXmlNode('receipt',safe,1),'<instructions>This exact ownership change is already committed. Narrate its historical result; do not transfer again. If an event notification is needed, reference ownershipReceipt with this operationId and fingerprint. Unrelated later transfers remain independent.</instructions>','</characterOwnershipResult>'].join('\n'),metadata:{ownershipChanges:[safe],ownershipReceipt:{operationId:safe.operationId,fingerprint:safe.fingerprint,targetKind:safe.targetKind,targetId:safe.targetId,recipientCharacterId:safe.afterOwnerCharacterId},mutationReceipt:{operationId:safe.operationId,domain:'character-ownership',committed:true}}};
+    };
+    const executeChangeCharacterOwnershipTool=(raw,toolSource)=>{
+        RewardState.keys(raw,['command','targetKind','targetId','recipientCharacterId','authority','reason'],'changeCharacterOwnership');
+        if (!['gain','transfer'].includes(raw.command)) throw new Error('changeCharacterOwnership.command must be gain or transfer; release is an explicit administrative action.');
+        const reason=RewardState.text(raw.reason,'changeCharacterOwnership.reason');
+        const authority=optionalRewardText(raw.authority,'changeCharacterOwnership.authority');
+        if (raw.command==='gain'&&authority) throw new Error('changeCharacterOwnership.authority belongs to transfer; omit it for an unowned gain.');
+        if (raw.command==='transfer'&&!['owner-consent','delegated-authority','adjudication','explicit-seizure'].includes(authority)) throw new Error('changeCharacterOwnership.authority must be owner-consent, delegated-authority, adjudication or explicit-seizure established in the supplied context.');
+        const service=ownershipService();
+        const command=rewardOperations.accept({...toolSource,request:raw,category:'ownership_operation'},({operationId,source})=>service.prepare(raw.command,{targetKind:raw.targetKind,targetId:raw.targetId,recipientCharacterId:raw.recipientCharacterId,operationId,source:{source:'event',reason,...(authority?{authority}:{}),...source}}));
+        Globals.assertRewardGameplayCurrent();
+        return ownershipToolResult(service.commit(command));
+    };
+    const executeGetCharacterOwnershipTool=raw=>{
+        RewardState.keys(raw,['targetKind','targetId'],'getCharacterOwnership');
+        const service=ownershipService(),entity=service.resolveTarget(raw.targetKind,raw.targetId);
+        const value={kind:raw.targetKind,id:raw.targetId,name:entity.name||entity.originalName||raw.targetId,isStub:Boolean(entity.isStub||(!service.getRegion(raw.targetId)&&raw.targetKind==='region')),characterOwnership:RewardOwnershipPresentation.ownership(entity,{findCharacter:service.getCharacter})};
+        return {content:['<characterOwnership>',...renderXmlNode('property',value,1),'</characterOwnership>'].join('\n'),metadata:{readOnly:true,targetKind:raw.targetKind,targetId:raw.targetId}};
+    };
+    const executeListOwnershipCandidatesTool=raw=>{
+        RewardState.keys(raw,['targetKind','propertyQuery','characterQuery'],'listOwnershipCandidates');
+        if (raw.targetKind!==undefined&&!['location','region'].includes(raw.targetKind)) throw new Error('listOwnershipCandidates.targetKind must be location or region.');
+        const propertyQuery=optionalRewardText(raw.propertyQuery,'listOwnershipCandidates.propertyQuery')?.toLowerCase();
+        const characterQuery=optionalRewardText(raw.characterQuery,'listOwnershipCandidates.characterQuery')?.toLowerCase();
+        const matches=(entity,query)=>!query||[entity.id,entity.name,entity.originalName].some(value=>typeof value==='string'&&value.toLowerCase().includes(query));
+        const service=ownershipService(),pending=getPendingRegionStubs();
+        const properties=[...service.listLocations().map(entity=>({kind:'location',entity})),...service.listRegions().map(entity=>({kind:'region',entity})),...(pending instanceof Map?[...pending].filter(([id])=>!service.getRegion(id)).map(([id,entry])=>({kind:'region',entity:{...entry,id,isStub:true}})):[])]
+            .filter(({kind,entity})=>(!raw.targetKind||raw.targetKind===kind)&&matches(entity,propertyQuery))
+            .map(({kind,entity})=>({kind,id:entity.id,name:entity.name||entity.originalName||entity.id,isStub:Boolean(entity.isStub),characterOwnership:RewardOwnershipPresentation.ownership(entity,{findCharacter:service.getCharacter})}));
+        const recipients=Player.getAll().filter(actor=>!actor.isDead&&actor.health>0&&matches(actor,characterQuery)).map(actor=>({id:actor.id,name:actor.name,isNPC:Boolean(actor.isNPC)}));
+        return {content:['<ownershipCandidates>',...renderXmlNode('properties',properties,1),...renderXmlNode('livingRecipients',recipients,1),'</ownershipCandidates>'].join('\n'),metadata:{readOnly:true,propertyCount:properties.length,recipientCount:recipients.length}};
+    };
+    const executeListIndividualFavorProvidersTool=raw=>{
+        RewardState.keys(raw,['providerCharacterId','beneficiaryCharacterId'],'listIndividualFavorProviders');
+        const providerId=optionalRewardText(raw.providerCharacterId,'listIndividualFavorProviders.providerCharacterId');
+        const beneficiaryId=optionalRewardText(raw.beneficiaryCharacterId,'listIndividualFavorProviders.beneficiaryCharacterId')||getCurrentPlayer()?.id;
+        const beneficiary=Player.getById(beneficiaryId);
+        if (!beneficiary) throw new Error('listIndividualFavorProviders.beneficiaryCharacterId must identify an existing canonical character.');
+        const Individual=require('./IndividualFavor.js');
+        const providerIds=providerId?[providerId]:[...new Set(Individual.all().map(favor=>favor.providerCharacterId))];
+        const providers=providerIds.map(id=>{
+            const actor=Player.getById(id),favors=Individual.forProvider(id);
+            if (!actor&&!favors.length) throw new Error(`Individual provider ${id} has no canonical character or retained definition; look up an exact existing provider ID.`);
+            return {id,name:actor?.name||favors[0].providerIdentity.name,status:actor?(actor.isDead?'deceased':'living'):'archived provider',favors:favors.map(({id,name,shortDescription,description,cooldownMinutes,presence,requiresTarget,targetPrompt,effect})=>({id,name,shortDescription,description,cooldownMinutes,presence,requiresTarget,targetPrompt,effect,unlocked:Boolean(beneficiary.getIndividualFavorGrant(id))}))};
+        });
+        return {content:['<individualFavorProviders>',...renderXmlNode('beneficiary',{id:beneficiary.id,name:beneficiary.name},1),...renderXmlNode('providers',providers,1),'</individualFavorProviders>'].join('\n'),metadata:{readOnly:true,providerCount:providers.length,beneficiaryCharacterId:beneficiary.id}};
+    };
+    const executeGrantIndividualFavorTool=(raw,toolSource)=>{
+        RewardState.keys(raw,['providerCharacterId','beneficiaryCharacterId','existingFavorId','newFavorXml','reason'],'grantIndividualFavor');
+        const providerId=RewardState.text(raw.providerCharacterId,'grantIndividualFavor.providerCharacterId');
+        const reason=RewardState.text(raw.reason,'grantIndividualFavor.reason');
+        const existing=optionalRewardText(raw.existingFavorId,'grantIndividualFavor.existingFavorId');
+        const definition=optionalRewardText(raw.newFavorXml,'grantIndividualFavor.newFavorXml');
+        if (Boolean(existing)===Boolean(definition)) throw new Error('grantIndividualFavor requires exactly one existingFavorId or newFavorXml; supply an exact reference or complete native nested definition.');
+        const document=Utils.parseXmlDocumentStrict('<individualFavor/>'),root=document.documentElement;
+        const scalar=(parent,key,value)=>{const child=document.createElement(key);child.appendChild(document.createTextNode(value));parent.appendChild(child);};
+        scalar(root,'providerCharacterId',providerId);scalar(root,'reason',reason);
+        const beneficiary=optionalRewardText(raw.beneficiaryCharacterId,'grantIndividualFavor.beneficiaryCharacterId');
+        if (beneficiary) scalar(root,'beneficiaryCharacterId',beneficiary);
+        if (existing) {const reference=document.createElement('existingFavor');scalar(reference,'favorId',existing);root.appendChild(reference);}
+        else {const parsed=Utils.parseXmlDocumentStrict(definition).documentElement;if (parsed.tagName!=='newFavor') throw new Error('grantIndividualFavor.newFavorXml requires one newFavor root with native fields.');root.appendChild(parsed.cloneNode(true));}
+        const proposal=require('./FactionFavorXml.js').parseGrantNode(root,{providerKind:'individual',event:true,path:'grantIndividualFavor'});
+        const Grants=require('./IndividualFavorGrants.js');
+        const context={player:getCurrentPlayer(),providerKind:'individual',findActorById:id=>Player.getById(id),findFactionById:id=>Faction.getById(id),assertCurrent:()=>Globals.assertRewardGameplayCurrent()};
+        const command=rewardOperations.accept({...toolSource,request:raw,category:'individual_favor_grant'},({operationId,source})=>Grants.prepare(proposal,{...context,operationId,source:{kind:'tool',reason,...source}}));
+        Globals.assertRewardGameplayCurrent();
+        const safe=require('./RewardEventPresentation.js').safeIndividualFavor(Grants.commit(command,context));
+        rememberRewardResult('individual-favor',safe);
+        Globals.emitToClient(null,'individual_favors_updated',{reason:'tool_grant',providerId:safe.providerId,beneficiaryCharacterId:safe.beneficiaryCharacterId,favorId:safe.favorId});
+        return {content:['<individualFavorGrantResult>',...renderXmlNode('receipt',safe,1),'<instructions>This permanent repeatable entitlement is already committed. Narrate access without granting again or activating the service. Do not emit a newFavor event for this same grant; an exact notification must reference its committed operationId and requestFingerprint. Unrelated new commitments remain independent.</instructions>','</individualFavorGrantResult>'].join('\n'),metadata:{individualFavorChanges:[safe],favorGrantReceipt:safe,mutationReceipt:{operationId:safe.operationId,domain:'individual-favor-grant',committed:true}}};
+    };
+    const validateOwnershipSeed=(seed,toolSource)=>{
+        if (seed===undefined) return null;
+        RewardState.keys(seed,['ownerCharacterId','reason'],'ownership seed');
+        const normalized={ownerCharacterId:RewardState.text(seed.ownerCharacterId,'ownership seed.ownerCharacterId'),reason:RewardState.text(seed.reason,'ownership seed.reason')};
+        RewardState.text(toolSource?.roundKey,'ownership seed.sourceRound');
+        RewardState.text(toolSource?.toolCallId,'ownership seed.toolCallId');
+        const original=getChatHistory().find(entry=>entry?.role==='user'&&(entry.id===toolSource.roundKey||entry.metadata?.requestId===toolSource.roundKey));
+        RewardState.text(original?.content||toolSource.sourceText,'ownership seed.sourcePassage');
+        if (typeof Globals.assertRewardGameplayCurrent!=='function') throw new Error('Ownership seeds require admitted native gameplay mutation ownership.');
+        Globals.assertRewardGameplayCurrent();
+        ownershipService().recipient(normalized.ownerCharacterId);
+        return normalized;
+    };
+    const validateKnownSeedTarget=(kind,id,seed)=>{
+        if (!seed||!id) return;
+        const service=ownershipService(),state=service.read(service.resolveTarget(kind,id));
+        service.validatePreconditions({command:'gain',recipientCharacterId:seed.ownerCharacterId,expectedOwnerCharacterId:state.ownerCharacterId,expectedRevision:state.revision},state);
+    };
+    const applyOwnershipSeed=(kind,id,seed,toolSource)=>{
+        if (!seed) return null;
+        const service=ownershipService();
+        const command=rewardOperations.accept({...toolSource,toolName:`${toolSource.toolName}:ownership`,request:{targetKind:kind,targetId:id,ownership:seed},category:'ownership_operation'},({operationId,source})=>service.prepareGain({targetKind:kind,targetId:id,recipientCharacterId:seed.ownerCharacterId,operationId,source:{source:'seed',reason:seed.reason,...source}}));
+        Globals.assertRewardGameplayCurrent();
+        const receipt=service.commit(command);ownershipToolResult(receipt);
+        return require('./RewardEventPresentation.js').safeOwnership(receipt);
+    };
+
     const executeCreateRegionStubTool = async ({
         regionName,
         originLocation = null,
@@ -4770,9 +4906,11 @@ const createChatToolRuntime = ({
         description = null,
         parentRegion = null,
         vehicleType = null,
-        relativeLevel = null
-    } = {}) => {
+        relativeLevel = null,
+        ownership = undefined
+    } = {}, toolSource = {}) => {
         const functionName = 'createRegionStub';
+        const ownershipSeed=validateOwnershipSeed(ownership,toolSource);
         const targetRegionName = normalizeRequiredString(regionName, { functionName, fieldName: 'regionName' });
         const originLocationRecord = resolveOriginLocationForCreation({
             originLocation,
@@ -4795,6 +4933,11 @@ const createChatToolRuntime = ({
             })
             : null;
 
+        if (ownershipSeed) {
+            const existingTarget=resolveRegionReference(targetRegionName,{fieldName:'regionName',allowPending:true,allowMissing:true});
+            if (existingTarget) validateKnownSeedTarget('region',existingTarget.id,ownershipSeed);
+            else if (resolveLocationReference(targetRegionName,{fieldName:'regionName',allowMissing:true})) throw new Error('createRegionStub ownership seed names an existing location instead of a region; select its exact location ownership target or use a distinct new region name.');
+        }
         const pendingBefore = getPendingRegionStubs();
         const pendingRegionIdsBefore = pendingBefore instanceof Map
             ? new Set(Array.from(pendingBefore.keys()))
@@ -4835,6 +4978,12 @@ const createChatToolRuntime = ({
             && !pendingRegionIdsBefore.has(resolvedRegionId)
         );
 
+        if (ownershipSeed) {
+            const target=(regions instanceof Map?regions.get(resolvedRegionId):null)||(pendingRegionStubs instanceof Map?pendingRegionStubs.get(resolvedRegionId):null);
+            const requested=targetRegionName.trim().toLowerCase();
+            if (!target||(!stubMetadata.isRegionEntryStub&&![target.name,target.originalName].some(value=>typeof value==='string'&&value.trim().toLowerCase()===requested))) throw new Error('createRegionStub ownership seed did not resolve the promised region; use an exact existing region ownership target or a distinct new region name, rather than owning a containing region through a matching location.');
+        }
+        const ownershipReceipt=applyOwnershipSeed('region',resolvedRegionId,ownershipSeed,toolSource);
         const lines = [
             '<createRegionStubResult>',
             '  <status>success</status>',
@@ -4862,6 +5011,7 @@ const createChatToolRuntime = ({
                 regionId: resolvedRegionId,
                 regionName: resolvedRegionName,
                 createdRegionStub,
+                ...(ownershipReceipt?{ownershipChanges:[ownershipReceipt],ownershipReceipt}:{}),
                 entryStubLocationId: regionEntryStub.id || null
             }
         };
@@ -4874,9 +5024,11 @@ const createChatToolRuntime = ({
         description = null,
         targetRegion = null,
         vehicleType = null,
-        relativeLevel = null
-    } = {}) => {
+        relativeLevel = null,
+        ownership = undefined
+    } = {}, toolSource = {}) => {
         const functionName = 'createLocationStub';
+        const ownershipSeed=validateOwnershipSeed(ownership,toolSource);
         const targetLocationName = normalizeRequiredString(locationName, {
             functionName,
             fieldName: 'locationName'
@@ -4897,7 +5049,7 @@ const createChatToolRuntime = ({
         const resolvedTargetRegion = targetRegionQuery
             ? resolveRegionReference(targetRegionQuery, {
                 fieldName: 'targetRegion',
-                allowPending: false,
+                allowPending: true,
                 allowMissing: false
             })
             : null;
@@ -4909,6 +5061,7 @@ const createChatToolRuntime = ({
             allowMissing: true
         });
         let createdLocationStub = false;
+        if (destinationLocation) validateKnownSeedTarget('location',destinationLocation.id,ownershipSeed);
 
         if (!destinationLocation) {
             destinationLocation = await createLocationFromEvent({
@@ -4951,6 +5104,7 @@ const createChatToolRuntime = ({
             vehicleType: vehicleTypeText || null
         });
 
+        const ownershipReceipt=applyOwnershipSeed('location',destinationLocation.id,ownershipSeed,toolSource);
         const lines = [
             '<createLocationStubResult>',
             '  <status>success</status>',
@@ -4965,7 +5119,8 @@ const createChatToolRuntime = ({
                 name: destinationLocation.name || null,
                 regionId: destinationRegionId || null,
                 regionName: locationRegionName(destinationLocation),
-                createdLocationStub
+                createdLocationStub,
+                ...(ownershipReceipt?{ownershipChanges:[ownershipReceipt],ownershipReceipt}:{}),
             }, 1),
             '</createLocationStubResult>'
         ];
@@ -4973,6 +5128,7 @@ const createChatToolRuntime = ({
         return {
             content: lines.join('\n'),
             metadata: {
+                ...(ownershipReceipt?{ownershipChanges:[ownershipReceipt],ownershipReceipt}:{}),
                 status: 'success',
                 originLocationId: originLocationRecord.id || null,
                 locationId: destinationLocation.id || null,
@@ -5096,9 +5252,11 @@ const createChatToolRuntime = ({
         vehicleType = null,
         relativeLevel = null,
         hiddenFromPlayer = false,
-        discoveryDifficulty = null
-    } = {}) => {
+        discoveryDifficulty = null,
+        ownership = undefined
+    } = {}, toolSource = {}) => {
         const functionName = 'createExit';
+        const ownershipSeed=validateOwnershipSeed(ownership,toolSource);
         if (!Number.isInteger(travelTimeMinutes) || travelTimeMinutes < 1) {
             throw new ToolVisibleError(
                 'createExit "travelTimeMinutes" is required and must be a positive integer number of minutes.',
@@ -5135,6 +5293,10 @@ const createChatToolRuntime = ({
             regionQuery: fromRegionQuery
         });
         const originRegionId = locationRegionId(originLocation);
+        if (ownershipSeed) {
+            const candidate=toRegionQuery?resolveRegionReference(toRegionQuery,{fieldName:'toRegion',allowPending:true,allowMissing:true}):resolveLocationReference(toLocationQuery,{fieldName:'toLocation',allowMissing:true});
+            if (candidate) validateKnownSeedTarget(toRegionQuery?'region':'location',candidate.id,ownershipSeed);
+        }
 
         let destinationLocation = null;
         let destinationRegionId = null;
@@ -5302,7 +5464,8 @@ const createChatToolRuntime = ({
             throw new ToolVisibleError('createExit will not change hidden state on an existing duplicate exit.', { code: 'duplicate_exit' });
         }
 
-        const status = duplicateIgnored ? 'unchanged' : 'success';
+        const ownershipReceipt=applyOwnershipSeed(destinationKind==='region'?'region':'location',destinationKind==='region'?destinationRegionId:destinationLocation.id,ownershipSeed,toolSource);
+        const status = duplicateIgnored&&ownershipReceipt?.outcome!=='applied' ? 'unchanged' : 'success';
 
         const lines = [
             '<createExitResult>',
@@ -5322,7 +5485,8 @@ const createChatToolRuntime = ({
                 createdLocationStub,
                 createdRegionStub,
                 duplicateIgnored,
-                duplicateExitId
+                duplicateExitId,
+                ...(ownershipReceipt?{ownershipChanges:[ownershipReceipt],ownershipReceipt}:{}),
             }, 1),
             '</createExitResult>'
         ];
@@ -5330,6 +5494,7 @@ const createChatToolRuntime = ({
         return {
             content: lines.join('\n'),
             metadata: {
+                ...(ownershipReceipt?{ownershipChanges:[ownershipReceipt],ownershipReceipt}:{}),
                 status,
                 originLocationId: originLocation.id || null,
                 destinationKind,
@@ -6793,6 +6958,7 @@ const createChatToolRuntime = ({
             if (MORE_INFO_COMPACT_OMITTED_FIELDS.has(key)) {
                 continue;
             }
+            if (['characterOwnership','regionCharacterOwnership','targetRegionCharacterOwnership'].includes(key)) {compacted[key]=entryValue===null&&key!=='characterOwnership'?null:RewardOwnershipPresentation.ownership({characterOwnership:entryValue},{findCharacter:id=>Player.getById(id)});continue;}
             compacted[key] = compactMoreInfoRecord(entryValue);
         }
         return compacted;
@@ -6800,10 +6966,13 @@ const createChatToolRuntime = ({
 
     const serializeMoreInfoRecord = (record, { includeFullState = false } = {}) => {
         const serialized = serializeUpdateObjectRecord(record);
-        if (!serialized || includeFullState) {
-            return serialized;
+        if (!serialized) return serialized;
+        if (record?.characterOwnership !== undefined) serialized.characterOwnership=RewardOwnershipPresentation.ownership(record,{findCharacter:id=>Player.getById(id)});
+        if (record?.regionId&&record?.characterOwnership) {
+            const containing=getRegionsMap().get(record.regionId)||getPendingRegionStubs().get(record.regionId);
+            if (containing) serialized.regionCharacterOwnership=RewardOwnershipPresentation.ownership(containing,{findCharacter:id=>Player.getById(id)});
         }
-        return compactMoreInfoRecord(serialized);
+        return includeFullState ? serialized : compactMoreInfoRecord(serialized);
     };
 
     const buildUpdateObjectCandidate = (target) => ({
@@ -7199,6 +7368,7 @@ const createChatToolRuntime = ({
             'rewardItems',
             'rewardNpcDispositions',
             'rewardBenefits',
+            'rewardLargeItems',
             'rewardNotes',
             'attributes',
             'skills',
@@ -7293,9 +7463,14 @@ const createChatToolRuntime = ({
                 const currentPlayer = getCurrentPlayer();
                 return questRewardBenefitRegistry.validateAll(rawValue, {
                     player: currentPlayer,
+                    ownershipService: Globals.characterOwnershipService,
+                    findFactionById: id => Faction.getById(id),
                     findActorById: id => getAllCharacters().find(actor => toTrimmedString(actor?.id) === id) || null,
                     findLocationById: id => getAllLocations().find(location => toTrimmedString(location?.id) === id) || null
                 });
+            }
+            if (objectType === 'quest' && fieldName === 'rewardLargeItems') {
+                return Quest.normalizeRewardLargeItems(rawValue);
             }
             if (objectType === 'quest' && fieldName === 'rewardNotes') {
                 return Quest.normalizeRewardNotes(rawValue);
@@ -8233,6 +8408,11 @@ const createChatToolRuntime = ({
                 throw visibleError;
             }
         } else {
+            if (canonicalObjectType === 'quest') {
+                require('./QuestRewardStateGuard.js').assertEditable(target.record,
+                    Object.fromEntries(operations.map(operation => [operation.fieldName, operation.value])),
+                    { player: getCurrentPlayer(), ownershipService: Globals.characterOwnershipService });
+            }
             if (operations.length && ['quest', 'objective'].includes(canonicalObjectType)) {
                 Globals.sealQuestOfferDecisions?.({ questId: canonicalObjectType === 'quest' ? target.record.id : target.owner.id });
             }
@@ -12572,6 +12752,7 @@ const createChatToolRuntime = ({
             forcedSkillCheckRoll = null,
             dieRollOverride = null,
             promptStream = null,
+            toolSourceText = null,
             allowRelationshipRemoval = false,
             allowDirectShortDescriptionUpdates = false
         } = {}
@@ -12641,6 +12822,7 @@ const createChatToolRuntime = ({
                 : null;
             if (cacheKey && resultCache.entries.has(cacheKey)) {
                 const cachedResult = cloneToolResult(resultCache.entries.get(cacheKey));
+                if (cachedResult.metadata?.rewardToolRequestFingerprint!==undefined||['changeCharacterOwnership','grantIndividualFavor'].includes(toolCall.functionName)||(['createRegionStub','createLocationStub','createExit'].includes(toolCall.functionName)&&argumentsObject.ownership!==undefined)) {if (cachedResult.metadata?.rewardToolRequestFingerprint!==RewardState.fingerprint(argumentsObject)) throw new Error('This exact accepted reward tool-call ID was reused with changed input; retain its immutable request or start a new checked call.');}
                 if (['resolveAttack', 'resolveAreaAttack'].includes(toolCall.functionName)
                     && cachedResult?.metadata?.techniqueReceipt
                     && argumentsObject.techniqueOperationId === undefined
@@ -12660,11 +12842,20 @@ const createChatToolRuntime = ({
                 } else {
                     appendCachedCheckToolCallNote(cachedResult);
                 }
+                for (const result of cachedResult.metadata?.ownershipChanges||[]) rememberRewardResult('ownership',result);
+                for (const result of cachedResult.metadata?.individualFavorChanges||[]) rememberRewardResult('individual-favor',result);
                 return cachedResult;
             }
 
+            const rewardToolSource={toolName:toolCall.functionName,toolCallId:toolCall.id,roundKey:resultCache?.roundKey,sourceText:toolSourceText};
+            if (['createRegionStub','createLocationStub','createExit'].includes(toolCall.functionName)) for (const key of ['characterOwnership','ownerCharacterId','revision','provenance','operations','receipts','operationId','force']) if (Object.hasOwn(argumentsObject,key)) throw new Error(`${toolCall.functionName}.${key} is server-owned or unsupported; use only the checked ownership seed with exact ownerCharacterId and established reason.`);
             let toolResult = null;
-            if (toolCall.functionName === 'getTechniqueDetails') {
+            if (toolCall.functionName === 'changeCharacterOwnership') toolResult = executeChangeCharacterOwnershipTool(argumentsObject,rewardToolSource);
+            else if (toolCall.functionName === 'getCharacterOwnership') toolResult = executeGetCharacterOwnershipTool(argumentsObject);
+            else if (toolCall.functionName === 'listOwnershipCandidates') toolResult = executeListOwnershipCandidatesTool(argumentsObject);
+            else if (toolCall.functionName === 'listIndividualFavorProviders') toolResult = executeListIndividualFavorProvidersTool(argumentsObject);
+            else if (toolCall.functionName === 'grantIndividualFavor') toolResult = executeGrantIndividualFavorTool(argumentsObject,rewardToolSource);
+            else if (toolCall.functionName === 'getTechniqueDetails') {
                 const actors = TechniqueSelectionContext.localTechniqueActors();
                 const selection = TechniqueSelectionContext.resolveTechniqueSelection(argumentsObject, { actors });
                 toolResult = { content: TechniqueSelectionContext.renderSelectedTechniqueDetails([selection], { actors }), metadata: { actorId: selection.actorId, techniqueId: selection.techniqueId, kind: selection.kind, readOnly: true } };
@@ -12711,11 +12902,11 @@ const createChatToolRuntime = ({
             } else if (toolCall.functionName === 'moveThingFromLocationToCharacterInventory') {
                 toolResult = executeMoveThingFromLocationToCharacterInventoryTool(argumentsObject);
             } else if (toolCall.functionName === 'createRegionStub') {
-                toolResult = executeCreateRegionStubTool(argumentsObject);
+                toolResult = executeCreateRegionStubTool(argumentsObject,rewardToolSource);
             } else if (toolCall.functionName === 'createLocationStub') {
-                toolResult = executeCreateLocationStubTool(argumentsObject);
+                toolResult = executeCreateLocationStubTool(argumentsObject,rewardToolSource);
             } else if (toolCall.functionName === 'createExit') {
-                toolResult = executeCreateExitTool(argumentsObject);
+                toolResult = executeCreateExitTool(argumentsObject,rewardToolSource);
             } else if (toolCall.functionName === 'listLocationEntities') {
                 toolResult = executeListLocationEntitiesTool(argumentsObject);
             } else if (toolCall.functionName === 'getTravelTime') {
@@ -12827,6 +13018,7 @@ const createChatToolRuntime = ({
                 }
             }
             const resolvedToolResult = await toolResult;
+            if (['changeCharacterOwnership','grantIndividualFavor'].includes(toolCall.functionName)||(['createRegionStub','createLocationStub','createExit'].includes(toolCall.functionName)&&argumentsObject.ownership!==undefined)) resolvedToolResult.metadata={...resolvedToolResult.metadata,rewardToolRequestFingerprint:RewardState.fingerprint(argumentsObject)};
             const toolFailed = resolvedToolResult?.metadata?.error === true;
             if (negativeLookup && !toolFailed && (
                 resolvedToolResult?.metadata?.totalMatches === 0
@@ -13399,6 +13591,7 @@ const createChatToolRuntime = ({
                                     forcedSkillCheckRoll,
                                     dieRollOverride,
                                     promptStream: streamEmitter,
+                                    toolSourceText: (()=>{const value=requestOptions.messages.filter(message=>message?.role==='user').at(-1)?.content;return typeof value==='string'?value:Array.isArray(value)?value.filter(part=>part?.type==='text').map(part=>part.text).join('\n'):null;})(),
                                     allowDirectShortDescriptionUpdates
                                 });
                                 return executionResult;

@@ -6,6 +6,21 @@ const TechniqueService = require('../TechniqueService.js');
 const { withTechniqueWorld, mechanics, addDefinition, learn } = require('./helpers/techniqueIntegrationFixtures.js');
 const effect = () => mechanics({ effects: [{ id: 'ward', kind: 'buff', status: { name: 'Ward', description: 'A protective ward.', duration: 5, maxHealthPercent: 10 } }] });
 
+test('discovery and authoring catalogue expose only an accessible secondary membership', async () => {
+    await withTechniqueWorld(async ({ player }) => {
+        TechniqueService.addDiscipline({ id: 'private-home', name: 'Private Home', description: 'A private tradition.', publicAccess: false });
+        TechniqueService.addDiscipline({ id: 'secondary-practice', name: 'Secondary Practice', description: 'An accessible tradition.', publicAccess: false });
+        const shared = addDefinition('technique-secondary-access', effect(), { name: 'Shared Form', disciplineId: 'private-home', disciplineIds: ['private-home', 'secondary-practice'] });
+        TechniqueService.grantDiscipline({ actor: player, operationId: 'secondary-access', disciplineId: 'secondary-practice', provenance: { kind: 'training', reason: 'Fixture access.' } });
+        const actors = [player];
+        const selection = resolveTechniqueSelection({ actor: player.id, technique: shared.id, kind: 'discover' }, { actors });
+        assert.equal(selection.techniqueId, shared.id);
+        const details = renderSelectedTechniqueDetails([selection], { actors, purpose: 'authoring' });
+        assert.match(details, /Secondary Practice/);
+        assert.doesNotMatch(details, /Private Home/);
+    });
+});
+
 test('selection resolves only explicit known use or discover, rejects ambiguous/unknown choices, and renders selected facts', async () => {
     await withTechniqueWorld(async ({ player, npc }) => {
         const selected = addDefinition('technique-selection-a', effect(), { name: 'Quiet Ward', shortDescription: 'Shields a friend against hostile magic.', aliases: ['Still Ward'], description: 'SELECTED_DETAIL_SENTINEL' });

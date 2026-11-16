@@ -6,11 +6,11 @@
 
 | Field | Rule |
 |---|---|
-| `id` | `favor_...` from `IdGenerator.next('favor', name)` when registered. Supplied ids are kept and reserved. Detached drafts (`register: false`) may have no id. |
+| `id` | `favor_...` from `IdGenerator.nextSequential('favor')` when registered. Supplied ids are kept and reserved. Detached drafts (`register: false`) may have no id. |
 | `name` | Required, unique within the faction (case-insensitive). |
 | `shortDescription` | Required one sentence; used in the compact base-context row and favor menus. |
 | `description` | Required full text; shown in the Factions tab and in the `<favorActivation>` block. |
-| `minThreshold` | Must equal the `threshold` of one of the faction's tiers above 0. |
+| `availability` | Strict `{kind: reputation, minThreshold}` matching a positive faction tier, or `{kind: quest-grant}` without a populated threshold. Legacy flat `minThreshold` input normalizes to the reputation branch; canonical saves use only availability. |
 | `cooldownMinutes` | Positive whole minutes. Input may instead be `cooldown`: whole minutes or a duration string parsed by `Utils.parseDurationToMinutes` (hours/days/minutes; weeks are not accepted). |
 | `requiresTarget` | Boolean; `"true"`/`"false"` strings accepted from XML. |
 | `targetPrompt` | Required when `requiresTarget` is true; blank otherwise. |
@@ -30,3 +30,5 @@ For `grant-item`, optional `effect.params.contentsSource: 'target'` requires `re
 - `PRESENCE_VALUES`
 
 [FactionFavorXml](../../FactionFavorXml.js) parses the `<favors>` XML returned by the base-context favor generation prompt: `parseFavorDraftsFromFactionNode` reads drafts without validation; `parseFavorsFromFactionNode` validates them against a faction's tiers and strips ids and image fields.
+
+Faction installation and detached quest promises reserve IDs through [FavorIdentityRegistry](FavorIdentityRegistry.md). Player-specific grants bypass standing only for the exact granted favor; activation requirements remain native. The shared registry also supports living-beneficiary `heal` and exact-owned-item `refill-item`, whose definitions require native item target selection. Strict XML effects use nested magnitude/mode/amount elements and reject duplicate/unknown fields and nested scalar content.

@@ -1,5 +1,8 @@
 {% include "_includes/main-quest-state.njk" %}
+{% if mainQuestFull.followHeroJourney %}{% set heroJourneyBeats = mainQuestFull.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
 <task>Review the recent story against the main quest state in a few steps.{% if mainQuestCheckReason == 'stage-quest-completed' %} The current stage's quest has just been completed.{% endif %}{% if mainQuestCheckSignal %} The event checker reported that the {% if mainQuestCheckSignal.kind == 'ending' %}storyline may have concluded{% else %}current stage's exitCondition may have been met{% endif %}: {% for item in mainQuestCheckSignal.evidence %}{{ item }} {% endfor %}Confirm this against the story.{% endif %}</task>
+{% if mainQuestFull.followHeroJourney %}The current stage is beat {{ mainQuestFull.currentStageIndex + 1 }}, {{ mainQuestFull.stages[mainQuestFull.currentStageIndex].heroJourneyBeat.name }}. Keep the twelve numbered beat positions. Replanned future stages use the remaining beats in order, shaped by actual events and player choices; do not force the player to perform a literal beat action.
+{% endif %}
 
 Step 1. Is the current stage's exitCondition now true in the world, by any route? If the storyline has concluded (always the case when the final stage is done), the progress is ending-reached. Otherwise none. When progress is not none, summarise what actually happened.
 Return XML only:
@@ -24,7 +27,7 @@ Step 3. Has the player gone so far off the expected path that the later stages n
 
 {% llmparse('yes_no') as needsReplan %}
 {% if needsReplan %}
-Rewrite every stage after the current one ({{ mainQuestFull.stageCount - mainQuestFull.currentStageIndex - 1 }} stages), and optionally the 2 or 3 possible endings, consistent with established facts and actual outcomes.
+Rewrite every stage after the current one ({{ mainQuestFull.stageCount - mainQuestFull.currentStageIndex - 1 }} stages){% if mainQuestFull.followHeroJourney %}, one each for beats {{ mainQuestFull.currentStageIndex + 2 }} through 12 in the reference order{% endif %}, and optionally the 2 or 3 possible endings, consistent with established facts and actual outcomes.
 Return XML only:
 <mainQuestReplan>
   <stages><stage><title></title><outline></outline><exitCondition></exitCondition></stage></stages>
