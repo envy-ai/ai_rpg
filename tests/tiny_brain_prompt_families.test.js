@@ -44,6 +44,8 @@ function buildContext() {
             ...(baseContext.setting || {}),
             writingStyleNotes: 'Keep it concrete.'
         },
+        craftingInterlude: { actorName: 'Tester', mode: 'craft', elapsedMinutes: 30, summary: 'Made a key.', participants: [] },
+        currentLocation: { name: 'Workshop' },
         questRewards: ['50 credits', 'Brass key'],
         eventText: 'A brass bell falls from the tower.',
         actionText: 'The old gate swings open.',

@@ -42,6 +42,15 @@ mechanical designs. Raw bonuses come only from explicitly saved unscaled data
 or a saved canonical binding; rounded observed bonuses and current charge never
 supply an inferred raw template or fresh `initialAmount`.
 
+Migration comparison projections treat absent/null `weight` as the same unset
+field, while preserving explicit numeric zero and every populated weight.
+Absent/null/empty/whitespace-only `properties` likewise mean no properties;
+nonblank text stays exact. This narrow normalization covers design fingerprints,
+native template comparison and automatic intrinsic-design proof. It changes no
+live Thing, stored catalogue blueprint, immutable family template or source
+snapshot/fingerprint. Real mechanics, registered mod fields, flags, raw bonuses
+and unknown-raw-template handling retain their existing comparisons.
+
 ## Migration guard policy
 
 | Boundary | Saved-data issue | Result |
@@ -89,6 +98,12 @@ keeper prompt. They appear in `receipt.preservedThingIds`; their mere presence
 does not make the review required again. A read-only GET reclassifies older
 saved drafts for display without dropping existing keeper, lock, accepted name
 or artwork choices. Later draft edits persist that classification.
+Reclassification recalculates each member's derived design fingerprint from its
+unchanged Thing snapshot, so saved reviews no longer retain false conflicts
+caused only by these unset field representations. A rename candidate whose old
+context hash matched receives the updated derived hash while retaining its
+accepted name and attempt state. Original source snapshots, source fingerprints
+and all exact-state/holder/catalogue freshness checks remain authoritative.
 `rebasePresentationChanges(draft,currentAudit)` also permits a completed
 background artwork or short description to appear while a saved review is open. It first
 verifies both recorded source fingerprints, then requires identical item IDs,

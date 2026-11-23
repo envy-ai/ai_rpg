@@ -203,3 +203,21 @@ test('portable alteration rejects before splitting and rolls back a failed selec
         assert.deepEqual(ItemCatalogue.toJSON(), catalogue);
     }
 });
+
+test('event item lookup accepts exact family and instance references without widening owner scope', () => {
+    const owner = { id: 'owner_1' }, otherOwner = { id: 'owner_2' };
+    const make = (id, family, holder) => {
+        const thing = new Thing({ id, name: 'Lamp', description: 'A lamp.', thingType: 'item', count: 1, rarity: 'common', level: 1,
+            metadata: { itemFamilyId: family } });
+        thing.whoseInventory = () => [holder];
+        return thing;
+    };
+    const first = make('event_lamp_1', 'itemfamily_1', owner);
+    const second = make('event_lamp_2', 'itemfamily_1', owner);
+    make('event_lamp_3', 'itemfamily_2', owner);
+    make('event_lamp_4', 'itemfamily_1', otherOwner);
+    Events.initialize({ things: new Map(Thing.getAll().map(thing => [thing.id, thing])) });
+    assert.deepEqual(Events._findThingsByExactName('itemfamily_1', { owner }).map(thing => thing.id), [first.id, second.id]);
+    assert.deepEqual(Events._findThingsByExactName(first.id, { owner }).map(thing => thing.id), [first.id]);
+    assert.equal(Events._findThingsByExactName('Lamp', { owner }).length, 3);
+});

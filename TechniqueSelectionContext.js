@@ -12,8 +12,9 @@ const normalized = value => value.trim().toLowerCase();
 
 function actorsFromTechniqueContext(context) {
     const Player = require('./Player.js');
+    // Technique summaries may include characters from the frozen base scene.
     const ids = new Set([
-        ...Object.keys(context.techniqueSummaries || {}), context.currentPlayer?.id,
+        context.currentPlayer?.id,
         ...(context.npcs || []).map(actor => actor.id), ...(context.party || []).map(actor => actor.id)
     ].filter(Boolean));
     return [...ids].map(id => {
@@ -200,7 +201,7 @@ function renderSelectedTechniqueDetails(selections, { actors, purpose = 'use' } 
 }
 
 function getTechniqueSelectionInstructions({ purpose = 'use' } = {}) {
-    return `${purpose === 'authoring' ? 'Identify only techniques whose completed learning, personal improvement or meaningful evidence needs authoring in the checked events. This is not a request to cast or re-resolve a committed technique.' : 'Before planning mechanics, identify any technique the player or responding characters actually intend to attempt, including techniques newly introduced by the latest draft.'} Select only references whose full facts are needed now. The server supplies the full authoritative information next; do not repeat statistics or mechanics. Use exact character names/aliases/IDs and technique names/aliases/IDs. kind use (or omission) looks up an existing owned/granted technique; choose from that actor's <techniques> list, using a shown ID to disambiguate names; ability names alone are not technique references. kind discover explicitly requests qualification/authoring facts for a new acquisition or accessible catalogue technique. An unknown use is an error, not permission to invent a technique. Ordinary actions require no selection. Output only child-element XML: <techniqueSelections><selection><actor>exact character</actor><technique>exact technique</technique><kind>use or discover</kind></selection></techniqueSelections>. Return <techniqueSelections/> when no new detail is needed. Never return JSON or known mechanics.`;
+    return `${purpose === 'authoring' ? 'Identify only techniques whose completed learning, personal improvement or meaningful evidence needs authoring in the checked events. This is not a request to cast or re-resolve a committed technique.' : 'Before planning mechanics, identify any technique the player or responding characters actually intend to attempt, including techniques newly introduced by the latest draft. Using a capability to manipulate or retrieve an inanimate object outside combat requires no technique selection. Keep the intended object; do not substitute a creature.'} Select only references whose full facts are needed now. The server supplies the full authoritative information next; do not repeat statistics or mechanics. Use exact character names/aliases/IDs and technique names/aliases/IDs. kind use (or omission) looks up an existing owned/granted technique; choose from that actor's <techniques> list, using a shown ID to disambiguate names; ability names alone are not technique references. kind discover explicitly requests qualification/authoring facts for a new acquisition or accessible catalogue technique. An unknown use is an error, not permission to invent a technique. Ordinary actions require no selection. Output only child-element XML: <techniqueSelections><selection><actor>exact character</actor><technique>exact technique</technique><kind>use or discover</kind></selection></techniqueSelections>. Return <techniqueSelections/> when no new detail is needed. Never return JSON or known mechanics.`;
 }
 
 async function requestTechniqueAuthoringDetails({ baseContext, textToCheck, actionText = '', LLMClient, maxAttempts, timeoutMs }) {

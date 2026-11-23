@@ -70,13 +70,16 @@ Step 3: If the action is plausible, determine harvested materials for a normal (
 
 This is particularly true if the harvest node would tend to produce a variety of things. {% if canonicalItemFamiliesV3 %}Return only the compact portable roster fields below; canonical families provide descriptions and mechanics after the outcome is accepted.{% else %}Use the following XML structure for each item, filling in all fields appropriately (including <shortDescription>):{% endif %}
 
+{% if canonicalItemFamiliesV3 and itemFamilySimilarityV4 %}{% include "_includes/item-proposal-novelty-guidance.njk" %}
+{% endif %}
+
 <harvestResults>
   <result>
     <level>success</level>
     <itemsConsumed>...</itemsConsumed>
     <itemsRecovered>
       <!-- A normal harvest: solid, usable materials matching the source quality. -->
-      {% if canonicalItemFamiliesV3 %}{% include "_includes/craft-portable-output-v3.njk" %}{% else %}{% include "_includes/item.njk" %}{% endif %}
+      {% if canonicalItemFamiliesV3 %}{% if itemFamilySimilarityV4 %}{% include "_includes/craft-portable-output-v4.njk" %}{% else %}{% include "_includes/craft-portable-output-v3.njk" %}{% endif %}{% else %}{% include "_includes/item.njk" %}{% endif %}
       ... more items ...
     </itemsRecovered>
     <timeTaken><!-- Estimate how long the harvesting attempt takes. Use one of: HH:MM (duration), integer minutes (e.g., 15), or explicit units like "2 hours", "2.5 hours", "45 minutes", "1 day, 2 hours". If no time has passed, answer 0. --></timeTaken>

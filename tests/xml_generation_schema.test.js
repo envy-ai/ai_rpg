@@ -48,9 +48,9 @@ test('production batch and single-item schemas preserve empty-batch and exact-on
     const single = loadXmlGenerationSchema('single-item.schema.xml', { extensions });
     assert.equal(new XmlClosingTagGuard({ schema: batch }).inspect('<items></items>'), null);
     assert.ok(new XmlClosingTagGuard({ schema: single }).inspect('<items></items>'));
-    const one = '<items><item><name>N</name><description>D</description></item></items>';
+    const one = '<items><item><name>N</name><description>D</description><shortDescription>S</shortDescription></item></items>';
     assert.equal(new XmlClosingTagGuard({ schema: single }).inspect(one), null);
-    const two = '<items><item><name>N</name><description>D</description></item><item><name>M</name><description>D</description></item></items>';
+    const two = '<items><item><name>N</name><description>D</description><shortDescription>S</shortDescription></item><item><name>M</name><description>D</description><shortDescription>S</shortDescription></item></items>';
     assert.ok(new XmlClosingTagGuard({ schema: single }).inspect(two));
 });
 
@@ -65,18 +65,18 @@ test('enabled mod fields are loaded from named fragment files and omitted when d
     assert.ok(!disabled.children.some(child => child.name === 'implantSlot'));
 });
 
-test('enabled modules fragment permits empty and repeated slots with required type', () => {
+test('enabled modules fragment permits empty and repeated slots with optional type', () => {
     const ModExtensionRegistry = require('../ModExtensionRegistry.js');
     const { getThingGenerationSchemaExtensions } = require('../ThingGenerationSchema.js');
     const { XmlClosingTagGuard } = require('../XmlClosingTagGuard.js');
     const registry = new ModExtensionRegistry();
-    registry.registerEntityField({ modName: 'modules', entityType: 'thing', fieldName: 'moduleSlots', type: 'array', exposeToXmlParser: true, xmlPrompt: { placeholder: 'slots', collection: { itemTagName: 'moduleSlot', fields: [{ fieldName: 'type', tagName: 'type', type: 'string', required: true }, { fieldName: 'label', tagName: 'label', type: 'string', required: false }] } } });
+    registry.registerEntityField({ modName: 'modules', entityType: 'thing', fieldName: 'moduleSlots', type: 'array', exposeToXmlParser: true, xmlPrompt: { placeholder: 'slots', collection: { itemTagName: 'moduleSlot', fields: [{ fieldName: 'type', tagName: 'type', type: 'string', required: false }, { fieldName: 'label', tagName: 'label', type: 'string', required: false }] } } });
     const enabled = loadXmlGenerationSchema('item.schema.xml', { extensions: getThingGenerationSchemaExtensions({ registry }) });
     const disabled = loadXmlGenerationSchema('item.schema.xml', { extensions: getThingGenerationSchemaExtensions({ registry: new ModExtensionRegistry() }) });
-    const prefix = '<item><name>x</name><description>y</description>';
+    const prefix = '<item><name>x</name><description>y</description><shortDescription>z</shortDescription>';
     const slots = [ '<moduleSlots/>', '<moduleSlots><moduleSlot><type>a</type></moduleSlot><moduleSlot><label>L</label><type>b</type></moduleSlot></moduleSlots>' ];
     for (const content of slots) assert.equal(new XmlClosingTagGuard({ schema: enabled }).inspect(prefix + content + '</item>'), null);
-    assert.ok(new XmlClosingTagGuard({ schema: enabled }).inspect(prefix + '<moduleSlots><moduleSlot><label>L</label></moduleSlot></moduleSlots></item>'));
+    assert.equal(new XmlClosingTagGuard({ schema: enabled }).inspect(prefix + '<moduleSlots><moduleSlot><label>L</label></moduleSlot></moduleSlots></item>'), null);
     assert.ok(new XmlClosingTagGuard({ schema: disabled }).inspect(prefix + slots[0] + '</item>'));
 });
 

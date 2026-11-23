@@ -47,6 +47,19 @@ test('server image lifecycle selects Strata for the effective image-prompt overr
     assert.equal(resolveMode(settings), 'strata_vram');
 });
 
+test('server routes root Adamant handoff even when the image writer uses a different backend', () => {
+    const settings = config({
+        backend: 'openai_compatible', endpoint: 'http://adamant.example/v1', model: 'local-model',
+        local_llm_provider: 'adamant', image_generation_handoff: { provider: 'adamant' }
+    }, {
+        ai_model_overrides: {
+            image_prompt: { prompts: ['image_prompt_generation'], backend: 'codex' }
+        }
+    });
+
+    assert.equal(resolveMode(settings), 'adamant_vram');
+});
+
 test('server image lifecycle preserves none, router-unload, and managed-termination modes', () => {
     const base = {
         backend: 'openai_compatible', endpoint: 'http://router.example/v1', apiKey: 'key', model: 'model'

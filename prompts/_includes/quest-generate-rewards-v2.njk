@@ -1,4 +1,11 @@
-<task>You will be provided with an XML structure representing a quest, which may have some fields filled in and others left empty. Your task is to intelligently fill in the empty fields based on the context provided by the filled fields, ensuring that the completed XML is coherent and consistent. Ensure that the quest has at least one no-optional objective. Return the completed XML structure.</task>
+<task>You will be provided with an XML structure representing a quest, which may have some fields filled in and others left empty. Your task is to intelligently fill in the empty fields based on the context provided by the filled fields, ensuring that the completed XML is coherent and consistent. Ensure that the quest has at least one non-optional objective. Return the completed XML structure.</task>
+
+For portable physical reward items whose designs are still yours to choose, including any grant-item effects in newly authored favor benefits:
+{% include "_includes/item-proposal-novelty-guidance.njk" %}
+Do not change established quest rewards or promised favor supplies, and do not add physical rewards or grant-item effects merely to satisfy this guidance. Optional item rewards may remain absent.
+
+Consider all supported reward options on equal footing: XP, currency, portable items, faction reputation, NPC dispositions, party recruitment, eligible hidden-route knowledge, technique learning, technique upgrades, faction favors, individual favors, location/region ownership, large scenery for delivery, and narrative-only notes. Choose only rewards grounded in the quest, established promises, and the giver's actual authority. No category needs a quota or an extra reward merely to appear; rewards/xp is required (including explicit 0), and every other category is optional. Preserve established rewards and promised supplies when updating a quest.
+Use the main XML structure below for every category. Omit unused entries and containers, except required rewards/xp. Alternatives shown inside comments describe replacements at that same XML path, not extra required rewards. Use nested XML elements for all objects and lists; never embed JSON. Do not author operation IDs, prepared payloads, or server-managed revisions.
 
 Here is some information about the quest:
   Short description: {{ shortDescription }}
@@ -38,16 +45,19 @@ Here is some information about the quest:
     ... more objectives as needed ...
   </objectives>
   <rewards>
+    <!--XP: authored base experience for completing the quest, scaled by the server as described above.-->
     <xp><!--Required non-negative integer base XP value. Use a whole number without units or decimal fractions, including explicit 0 when no XP is intended.--></xp>
-    <!--Physical item rewards are optional. If there are none, omit all <item> entries. Empty <item/> placeholders also mean no physical item reward; never use an empty placeholder for a named or described reward.-->
+    <!--Portable items: physical rewards transferred into the player's inventory. Large scenery uses largeItems below. Physical item rewards are optional. If there are none, omit all <item> entries. Empty <item/> placeholders also mean no physical item reward; never use an empty placeholder for a named or described reward.-->
     <item>
       <name><!--Concise name of a physical reward item transferred into the player's inventory. Put only the item's name here, without explanatory prose.--></name>
       <description><!--One or two sentences describing this specific physical reward item. Do not repeat or expand the name in this field. Do not list recruited allies, their equipment, services, access, promises, information, titles, or other non-item benefits here. If modifying an existing request, list all existing item rewards unless there's a very good reason to remove one or more of them. It is okay to add additional item rewards.--></description>
     </item>
     ... more items as needed ...
+    <!--Currency: a payment appropriate to the quest and setting.-->
     <currency>
       <!--Integer amount of currency rewarded, based on setting norms. If modifying an existing quest, do not decrease this from the original value, but increasing it is okay.-->
     </currency>
+    <!--Faction reputation: grounded changes in standing with existing factions.-->
     <factionReputation>
       <!--Optional. Use only when this quest should change player reputation with one or more factions.-->
       <!--Choose exactly one tier per faction based on the quest's difficulty, effort, and impact on that faction: trivial, small, medium, large, huge. The server resolves configured numeric amounts. Never author points, reputation, standing, or other numeric faction reward amounts.-->
@@ -62,6 +72,7 @@ Here is some information about the quest:
       </faction>
       ... more factions as needed ...
     </factionReputation>
+    <!--NPC dispositions: grounded relationship changes resulting from completion. Omit when none apply.-->
     <npcDispositions>
       <npc>
         <name><!-- exact NPC name --></name>
@@ -77,7 +88,8 @@ Here is some information about the quest:
       ... repeat for each NPC whose disposition will change as a result of this quest ...
     </npcDispositions>
     <benefits>
-      <!--Optional. Supported mechanical benefits also include technique learning/upgrades, permanent faction/individual repeatable favors, and direct location/region property. Use only exact existing IDs or a complete permitted novel definition; the server validates every promise before an offer.-->
+      <!--Mechanical benefits: use exact existing identities or a complete permitted novel definition. The server validates every promise before an offer. Omit all unused benefit entries.-->
+      <!--Party recruitment: an existing living NPC joins with their own equipment; their possessions do not become inventory rewards.-->
       <partyMember>
         <npcName><!--Exact existing NPC name.--></npcName>
         <label><!--Short player-facing label for this recruitment reward.--></label>
@@ -86,7 +98,7 @@ Here is some information about the quest:
       </partyMember>
       ... more partyMember entries only when multiple NPCs join ...
       {% if eligibleRouteKnowledgeRewards and eligibleRouteKnowledgeRewards.length %}
-      <!--A route reward must copy all three exact ids from one candidate below. It reveals only that directed route; it does not mean the destination was visited or that fast travel is unlocked.-->
+      <!--Hidden-route knowledge: reveal an eligible existing directed hidden exit. A route reward must copy all three exact ids from one candidate below. It reveals only that directed route; it does not mean the destination was visited or that fast travel is unlocked.-->
       <knowledgeRoute>
         <sourceLocationId><!--Exact candidate sourceLocationId.--></sourceLocationId>
         <exitId><!--Exact candidate exitId.--></exitId>
@@ -98,9 +110,143 @@ Here is some information about the quest:
       {% else %}
       <!--No route-knowledge candidates are eligible. Do not emit <knowledgeRoute>.-->
       {% endif %}
+      <!--Technique learning: teach an existing technique or a complete novel technique. Quest learning bypasses acquisition prerequisites and grants missing discipline access; use requirements still apply. Existing techniques retain their exact mechanics. Across learning and upgrades, promise at most one reward per technique target.-->
+      <techniqueLearn>
+        <techniqueId><!--Exact existing technique ID. Omit when using the discipline alternative below.--></techniqueId>
+        <label><!--Short player-facing learning reward label.--></label>
+        <description><!--One sentence describing the promised technique learning.--></description>
+        <!--For novel learning, replace techniqueId with this direct discipline child, using the native technique schema supplied below. It must contain exactly one complete technique candidate. An existing parent supplies disciplineId alone; for a new parent replace disciplineId with name, description, accessRequirements and optional publicAccess. Omit new IDs/provenance; no child repeats its parent disciplineId.
+        <discipline>
+          <disciplineId>EXACT_EXISTING_DISCIPLINE_ID</disciplineId>
+          <techniques>
+            <technique>
+              <candidate>
+                COMPLETE_NATIVE_NESTED_TECHNIQUE_FIELDS_FROM_THE_REFERENCE_BELOW
+              </candidate>
+            </technique>
+          </techniques>
+        </discipline>
+        -->
+      </techniqueLearn>
+      ... more techniqueLearn entries only for distinct promised technique targets ...
+      <!--Technique upgrades: grant one additional compatible personal increment to an exact already-learned technique. Choose one managed improvement OR one supported customChange; retain unrelated mechanics.-->
+      <techniqueUpgrade>
+        <techniqueId><!--Exact learned technique ID.--></techniqueId>
+        <label><!--Short player-facing upgrade reward label.--></label>
+        <description><!--One sentence describing the promised personal improvement.--></description>
+        <improvement>
+          <stepId><!--Exact available managed increment ID.--></stepId>
+          <effectId><!--Exact effect ID only when the chosen step requires it; otherwise omit.--></effectId>
+          <reason><!--Grounded explanation of the promised increment.--></reason>
+        </improvement>
+        <!--For a custom improvement replace improvement with exactly one of these branches. effect-magnitude requires an existing fixed damage/healing effect and a strictly higher fixed magnitude. fixed-cost requires a zero-based existing fixed cost index and a strictly lower nonnegative amount.
+        <customChange>
+          <kind>effect-magnitude</kind>
+          <effectId>EXACT_EXISTING_FIXED_EFFECT_ID</effectId>
+          <amount>STRICTLY_HIGHER_FIXED_MAGNITUDE</amount>
+        </customChange>
+        OR
+        <customChange>
+          <kind>fixed-cost</kind>
+          <costIndex>ZERO_BASED_EXISTING_FIXED_COST_INDEX</costIndex>
+          <amount>STRICTLY_LOWER_NONNEGATIVE_AMOUNT</amount>
+        </customChange>
+        -->
+      </techniqueUpgrade>
+      ... more techniqueUpgrade entries only for distinct promised technique targets ...
+      <!--Faction favors: permanent repeatable access to an existing or newly promised faction service, without a reputation requirement. Awarding access does not activate the service, change resources, or consume its cooldown. Use exactly one existingFavor OR newFavor branch.-->
+      <factionFavor>
+        <factionId><!--Exact existing faction ID.--></factionId>
+        <beneficiaryCharacterId><!--Optional exact other living recipient ID; omit for the known completing player.--></beneficiaryCharacterId>
+        <existingFavor>
+          <favorId><!--Exact favor ID belonging to this faction.--></favorId>
+        </existingFavor>
+        <label><!--Short player-facing favor reward label.--></label>
+        <description><!--One sentence describing permanent repeatable access.--></description>
+        <reason><!--Established evidence for the faction's reward commitment.--></reason>
+        <!--For a novel service, replace existingFavor with a complete newFavor. Omit IDs, provider data, availability and reputation thresholds inside it. Cooldown is a positive integer in world minutes; requiresTarget is true or false. targetPrompt is required when requiresTarget is true, otherwise omit it. Faction presence is anywhere or faction-presence. Select one supported effect using the nested examples below.
+        <newFavor>
+          <name>GROUNDED_SERVICE_NAME</name>
+          <shortDescription>CONCISE_SERVICE_SUMMARY</shortDescription>
+          <description>COMPLETE_REPEATABLE_SERVICE_DESCRIPTION</description>
+          <cooldownMinutes>POSITIVE_INTEGER</cooldownMinutes>
+          <requiresTarget>false</requiresTarget>
+          <presence>faction-presence</presence>
+          <effect><type>heal</type><magnitude>small</magnitude></effect>
+        </newFavor>
+        -->
+      </factionFavor>
+      ... more factionFavor entries only for distinct grounded favor promises ...
+      <!--Faction-only newFavor/effect alternatives, requiring that faction's territorial authority. Each takes only type, with no extra effect fields:
+        <effect><type>reveal-route</type></effect>
+          At activation, reveals a hidden route in faction-controlled territory; it does not promise an invented route or a visited destination.
+        <effect><type>fast-travel</type></effect>
+          At activation, provides passage to a visited faction-controlled location selected by the beneficiary. It does not unlock unvisited destinations.
+        These effects are not valid for individualFavor. Neither happens merely by awarding permanent access.
+      -->
+      <!--Individual favors: permanent repeatable access from an exact living PC/NPC provider. The giver is not implicitly the provider. Require explicit established repeatable commitment evidence; one-time help does not qualify. Awarding access does not activate the service, change resources, or consume its cooldown. Use exactly one existingFavor OR newFavor branch.-->
+      <individualFavor>
+        <providerCharacterId><!--Exact living provider character ID.--></providerCharacterId>
+        <beneficiaryCharacterId><!--Optional exact other living recipient ID; omit for the known completing player.--></beneficiaryCharacterId>
+        <existingFavor>
+          <favorId><!--Exact favor ID belonging to this provider.--></favorId>
+        </existingFavor>
+        <label><!--Short player-facing favor reward label.--></label>
+        <description><!--One sentence describing permanent repeatable access.--></description>
+        <reason><!--Explicit established permanent repeatable service commitment.--></reason>
+        <!--For a novel service, replace existingFavor with a complete newFavor. Omit IDs, provider data, availability and thresholds inside it. Cooldown is a positive integer in world minutes; requiresTarget is true or false. targetPrompt is required when requiresTarget is true, otherwise omit it. Individual presence is provider-presence or anywhere, never faction-presence. Select one supported effect using the nested examples below; individual favors cannot promise territorial route revelation or fast travel.
+        <newFavor>
+          <name>GROUNDED_SERVICE_NAME</name>
+          <shortDescription>CONCISE_SERVICE_SUMMARY</shortDescription>
+          <description>COMPLETE_REPEATABLE_SERVICE_DESCRIPTION</description>
+          <cooldownMinutes>POSITIVE_INTEGER</cooldownMinutes>
+          <requiresTarget>true</requiresTarget>
+          <targetPrompt>HINT_FOR_SELECTING_AN_EXACT_OWNED_CHARGED_ITEM</targetPrompt>
+          <presence>provider-presence</presence>
+          <effect><type>refill-item</type><mode>full</mode></effect>
+        </newFavor>
+        -->
+      </individualFavor>
+      ... more individualFavor entries only for distinct grounded favor promises ...
+      <!--Both favor categories use one newFavor/effect with only the fields relevant to its selected type. Supported nested alternatives:
+        <effect><type>heal</type><magnitude>small</magnitude></effect>
+          magnitude: small, medium, large or all; heals the living beneficiary without resurrection or status removal.
+        <effect><type>refill-item</type><mode>full</mode></effect>
+        <effect><type>refill-item</type><mode>amount</mode><amount>POSITIVE_AMOUNT</amount></effect>
+          requiresTarget must be true with a targetPrompt for an exact owned charged item; full mode omits amount.
+        <effect><type>grant-currency</type><amount>POSITIVE_INTEGER</amount></effect>
+        <effect><type>grant-item</type><itemName>ITEM_NAME</itemName><itemDescription>ITEM_DESCRIPTION</itemDescription></effect>
+          For a container filled from the activation target, add <contentsSource>target</contentsSource> inside effect and set requiresTarget true with targetPrompt. Omit contentsSource for fixed supplies.
+        <effect><type>restore-needs</type><needBars><needBar><name>EXACT_NEED_NAME</name><percentage>PERCENTAGE_FROM_0_TO_100</percentage></needBar></needBars></effect>
+          Repeat needBar only for distinct actual needs.
+        <effect><type>none</type></effect>
+          Services without a listed mechanical effect use ordinary validated narration/events, never unchecked tool commands.
+      -->
+      <!--Property ownership: direct ownership of an exact existing location or region. The target cannot be invented or expanded. Ownership grants no propagation, faction control, income, access or vehicle operation.-->
+      <property>
+        <subtype><!--Exactly location or region.--></subtype>
+        <targetId><!--Exact existing location or region ID matching subtype.--></targetId>
+        <recipientCharacterId><!--Optional exact other living recipient ID; omit for the known player.--></recipientCharacterId>
+        <label><!--Short player-facing ownership reward label.--></label>
+        <description><!--One sentence describing the direct ownership promise.--></description>
+        <authority><!--For an owned target, required: owner-consent, delegated-authority, adjudication or explicit-seizure. Omit for an unowned gain.--></authority>
+        <reason><!--Established grant evidence supporting the chosen authority. The giver is not implicitly authorized.--></reason>
+      </property>
+      ... more property entries only for distinct grounded ownership promises ...
     </benefits>
+    <!--Large scenery: a complete detached scenery object offered for explicit delivery after completion, separate from portable inventory items and property ownership. Each largeItem is one object; repeat entries for repeated objects. Never claim immediate inventory receipt or guess a destination. Delivery later chooses any listed expanded live location, including unvisited and vehicle locations.-->
+    <largeItems>
+      <largeItem>
+        <name><!--Exact promised scenery name.--></name>
+        <description><!--One sentence describing the player-facing scenery reward.--></description>
+        <definition>
+          <!--Complete native scenery fields from the technical reference below: name, description, shortDescription, relativeLevel, rarity, type, properties, value/weight, supported flags, effects and registered mod fields. Include containerContents/contained item seeds when applicable. Omit known itemOrScenery/count/absolute level/ID and item-only portability/family fields. The server binds scenery/count one and freezes authored player-level mechanics. Preserve every promised crafting/processing/harvest/container role as its native flag, including combinations.-->
+        </definition>
+      </largeItem>
+      ... more largeItem entries as needed ...
+    </largeItems>
     <notes>
-      <!--Optional narrative-only promises or benefits that have no authoritative game mechanic. Each note is displayed with the quest but performs no mutation. Do not put party recruitment here.-->
+      <!--Narrative-only notes: optional promises or benefits that have no authoritative game mechanic. Each note is displayed with the quest but performs no mutation. Do not put party recruitment here.-->
       <note><!--One concise player-facing note.--></note>
       ... more notes as needed ...
     </notes>
@@ -124,21 +270,7 @@ Here is some information about the quest:
 </eligibleRouteKnowledgeRewards>
 {% endif %}
 
-<additionalRewardContracts>
-All structures below belong in the existing rewards/benefits container and may appear in authored order. Omit unused branches. Never supply operation IDs, revisions, prepared payloads or JSON. No acquisition prerequisite restricts quest learning; missing discipline access is granted with learning, while use requirements remain. A known technique keeps its exact mechanics; an upgrade grants one additional compatible increment.
-<techniqueLearn><techniqueId>existing exact technique ID</techniqueId><label>reward label</label><description>promise</description></techniqueLearn>
-For novel learning, replace techniqueId with one native discipline group, containing exactly one technique candidate; use the supplied native nested schema below. No child repeats its parent discipline ID.
-<techniqueUpgrade><techniqueId>exact learned technique ID</techniqueId><label>reward label</label><improvement><stepId>available managed increment ID</stepId><effectId>only when required by the selected step</effectId><reason>promised change</reason></improvement></techniqueUpgrade>
-For custom personal mechanics, replace improvement with customChange: <kind>effect-magnitude</kind><effectId>existing fixed damage/healing effect</effectId><amount>strictly higher fixed magnitude</amount>; or <kind>fixed-cost</kind><costIndex>zero based existing fixed cost</costIndex><amount>strictly lower nonnegative amount</amount>. Keep all unrelated mechanics. One promise per technique target across learning/upgrades.
-<factionFavor><factionId>exact faction ID</factionId><existingFavor><favorId>exact matching favor ID</favorId></existingFavor><label>reward label</label><description>permanent repeatable access</description><reason>established reward commitment</reason></factionFavor>
-<individualFavor><providerCharacterId>exact living provider ID</providerCharacterId><existingFavor><favorId>exact provider favor ID</favorId></existingFavor><label>reward label</label><reason>explicit permanent repeatable service commitment</reason></individualFavor>
-For a novel faction or individual favor, replace existingFavor with newFavor containing complete native name, shortDescription, description, cooldownMinutes, requiresTarget, optional targetPrompt/presence and effect. Do not include IDs, provider data or thresholds inside newFavor. Quest-granted faction access has no reputation requirement. The beneficiary defaults to the known completing player; supply beneficiaryCharacterId only for another exact living recipient. A new individual favor requires explicit repeatable commitment evidence; one-time help does not qualify. Effects use nested native fields: heal/type+magnitude (small/medium/large/all), refill-item/type+mode (full or amount)+amount only for amount mode, grant-currency/type+amount, grant-item/type+itemName+itemDescription+contentsSource, restore-needs/type+needBars/needBar/name+percentage, or none. Other service descriptions use ordinary validated narration/events, never unchecked tool commands.
-<property><subtype>location or region</subtype><targetId>exact existing property ID</targetId><label>reward label</label><description>direct ownership promise</description><reason>established grant evidence</reason></property>
-Property recipient defaults to the known player; supply recipientCharacterId only for another living canonical character. Unowned property uses a gain. An owned target additionally requires authority of owner-consent, delegated-authority, adjudication or explicit-seizure supported by established context. The giver is not implicitly authorized. No ownership propagation, faction control, income, access or vehicle operation is granted. A property reward cannot invent or expand its target.
-Large scenery belongs directly under rewards/largeItems, separate from benefits and portable rewards:
-<largeItems><largeItem><name>promised scenery name</name><description>player-facing promise</description><definition><!-- Complete native scenery item fields: name, description, shortDescription, relativeLevel, rarity, type, properties, value/weight, supported flags, effects and registered mod fields; include containerContents/contained item seeds when applicable. --></definition></largeItem></largeItems>
-Each largeItem represents one scenery object; use separate entries for repeated objects. The definition omits known itemOrScenery/count/absolute level/ID: the server binds scenery/count one and freezes authored player-level mechanics. Preserve every promised crafting/processing/harvest/container role as its native flag, including combinations. No portable family is needed. Completion only makes it available for explicit delivery; never claim inventory receipt or guess a destination. Delivery later chooses any listed expanded live location, including unvisited and vehicle locations.
-</additionalRewardContracts>
+Native technique field reference for the complete nested candidate used inside rewards/benefits/techniqueLearn/discipline:
 {{ questTechniqueXmlInstructions }}
 <existingQuestRewardCharacters>{% for actor in questRewardCharacterCandidates %}<character><id>{{ actor.id }}</id><name>{{ actor.name }}</name><isDead>{{ actor.isDead }}</isDead></character>{% endfor %}</existingQuestRewardCharacters>
 <existingQuestRewardProperties>{% for property in questRewardPropertyCandidates %}<property><kind>{{ property.kind }}</kind><id>{{ property.id }}</id><name>{{ property.name }}</name><ownerCharacterId>{{ property.ownerCharacterId | default('',true) }}</ownerCharacterId></property>{% endfor %}</existingQuestRewardProperties>

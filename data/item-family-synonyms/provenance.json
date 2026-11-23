@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "release": "2025-edition",
+  "converterVersion": 1,
+  "sourceUrl": "https://en-word.net/static/english-wordnet-2025.xml.gz",
+  "sourceSha256": "9ca6d1dcb75f822fdd66617f7d9da48142ace38dd544d6ad5e2feca1674ad3fe",
+  "asset": "wordnet-2025.json",
+  "assetSha256": "c83478568b8089480c08df0a166e26a1d54a93467202f6d28baaafa752d08119",
+  "lemmaCount": 72661,
+  "policy": {
+    "partsOfSpeech": [
+      "n",
+      "a",
+      "s"
+    ],
+    "relations": "same synset only",
+    "maxSourceSynsetsPerLemma": 2,
+    "maxWordsPerLemma": 3,
+    "maxAlternativesPerLemma": 8,
+    "normalization": "NFC lowercase Unicode words",
+    "alternativeOrder": "Unicode lexical order",
+    "transitiveExpansion": false
+  }
+}

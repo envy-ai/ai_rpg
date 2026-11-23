@@ -542,6 +542,9 @@ class Player {
     #lastVisitedTime = 0; // Minutes since last visit by player.
     #inCombat = false;
     #checkEquipment = false;
+    #npcEquipmentProtection = new Set();
+    #npcEquipmentRevisions = new Map();
+    #npcEquipmentChecksRunning = 0;
     #characterArc = { shortTerm: '', longTerm: '' };
     #quests = [];
     #lastOutcomeSucceeded = null;
@@ -2202,6 +2205,8 @@ class Player {
             modState: structuredClone(this.#modState), inventory: new Set(this.#inventory),
             equipped: [...this.#inventory].map(item => [item, item.isEquipped]),
             gearSlots: new Map([...this.#gearSlots].map(([key, value]) => [key, { ...value }])),
+            checkEquipment: this.#checkEquipment, npcEquipmentProtection: this.#npcEquipmentProtection,
+            npcEquipmentRevisions: this.#npcEquipmentRevisions,
             partyMembers: new Set(this.#partyMembers), wasEver: this.#wasEverInPlayerParty,
             isDead: this.#isDead, hiddenFromPlayer: this.#hiddenFromPlayer,
             persistWhenDead: this.#persistWhenDead, corpseCountdown: this.#corpseCountdown,
@@ -2221,6 +2226,9 @@ class Player {
         this.#abilities = state.abilities; this.#attributes = state.attributes; this.#level = state.level;
         this.#healthAttribute = state.healthAttribute; this.#modState = state.modState;
         this.#inventory = state.inventory; this.#gearSlots = state.gearSlots;
+        this.#checkEquipment = state.checkEquipment;
+        this.#npcEquipmentProtection = state.npcEquipmentProtection;
+        this.#npcEquipmentRevisions = state.npcEquipmentRevisions;
         for (const [item, equipped] of state.equipped) if (item.isEquipped !== equipped) item.isEquipped = equipped;
         this.#partyMembers = state.partyMembers; this.#wasEverInPlayerParty = state.wasEver;
         this.#isDead = state.isDead; this.#hiddenFromPlayer = state.hiddenFromPlayer;
@@ -2622,26 +2630,6 @@ class Player {
             }
         }
         return replayedAdjustments.concat(result);
-    }
-
-    static #notifyNpcInventoryChange(player, payload = {}) {
-        if (!player || !player.isNPC || !this.#npcInventoryChangeHandler) {
-            return;
-        }
-
-        try {
-            const result = this.#npcInventoryChangeHandler({
-                character: player,
-                ...payload
-            });
-            if (result && typeof result.then === 'function') {
-                result.catch(error => {
-                    console.warn('NPC inventory change handler failed:', error?.message || error);
-                });
-            }
-        } catch (error) {
-            console.warn('NPC inventory change handler errored:', error?.message || error);
-        }
     }
 
     static #normalizeDispositionType(type) {
@@ -8215,6 +8203,69 @@ class Player {
         return snapshot;
     }
 
+    queueNpcEquipmentCheck(thing) {
+        if (!this.#isNPC || this.#isDead) return false;
+        const type = this.#normalizeSlotType(thing?.slot ?? thing?.metadata?.slot);
+        if (!type || type === 'n/a' || !this.#gearSlotsByType?.get(type)?.length) return false;
+        this.#checkEquipment = true;
+        return true;
+    }
+
+    async flushNpcEquipmentCheck() {
+        const handler = Player.#npcInventoryChangeHandler;
+        const shouldCheck = this.#checkEquipment && this.#isNPC && !this.#isDead && handler;
+        const protection = this.#npcEquipmentProtection;
+        this.#checkEquipment = false;
+        this.#npcEquipmentProtection = new Set();
+        if (!shouldCheck) return false;
+
+        const revisions = this.#npcEquipmentRevisions;
+        const slots = new Map([...this.#gearSlots].map(([name, slot]) => [name, slot.itemId]));
+        const available = key => !this.#isDead && Player.getById(this.id) === this
+            && !protection.has(key) && revisions.get(key) === this.#npcEquipmentRevisions.get(key);
+        this.#npcEquipmentChecksRunning++;
+        try {
+            await handler({
+                character: this,
+                canAssignSlot: name => available(`slot:${name}`)
+                    && slots.has(name) && slots.get(name) === this.#gearSlots.get(name)?.itemId,
+                canAssignItem: thing => Boolean(thing && this.#inventory.has(thing) && available(`item:${thing.id}`))
+            });
+            return true;
+        } finally {
+            if (--this.#npcEquipmentChecksRunning === 0) this.#npcEquipmentRevisions = new Map();
+        }
+    }
+
+    #protectNpcEquipment(key) {
+        this.#npcEquipmentProtection = new Set(this.#npcEquipmentProtection).add(key);
+        if (this.#npcEquipmentChecksRunning) {
+            this.#npcEquipmentRevisions = new Map(this.#npcEquipmentRevisions).set(key, Symbol());
+        }
+    }
+
+    protectNpcEquipmentSlot(slotName) {
+        const name = this.#resolveSlotName(slotName);
+        if (!this.#isNPC || this.#isDead || !name) return false;
+        this.#protectNpcEquipment(`slot:${name}`);
+        return true;
+    }
+
+    protectNpcEquipmentItem(itemId) {
+        if (!this.#isNPC || this.#isDead || !this.hasInventoryItem(itemId)) return false;
+        this.#protectNpcEquipment(`item:${itemId}`);
+        return true;
+    }
+
+    #publishesNpcEquipment({ explicitNpcEquipment, publishNpcEquipment }) {
+        return (explicitNpcEquipment || publishNpcEquipment) && this.#isNPC && !this.#contextMutationDepth
+            && (!this.#needMutationDepth || Player.#pendingWorldContextChanges);
+    }
+
+    #commitNpcEquipment(mutator) {
+        return this.#commitActorContextPaths(['inventory', 'modStatusSections', 'needs', 'statusEffects'], mutator);
+    }
+
     getEquippedSlotForThing(thingLike) {
         const item = this.#resolveThing(thingLike);
         if (!item || !item.slot) {
@@ -8287,8 +8338,9 @@ class Player {
         this.setHealth(nextHealth);
     }
 
-    equipItem(thingLike, { suppressTimestamp = false } = {}) {
-        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.equipItem(thingLike, { suppressTimestamp }));
+    equipItem(thingLike, options = {}) {
+        if (this.#publishesNpcEquipment(options)) return this.#commitNpcEquipment(() => this.equipItem(thingLike, options));
+        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.equipItem(thingLike, options));
         const item = this.#resolveThing(thingLike);
         if (!item) {
             return false;
@@ -8314,11 +8366,13 @@ class Player {
             targetSlot = slotNames[0];
         }
 
-        return this.equipItemInSlot(item, targetSlot, { suppressTimestamp });
+        return this.equipItemInSlot(item, targetSlot, options);
     }
 
-    equipItemInSlot(thingLike, slotName, { suppressTimestamp = false } = {}) {
-        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.equipItemInSlot(thingLike, slotName, { suppressTimestamp }));
+    equipItemInSlot(thingLike, slotName, options = {}) {
+        if (this.#publishesNpcEquipment(options)) return this.#commitNpcEquipment(() => this.equipItemInSlot(thingLike, slotName, options));
+        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.equipItemInSlot(thingLike, slotName, options));
+        const { suppressTimestamp = false, explicitNpcEquipment = false } = options;
         //console.log(`Equipping item in slot: ${slotName}`);
         const item = this.#resolveThing(thingLike);
         //console.log(`Resolved item:`, item);
@@ -8353,6 +8407,16 @@ class Player {
         const previousHealth = this.#health;
         const previousMaxHealth = this.maxHealth;
 
+        if (explicitNpcEquipment && this.#isNPC) {
+            for (const [name, occupiedSlot] of this.#gearSlots) {
+                if (name !== resolvedSlotName && occupiedSlot.itemId === item.id) {
+                    occupiedSlot.itemId = null;
+                    this.protectNpcEquipmentSlot(name);
+                }
+            }
+            this.protectNpcEquipmentSlot(resolvedSlotName);
+            this.protectNpcEquipmentItem(item.id);
+        }
         slotData.itemId = item.id;
         this.#gearSlots.set(resolvedSlotName, slotData);
 
@@ -8373,8 +8437,10 @@ class Player {
         return true;
     }
 
-    unequipItemId(itemId, { suppressTimestamp = false } = {}) {
-        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.unequipItemId(itemId, { suppressTimestamp }));
+    unequipItemId(itemId, options = {}) {
+        if (this.#publishesNpcEquipment(options)) return this.#commitNpcEquipment(() => this.unequipItemId(itemId, options));
+        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.unequipItemId(itemId, options));
+        const { suppressTimestamp = false, explicitNpcEquipment = false } = options;
         if (!itemId || typeof itemId !== 'string') {
             return false;
         }
@@ -8387,14 +8453,16 @@ class Player {
         const previousMaxHealth = this.maxHealth;
 
         let changed = false;
-        for (const slotData of this.#gearSlots.values()) {
+        for (const [slotName, slotData] of this.#gearSlots) {
             if (slotData?.itemId === trimmed) {
                 slotData.itemId = null;
                 changed = true;
+                if (explicitNpcEquipment) this.protectNpcEquipmentSlot(slotName);
             }
         }
 
         if (changed) {
+            if (explicitNpcEquipment) this.protectNpcEquipmentItem(trimmed);
             this.#preserveHealthRatioAfterGearChange({
                 previousHealth,
                 previousMaxHealth,
@@ -8409,8 +8477,10 @@ class Player {
         return changed;
     }
 
-    unequipSlot(slotName, { suppressTimestamp = false } = {}) {
-        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.unequipSlot(slotName, { suppressTimestamp }));
+    unequipSlot(slotName, options = {}) {
+        if (this.#publishesNpcEquipment(options)) return this.#commitNpcEquipment(() => this.unequipSlot(slotName, options));
+        if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.unequipSlot(slotName, options));
+        const { suppressTimestamp = false, explicitNpcEquipment = false } = options;
         const resolvedSlotName = this.#resolveSlotName(slotName);
         if (!resolvedSlotName) {
             return false;
@@ -8423,6 +8493,10 @@ class Player {
         const previousHealth = this.#health;
         const previousMaxHealth = this.maxHealth;
 
+        if (explicitNpcEquipment) {
+            this.protectNpcEquipmentSlot(resolvedSlotName);
+            this.protectNpcEquipmentItem(slotData.itemId);
+        }
         slotData.itemId = null;
         this.#gearSlots.set(resolvedSlotName, slotData);
 
@@ -9065,10 +9139,11 @@ class Player {
             this.#corpseCountdown -= 1;
         }
 
-        if (this.#checkEquipment) {
-            Player.#notifyNpcInventoryChange(this);
+        if (this.#checkEquipment || this.#npcEquipmentProtection.size) {
+            void this.flushNpcEquipmentCheck().catch(error => {
+                console.warn('NPC inventory change handler failed:', error?.message || error);
+            });
         }
-        this.#checkEquipment = false;
 
         // Reset turn-based flags
         this.#lastActionWasTravel = false;

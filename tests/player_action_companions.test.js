@@ -334,6 +334,7 @@ test('player-action movement carries party members automatically when the explic
     const party = makeNpc('party', 'Mira Vale', 'origin', { aliases: new Set(['Mira']) });
     const currentPlayer = {
         id: 'player',
+        name: 'Exis',
         getPartyMembers: () => ['party']
     };
     const players = new Map([
@@ -355,6 +356,9 @@ test('player-action movement carries party members automatically when the explic
     });
 
     assert.deepEqual(moved, ['Mira Vale']);
+    const participants = snapshotPlayerMovementParticipants({ currentPlayer, players, movedNames: moved });
+    assert.equal(formatPlayerMovementSummary({ ...participants, destinationName: 'Tower Maintenance Bay' }),
+        'Exis and the party moved to Tower Maintenance Bay.');
     assert.equal(party.currentLocation, null);
     assert.deepEqual(origin.npcIds, []);
     assert.deepEqual(destination.npcIds, []);

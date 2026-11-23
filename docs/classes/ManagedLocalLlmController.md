@@ -1,23 +1,24 @@
 # ManagedLocalLlmController
 
 `ManagedLocalLlmController.js` supplies the shared header's process-session local
-LLM control. It appears only when configuration selects native `ai.strata_runtime`
-or a game-owned llama startup script. An ordinary local endpoint is insufficient.
-Ownership, endpoint checks and containment remain in [StrataRuntime](StrataRuntime.md)
-and [LocalLlamaServerProcess](LocalLlamaServerProcess.md).
+LLM control. Configuration can select native `ai.strata_runtime`, a game-owned
+llama startup script, or `ai.local_llm_provider: adamant`. AI RPG owns the
+configured Strata and llama.cpp processes. The Adamant button manages the configured model through
+the independently launched server. See [StrataRuntime](StrataRuntime.md),
+[LocalLlamaServerProcess](LocalLlamaServerProcess.md), and [AdamantModelClient](AdamantModelClient.md).
 
 The constructor accepts `desiredOn` (boolean, default true). With
 `--no-llm-autostart`, server boot initializes it false with confirmed physical-off
-state, without probing, stopping or adopting anything. Both configured manager
-objects and readiness/start handlers still initialize; the header's explicit on
-operation starts them normally. Managed router preloading and the default dummy
-character's optional inventory prompt are skipped while intentionally off.
+state for owned processes. With Adamant, the flag skips the startup load and
+preserves the model state reported by Adamant. Readiness and start handlers still
+initialize, and the header's explicit on operation enables prompts. Managed router
+preloading and the default player's optional inventory prompt are skipped while off.
 External/remote-only boot paths remain unchanged. The flag is retained by the
 existing self-restart argv path and never enters saves/configuration.
 
 Explicit on/off operations serialize through `LLMClient.withExclusiveModelLifecycle`.
 Off records intent immediately, waits for active text/image work, and stops the
-owned manager. That intent persists until explicit on, independently of game
+owned process or unloads the Adamant model. That intent persists until explicit on, independently of game
 loads/saves and configuration files. Local prompts fail once with a clear
 nonretryable lifecycle error while off; explicit remote-provider overrides remain
 usable for independent prompt work. The original refusal carries
@@ -72,14 +73,15 @@ failed model offers on; an unhealthy live model offers off.
 ## API
 
 `GET /api/local-llm` returns `{ success, configured, kind, desiredOn, nextEnabled,
-state, error }`. `kind` is `strata`, `llama` or null. States are `off`, `waiting`,
+state, error }`. `kind` is `strata`, `llama`, `adamant` or null. States are `off`, `waiting`,
 `starting`, `stopping`, `running`, and `error`; errors contain message and stack.
 `nextEnabled` defines the single button's next recovery/toggle action.
 
 `POST /api/local-llm` accepts only `{ enabled: boolean }`, waits for its serialized
 transition and returns the same status. Invalid bodies return 400. Operation
 failure returns 500 with message, stack and an authoritative status snapshot.
-Neither route adopts or stops external runtimes.
+With Adamant, the API transitions the named model's loaded state and leaves the
+external process under its own launcher.
 
 The constructor injects `resolveConfiguration`, `inspect`, `isPresent`, `start`,
 `stop`, and `withExclusiveModelLifecycle`. `getStatus`, `snapshot`, `setEnabled`,

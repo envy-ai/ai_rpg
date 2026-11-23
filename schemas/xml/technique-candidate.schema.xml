@@ -51,7 +51,7 @@
         <skillName optional="true">text value</skillName>
         <attributeName optional="true">text value</attributeName>
         <resourceProfileId optional="true">text value</resourceProfileId>
-        <effectId optional="true">text value</effectId>
+        <effectId optional="true">text value</effectId><damageMode optional="true">technique or weapon; damage components only</damageMode>
         <statusStatKind optional="true">skill or attribute</statusStatKind>
         <statusStatName optional="true">text value</statusStatName>
         <statusModifierKind optional="true">fixed or percent</statusModifierKind>
@@ -63,7 +63,7 @@
             <skillName optional="true">text value</skillName>
             <attributeName optional="true">text value</attributeName>
             <resourceProfileId optional="true">text value</resourceProfileId>
-            <effectId optional="true">text value</effectId>
+            <effectId optional="true">text value</effectId><damageMode optional="true">technique or weapon; damage components only</damageMode>
             <statusStatKind optional="true">skill or attribute</statusStatKind>
             <statusStatName optional="true">text value</statusStatName>
             <statusModifierKind optional="true">fixed or percent</statusModifierKind>
@@ -256,7 +256,7 @@
               </improvementStep>
             </improvementSteps>
             <statusImprovementSteps optional="true">
-              <improvementStep optional="true" multiple="true"><id>Improvement step identity</id><kind optional="true">text value</kind><multiplier optional="true">number value</multiplier><amount optional="true">number value</amount></improvementStep>
+              <improvementStep optional="true" multiple="true"><id>Improvement step identity</id><kind optional="true">text value</kind><fixedAmount optional="true">number value</fixedAmount><percentAmount optional="true">number value</percentAmount></improvementStep>
             </statusImprovementSteps>
           </snapshot>
         </policy>
@@ -265,9 +265,9 @@
           <attributeName optional="true">text value</attributeName>
           <resourceProfileId optional="true">text value</resourceProfileId>
           <needId optional="true">text value</needId>
-          <effectId optional="true">text value</effectId>
+          <effectId optional="true">text value</effectId><damageMode optional="true">technique or weapon; damage components only</damageMode>
           <components optional="true">
-            <component optional="true" multiple="true"><kind optional="true">text value</kind><skillName optional="true">text value</skillName><attributeName optional="true">text value</attributeName><resourceProfileId optional="true">text value</resourceProfileId><needId optional="true">text value</needId><effectId optional="true">text value</effectId><statusStatKind optional="true">text value</statusStatKind><statusStatName optional="true">text value</statusStatName><statusModifierKind optional="true">text value</statusModifierKind><statusName optional="true">text value</statusName><statusDescription optional="true">text value</statusDescription></component>
+            <component optional="true" multiple="true"><kind optional="true">text value</kind><skillName optional="true">text value</skillName><attributeName optional="true">text value</attributeName><resourceProfileId optional="true">text value</resourceProfileId><needId optional="true">text value</needId><effectId optional="true">text value</effectId><damageMode optional="true">technique or weapon; damage components only</damageMode><statusStatKind optional="true">text value</statusStatKind><statusStatName optional="true">text value</statusStatName><statusModifierKind optional="true">text value</statusModifierKind><statusName optional="true">text value</statusName><statusDescription optional="true">text value</statusDescription></component>
           </components>
         </selections>
         <parameters optional="true">

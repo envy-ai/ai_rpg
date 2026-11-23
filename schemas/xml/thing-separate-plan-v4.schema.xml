@@ -1,0 +1,11 @@
+<thingsPlan>
+  <item optional="true" multiple="true">
+    <name>Canonical output name</name>
+    <itemOrScenery optional="true">Host-bound item for portable sources; item or scenery for scenery sources</itemOrScenery>
+    <rarity>Configured rarity key or label</rarity>
+    <count optional="true">Positive integer stack quantity, omitted for one</count>
+    <designIntent optional="true">Brief intended form, use or distinguishing feature for a newly proposed portable design; omit when supplied by the request</designIntent>
+    <relativeLevel optional="true">Integer offset from -10 through 10, omitted for zero; resulting absolute level at least one</relativeLevel>
+    <description optional="true">Scenery-only short hint; forbidden for portable roster rows</description>
+  </item>
+</thingsPlan>

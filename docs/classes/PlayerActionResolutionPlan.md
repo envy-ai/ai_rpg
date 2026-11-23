@@ -85,6 +85,13 @@ without retrying the action. Completed receipts are recorded before downstream
 notification callbacks so a notification failure cannot erase a committed
 result.
 
+A valid technique that cannot afford either its normal or failure resource
+vector completes as an unsuccessful authoritative receipt. It performs no
+assessment, roll, payment, effect or learning, settles its technique intent slot
+and remains in the execution ledger while later plan actions continue. It is not
+a pre-execution validation error and does not request another model plan. Resource
+identities/formulas, source/target validity and stale-state checks remain strict.
+
 The [technique parser adapter](PlayerTechniqueIntent.md) rejects unknown
 technique references before reserving an intended-technique lock, so a correction
 can replace an invalid reference with an ordinary action or an empty suffix.
@@ -94,6 +101,14 @@ ordinary check/attack positions, retain distinct repeated attempts and skip
 committed technique slots in suffix retries. Known-ability attack shims normalize
 inline in the same encounter order as direct techniques. Neither correction path
 reexecutes completed prefix actions.
+
+A native living/dead target preflight failure can offer
+`<technique><reject>true</reject></technique>` for that pending technique slot.
+Full-batch and per-action validation both retain this correction option. A
+validated rejection settles that one slot in plan order, leaves the ledger's
+earlier results intact, and supplies authoritative blocked feedback to later
+stages without a roll or a committed technique receipt. Empty or false optional
+rejection flags leave the ordinary technique fields required.
 
 `formatPlayerActionResolutionResults(...)` supplies the authoritative receipts
 to the retained conversation using descriptive operation labels: unopposed

@@ -1,0 +1,8 @@
+<itemFamilyMatches>
+  <match multiple="true">
+    <row>Supplied proposal row number, once per row</row>
+    <familyReference optional="true">One supplied candidate reference when interchangeable</familyReference>
+    <createNew optional="true">true when no candidate is interchangeable; do not force nearest reuse</createNew>
+    <newName optional="true">Distinct new name, required for createNew when the proposed name collides</newName>
+  </match>
+</itemFamilyMatches>

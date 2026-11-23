@@ -1,0 +1,23 @@
+{% from "_includes/while-you-were-crafting-shared.njk" import interludeContext, interludeMotives, interludeInitiatives, interludeResult %}
+{{ interludeContext(currentLocation, craftingInterlude) }}
+
+Private worksheet 1. {{ interludeMotives() }}
+
+Return only a Markdown outline in this format. Use the exact listed actor IDs and indent each detail by two spaces. Keep each detail brief. Omit the Pressing need bullet when no current need warrants action. If no motive or need is relevant, return exactly N/A. Do not write XML, code fences, or extra commentary.
+
+* Character name (exact actor ID)
+  * Motivation: Brief grounded emotional state, relevant desire, or immediate want.
+  * Pressing need: Brief existing pressing need, if relevant.
+{% llmparse('crafting_interlude_motives') %}
+
+Private worksheet 2. Use the motives and pressing needs from the worksheet above. {{ interludeInitiatives() }}
+
+Return only a Markdown outline in this format, with one character heading per actor who will do something. Use the exact listed actor IDs and indent the Action bullet by two spaces. If no one has a meaningful development, return exactly N/A. Do not write XML, code fences, or extra commentary.
+
+* Character name (exact actor ID)
+  * Action: One short sentence about what this character does during the available time.
+{% llmparse('crafting_interlude_initiatives') %}
+
+Write the player-facing scene from the feasible actions selected above. Keep both worksheets private.
+
+{{ interludeResult() }}

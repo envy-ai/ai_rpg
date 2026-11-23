@@ -679,6 +679,9 @@ for (const tinybrain of [false, true]) {
                 assert.deepEqual(mock.calls.map(call => call.metadata.phase), ['authoring']);
                 const authoringPrompt = mock.calls[0].messages.map(message => message.content || '').join('\n');
                 assert.match(authoringPrompt, /catalogue selection phase was skipped because no existing techniques/i);
+                assert.match(authoringPrompt, /<disciplines>[\s\S]*<discipline>[\s\S]*<techniques>[\s\S]*<technique>[\s\S]*<candidate>/i);
+                assert.doesNotMatch(authoringPrompt, /<techniqueId>selected_existing_technique_id<\/techniqueId>/i);
+                assert.equal(mock.calls[0].xmlSchema, 'ability-attachments.schema.xml');
                 assert.match(authoringPrompt, /<abilityAttachments>[\s\S]*<statusEffects\s*\/>[\s\S]*<\/abilityAttachments>/i);
                 assert.equal(result.draft.statusEffects[0].maxHealthPercent, 20);
             } finally { mock.restore(); }
@@ -1125,4 +1128,120 @@ test('existing attachment schema stays compatible while selected schema accepts 
     assert.equal(legacy.inspect(grouped), null);
     assert.ok(legacy.inspect(direct));
     assert.equal(selected.inspect(direct), null);
+});
+
+
+for (const tinybrain of [false, true]) {
+    test(`empty catalogue corrects invented references without committing, tinybrain=${tinybrain}`, async () => {
+        await withTechniqueWorld(async ({ player }) => {
+            player.setAbilities([ability]);
+            const beforeActor = player.getAbilities(), beforeWorld = TechniqueService.toJSON();
+            const invented = response('<statusEffect><description>Technique access.</description><duration>-1</duration><techniques><technique><techniqueId>invented_aim</techniqueId></technique></techniques></statusEffect>');
+            const mock = mockLlm([invented, response(statusXml)], { rawSelection: true });
+            try {
+                const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: ability.id, config: { ai: { tinybrain, retryAttempts: 1 } } });
+                assert.equal(mock.calls.length, 2);
+                const correction = mock.calls[1].messages.at(-1).content;
+                assert.match(correction, /invented_aim/);
+                assert.match(correction, /discipline|candidate/i);
+                assert.match(correction, /remove|omit/i);
+                assert.equal(draft.statusEffects[0].maxHealthPercent, 20);
+                assert.deepEqual(player.getAbilities(), beforeActor); assert.deepEqual(TechniqueService.toJSON(), beforeWorld);
+            } finally { mock.restore(); }
+        });
+    });
+}
+
+test('empty-catalogue guard accepts grouped candidates but rejects direct invented reference shape', () => {
+    const { loadXmlGenerationSchema } = require('../XmlGenerationSchema.js');
+    const { XmlClosingTagGuard } = require('../XmlClosingTagGuard.js');
+    const guard = new XmlClosingTagGuard({ schema: loadXmlGenerationSchema('ability-attachments.schema.xml') });
+    const direct = response('<statusEffect><description>Grant.</description><duration>-1</duration><techniques><technique><techniqueId>invented_aim</techniqueId></technique></techniques></statusEffect>');
+    assert.ok(guard.inspect(direct));
+    const misplaced = '<abilityAttachments><statusEffects><statusEffect><description>Grant.</description><duration>-1</duration><techniques><technique><candidate>';
+    const error = guard.inspect(misplaced);
+    assert.equal(error.actualName, 'techniques');
+    assert.equal(error.rewindStart, misplaced.indexOf('<techniques>'));
+    assert.doesNotMatch(error.message, /techniqueId/);
+    const grouped = response('<statusEffect><description>Grant.</description><duration>-1</duration><disciplines><discipline><name>Archery</name><description>Bow practice.</description><accessRequirements/><publicAccess>true</publicAccess><techniques><technique><candidate><name>Steady Aim</name><description>Aimed shot.</description><semanticKey>steady-aim</semanticKey><revisions><revision><target><kind>single</kind></target><check><kind>automatic</kind></check><effects/></revision></revisions></candidate></technique></techniques></discipline></disciplines></statusEffect>');
+    assert.equal(guard.inspect(grouped), null);
+});
+
+for (const tinybrain of [false, true]) {
+    test(`unknown grouped reference receives candidate-or-removal guidance, tinybrain=${tinybrain}`, async () => {
+        await withTechniqueWorld(async ({ player }) => {
+            player.setAbilities([ability]);
+            const invented = response('<statusEffect><description>Technique access.</description><duration>-1</duration><disciplines><discipline><disciplineId>discipline-integration</disciplineId><techniques><technique><techniqueId>invented_grouped</techniqueId></technique></techniques></discipline></disciplines></statusEffect>');
+            const before = TechniqueService.toJSON();
+            const mock = mockLlm([invented, response(statusXml)], { rawSelection: true });
+            try {
+                await generateAbilityAttachmentDraft({ actor: player, abilityId: ability.id, config: { ai: { tinybrain, retryAttempts: 1 } } });
+                const correction = mock.calls[1].messages.at(-1).content;
+                assert.match(correction, /invented_grouped/);
+                assert.match(correction, /candidate/i); assert.match(correction, /remove|omit/i);
+                assert.deepEqual(TechniqueService.toJSON(), before);
+            } finally { mock.restore(); }
+        });
+    });
+}
+
+function defenseCandidateStatus({ defense, perEffect = false }) {
+    const defenseXml = defense === undefined ? '' : `<defense>${defense}</defense>`;
+    const check = `<check><kind>attack</kind><skill>Spellcasting</skill><attribute>Intelligence</attribute>${defenseXml}<toughnessAttribute>Strength</toughnessAttribute></check>`;
+    return `<statusEffect><description>Grants a strike.</description><duration>-1</duration><disciplines><discipline><disciplineId>discipline-integration</disciplineId><techniques><technique><candidate><name>Blind Spot Strike</name><description>A precise strike.</description><semanticKey>blind-spot-strike</semanticKey><revisions><revision><target><kind>single</kind></target>${perEffect ? '<check><kind>automatic</kind></check>' : check}<costs/><effects><effect><id>strike</id><kind>damage</kind><damageMode>weapon</damageMode><multiplier>1</multiplier><bonus>0</bonus>${perEffect ? check : ''}</effect></effects></revision></revisions></candidate></technique></techniques></discipline></disciplines></statusEffect>`;
+}
+
+for (const tinybrain of [false, true]) {
+    test(`attachment candidate corrects invalid defense skill before commit, tinybrain=${tinybrain}`, async () => {
+        await withTechniqueWorld(async ({ player }) => {
+            const Player = require('../Player.js'), previousSkills = Player.getAvailableSkills();
+            Player.setAvailableSkills(new Map([['Spellcasting', { name: 'Spellcasting', attribute: 'Intelligence' }]]));
+            player.setAbilities([ability]);
+            const beforeActor = player.getAbilities(), beforeWorld = TechniqueService.toJSON();
+            const mock = mockLlm([response(defenseCandidateStatus({ defense: 'toughness' })), response(defenseCandidateStatus({ defense: 'Spellcasting' }))], { rawSelection: true });
+            try {
+                const result = await generateAbilityAttachmentDraft({ actor: player, abilityId: ability.id, config: { ai: { tinybrain, retryAttempts: 1 } } });
+                assert.equal(mock.calls.length, 2);
+                assert.match(mock.calls[1].messages.at(-1).content, /defense/i);
+                assert.match(mock.calls[1].messages.at(-1).content, /toughness/i);
+                assert.match(mock.calls[1].messages.at(-1).content, /check\.defense/i);
+                assert.match(mock.calls[1].messages.at(-1).content, /Spellcasting/);
+                assert.match(mock.calls[1].messages.at(-1).content, /omit/i);
+                const revision = result.draft.statusEffects[0].techniqueEntries[0].candidate.revisions[0];
+                assert.equal(revision.check.defense, 'Spellcasting');
+                assert.equal(revision.check.toughnessAttribute, 'Strength');
+                assert.deepEqual(player.getAbilities(), beforeActor); assert.deepEqual(TechniqueService.toJSON(), beforeWorld);
+            } finally { mock.restore(); Player.setAvailableSkills(previousSkills); }
+        }, { includeMana: true });
+    });
+
+    test(`attachment candidate accepts omitted defense with toughness, tinybrain=${tinybrain}`, async () => {
+        await withTechniqueWorld(async ({ player }) => {
+            const Player = require('../Player.js'), previousSkills = Player.getAvailableSkills();
+            Player.setAvailableSkills(new Map([['Spellcasting', { name: 'Spellcasting', attribute: 'Intelligence' }]]));
+            player.setAbilities([ability]);
+            const mock = mockLlm([response(defenseCandidateStatus({}))], { rawSelection: true });
+            try {
+                const result = await generateAbilityAttachmentDraft({ actor: player, abilityId: ability.id, config: { ai: { tinybrain, retryAttempts: 0 } } });
+                const check = result.draft.statusEffects[0].techniqueEntries[0].candidate.revisions[0].check;
+                assert.equal(check.defense, undefined); assert.equal(check.toughnessAttribute, 'Strength');
+            } finally { mock.restore(); Player.setAvailableSkills(previousSkills); }
+        }, { includeMana: true });
+    });
+}
+
+test('attachment per-effect attack defense is independently validated', async () => {
+    await withTechniqueWorld(async ({ player }) => {
+        const Player = require('../Player.js'), previousSkills = Player.getAvailableSkills();
+        Player.setAvailableSkills(new Map([['Spellcasting', { name: 'Spellcasting', attribute: 'Intelligence' }]]));
+        player.setAbilities([ability]);
+        const mock = mockLlm([response(defenseCandidateStatus({ defense: 'toughness', perEffect: true })),
+            response(defenseCandidateStatus({ defense: 'spellcasting', perEffect: true }))], { rawSelection: true });
+        try {
+            const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: ability.id, config: { ai: { retryAttempts: 1 } } });
+            assert.equal(mock.calls.length, 2);
+            assert.match(mock.calls[1].messages.at(-1).content, /effects\[0\]\.check\.defense/i);
+            assert.equal(draft.statusEffects[0].techniqueEntries[0].candidate.revisions[0].effects[0].check.defense, 'spellcasting');
+        } finally { mock.restore(); Player.setAvailableSkills(previousSkills); }
+    }, { includeMana: true });
 });

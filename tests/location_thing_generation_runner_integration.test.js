@@ -30,13 +30,13 @@ test('location roster retains its queue slot through native item-family resoluti
     const serverSource = fs.readFileSync(require.resolve('../server.js'), 'utf8');
     const begin = serverSource.indexOf('async function resolveItemBatchRoster('), end = serverSource.indexOf('\nasync function generateInventoryForCharacter(', begin);
     assert.ok(begin >= 0 && end > begin);
-    const resolveItemBatchRoster = new Function(`${serverSource.slice(begin, end)}; return resolveItemBatchRoster;`)();
+    const resolveItemBatchRoster = new Function('canonicalItemBatchPlan', `${serverSource.slice(begin, end)}; return resolveItemBatchRoster;`)(require('../ItemBatchGenerationPlan.js').canonicalItemBatchPlan);
     const oldConfig = Globals.config, oldBase = Globals.baseDir, oldPost = axios.post, oldLog = LLMClient.logPrompt;
     const calls = [];
     let releaseRoster, notifyRoster;
     const gate = new Promise(resolve => { releaseRoster = resolve; });
     const ready = new Promise(resolve => { notifyRoster = resolve; });
-    const plan = '<thingsPlan><item><name>Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity></item></thingsPlan>';
+    const plan = '<thingsPlan><item><name>Scavenged Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity></item></thingsPlan>';
     const final = '<things><item><name>Copper Seal</name><itemOrScenery>item</itemOrScenery><rarity>Common</rarity><description>A stamped seal.</description></item></things>';
     Globals.baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'location-things-'));
     Globals.config = { ...(oldConfig || {}), soft_quest_limit: 10, extra_system_instructions: '', max_tool_calls: 4, max_concurrent_requests_all_models: 1, ai: { ...(oldConfig?.ai || {}), tinybrain: true, retryAttempts: 0, max_concurrent_requests: 1, backend: 'openai_compatible', endpoint: 'https://example.invalid', apiKey: 'fixture', model: 'location-queue-fixture', stream: false, supress_seed: true } };
@@ -44,10 +44,10 @@ test('location roster retains its queue slot through native item-family resoluti
     LLMClient.logPrompt = options => options.filePath || `${__dirname}/../tmp/location-queue-test.log`;
     axios.post = async (_url, payload) => {
         const text = payload.messages.at(-1)?.content || '';
-        const kind = text === 'FAMILY_REQUEST' ? 'family' : text === 'COMPETITOR' ? 'competitor' : text === 'NPC_REQUEST' ? 'npc' : calls.includes('roster') ? 'final' : 'roster';
+        const kind = text === 'REPAIR_REQUEST' ? 'repair' : text === 'FAMILY_REQUEST' ? 'family' : text === 'MATCH_REQUEST' ? 'match' : text === 'COMPETITOR' ? 'competitor' : text === 'NPC_REQUEST' ? 'npc' : calls.includes('roster') ? 'final' : 'roster';
         calls.push(kind);
         if (kind === 'roster') { notifyRoster(); await gate; }
-        const content = { roster: plan, family: '<itemFamily><reusable>false</reusable></itemFamily>', final, npc: 'npc done', competitor: 'done' }[kind];
+        const content = { roster: plan, repair: '<items><item><id>item_name_request_1</id><name>Copper Seal</name></item></items>', family: '<itemFamily><reusable>false</reusable></itemFamily>', match: 'new design', final, npc: 'npc done', competitor: 'done' }[kind];
         return { status: 200, data: { model: payload.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content } }] } };
     };
     try {
@@ -57,7 +57,8 @@ test('location roster retains its queue slot through native item-family resoluti
         const templateContext = { ...buildBaseRenderContext({ config: Globals.config }), promptType: 'location-generator-things',
             settingDescription: 'Fixture.', region: { regionName: 'Region', regionDescription: 'Fixture.' }, location: { name: 'Room', description: 'Fixture.' },
             attributeDefinitions: {}, attributes: [], equipmentSlots: [], rarityDefinitions, rarityList: { items: { common: 1 }, scenery: {} }, itemCount: 1, sceneryCount: 0,
-            recentThings: [], lorebookEntries: [], thingGeneratorPromptFields: [], modGenerationPromptInstructions: [], allowHiddenDiscovery: true };
+            recentThings: [], lorebookEntries: [], thingGeneratorPromptFields: [], modGenerationPromptInstructions: [], allowHiddenDiscovery: true,
+            itemReuseFamilies: [{id: 'itemfamily_987', name: 'CATALOGUE_SENTINEL', rarities: ['common']}] };
         const tinyBrain = configureTinyBrainPromptContext(templateContext, 'location_things_generation');
         const runtime = createChatToolRuntime({ LLMClient, Player: require('../Player.js'), Thing: require('../Thing.js'), Location: require('../Location.js'), Region: require('../Region.js'), getConfig: () => Globals.config, getChatHistory: () => [],
             getCurrentPlayer: () => null, isAssistantProseLikeEntry: () => true, serializeNpcForClient: () => ({}),
@@ -72,23 +73,49 @@ test('location roster retains its queue slot through native item-family resoluti
             await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'FAMILY_REQUEST' }], metadataLabel: 'item_family', validateXML: false, throwOnError: true, retryAttempts: 0, output: 'silent' });
             return { name, minimumRarity: 'common', maximumRarity: 'common', rarities: ['common'], variants: [{ name, rarity: 'common', itemOrScenery: 'item', description: 'A stamped seal.' }] };
         };
-        const session = new ItemReuseService({ rarityDefinitions, authorFamily }).createSession();
+        ItemCatalogue.commitFamilies([{ name: 'Copper Stamp', minimumRarity: 'common', maximumRarity: 'common', rarities: ['common'],
+            variants: [{ name: 'Copper Stamp', rarity: 'common', itemOrScenery: 'item', description: 'A stamped tool.', unscaledAttributeBonuses: [] }] }]);
+        const matchFamilies = async ({requests}) => {
+            assert.equal(requests.length, 1);
+            assert.ok(requests[0].candidates.some(candidate => candidate.family.name === 'Copper Stamp'));
+            await LLMClient.chatCompletion({ messages: [{role: 'user', content: 'MATCH_REQUEST'}], metadataLabel: 'item_family_matching', validateXML: false, throwOnError: true, retryAttempts: 0, output: 'silent' });
+            return [{familyReference: null}];
+        };
+        // Exercise the server's nested-callback preparation with a queued mock
+        // completion; the native name parser is covered separately.
+        const prepareStart = serverSource.indexOf('async function prepareItemReuseRequestName(');
+        const prepareEnd = serverSource.indexOf('\nfunction restoreItemReuseProposalName(', prepareStart);
+        assert.ok(prepareStart >= 0 && prepareEnd > prepareStart);
+        const prepareName = new Function('repairNewCanonicalItemName', 'assertCanonicalItemNamesAllowed', 'isExistingCanonicalItemName',
+            `${serverSource.slice(prepareStart, prepareEnd)}; return prepareItemReuseRequestName;`)(
+            async ({ name, withNestedPrompt }) => {
+                assert.equal(name, 'Scavenged Copper Seal');
+                assert.equal(typeof withNestedPrompt, 'function');
+                const response = await withNestedPrompt(() => LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'REPAIR_REQUEST' }], metadataLabel: 'thing_name_regen', validateXML: false, throwOnError: true, retryAttempts: 0, output: 'silent' }));
+                return { name: Utils.parseXmlDocumentStrict(response, 'text/xml').getElementsByTagName('name')[0].textContent };
+            }, () => {}, () => false);
+        const session = new ItemReuseService({ rarityDefinitions, authorFamily, matchFamilies }).createSession();
         const populationStart = serverSource.indexOf('async function runLocationPopulationTasks('), populationEnd = serverSource.indexOf('\nasync function generateOwnedLocationThingsForLocation(', populationStart);
         assert.ok(populationStart >= 0 && populationEnd > populationStart);
         const runLocationPopulationTasks = new Function('LLMClient', `${serverSource.slice(populationStart, populationEnd)}; return runLocationPopulationTasks;`)(LLMClient);
         const owned = LLMClient.withPromptQueueReservation(rootReservation => LLMClient.withPromptQueueReservationNested(rootReservation, async () => {
-        const generate = () => runTinyBrainPromptProgram({ initialRenderedTemplate: promptEnv.render('base-context.xml.njk', templateContext), templateContext, tinyBrain,
+        const generate = () => {
+            const rendered = promptEnv.render('base-context.xml.njk', templateContext);
+            assert.doesNotMatch(rendered, /CATALOGUE_SENTINEL|itemfamily_987/);
+            return runTinyBrainPromptProgram({ initialRenderedTemplate: rendered, templateContext, tinyBrain,
             runnerOptions: { promptEnv, parseXMLTemplate: parsePromptTemplate, metadataLabel: 'location_things_generation', retryAttempts: 0, toolDefinitions: [],
                 logPrompt: options => options.filePath || `${__dirname}/../tmp/location-queue-test.log`,
                 parsers: { location_things_plan: async (response, parseContext) => {
                     const approved = parseLocationThingsPlan(response, { itemCount: 1, sceneryCount: 0, rarityList: { items: { common: 1 }, scenery: {} }, rarityDefinitions });
-                    const { unresolvedPlan } = await resolveItemBatchRoster(session, approved, [], { withNestedPrompt: parseContext.withNestedPrompt });
+                    const prepared = await Promise.all(approved.map(entry => prepareName({ ...entry, withNestedPrompt: parseContext.withNestedPrompt })));
+                    const { unresolvedPlan } = await resolveItemBatchRoster(session, prepared, [], { withNestedPrompt: parseContext.withNestedPrompt });
                     return { value: unresolvedPlan };
                 } }, resultBuilders: { location_things_catalogue_result: () => '<catalogueThings/>' }, finalParser: response => ({ value: parseLocationThingsDocument(response) }),
                 complete: async stage => {
                     const aiResponse = await LLMClient.chatCompletion({ messages: stage.messages, queueReservation: stage.queueReservation, metadataLabel: 'location_things_generation', validateXML: false, throwOnError: true, retryAttempts: 0, output: 'silent' });
                     return { aiResponse, conversationMessages: [...stage.messages, { role: 'assistant', content: aiResponse }], toolInvocations: [] };
                 } } });
+        };
         return runLocationPopulationTasks(generate, () => LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'NPC_REQUEST' }], metadataLabel: 'npc_fixture', validateXML: false, throwOnError: true, retryAttempts: 0, output: 'silent' }));
         }));
         await ready;
@@ -97,7 +124,7 @@ test('location roster retains its queue slot through native item-family resoluti
         releaseRoster();
         await owned;
         assert.equal(await contender, 'done');
-        assert.deepEqual(calls, ['roster', 'family', 'npc', 'competitor']);
+        assert.deepEqual(calls, ['roster', 'repair', 'match', 'family', 'npc', 'competitor']);
     } finally { releaseRoster(); ItemCatalogue.clear(); axios.post = oldPost; LLMClient.logPrompt = oldLog; Globals.config = oldConfig; fs.rmSync(Globals.baseDir, { recursive: true, force: true }); Globals.baseDir = oldBase; }
 });
 

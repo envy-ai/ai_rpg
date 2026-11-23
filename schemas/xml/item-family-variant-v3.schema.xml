@@ -44,5 +44,5 @@
   <causeStatusEffectOnTarget optional="true" ref="target-effect.schema.xml"/>
   <causeStatusEffectOnEquipper optional="true" ref="equipper-effect.schema.xml"/>
   <properties optional="true">Special properties</properties>
-  <shortDescription optional="true">Short summary</shortDescription>
+  <shortDescription>Required concise essence summary without the item name, stats or rarity</shortDescription>
 </item>

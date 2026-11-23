@@ -6,4 +6,22 @@ The helper captures only the source and selected keeper's scoped native item com
 
 A failed notification retains its operation ID and version before final scope resolution; `retryPending()` finishes or republishes the same committed operation before another placement can start, never replaying item mechanics. Once final descriptors are resolved, they are held unchanged for retries. `resetRuntime()` clears old-world pending state during runtime rotation. The helper and all of its state are private to the running process and are not saved.
 
+After the complete synchronous mutation, the boundary checks only its captured
+source IDs against the native Thing index. A physically deleted source is sent
+to `Globals.retireContextGeneratedThing`, reconciling its pending generation
+birth before publication. An unpublished generated source contributes no
+ephemeral removal; ordinary published-source losses and the exact surviving
+keeper quantity remain. This also runs after a partial deletion followed by a
+mutation error, preserving that original error and any independent retirement
+failure. A generic holder-loss `remove` alone is never deletion evidence: a live
+item moving to a pending NPC retains its normal former-holder loss and birth
+holding behavior.
+
+Inside an existing rollback-capable context stage, readiness retirement uses its
+native synchronous rollback hook. Restored sources recover their exact pending
+record while the owning cohort remains active; a cohort already closed stays
+closed. Keeper quantity and source world restoration remain the original native
+transaction's responsibility. Stage success keeps retirement, while a later
+publication failure retries the committed notification rather than undoing it.
+
 See [BaseContextProjection](BaseContextProjection.md), [Thing](Thing.md), [Player](Player.md) and [Location](Location.md).

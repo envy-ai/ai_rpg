@@ -6,6 +6,13 @@
 
 Within an active native generation readiness scope, a standalone successful `commitCreate` registers its final canonical Thing ID after runtime registration. `commitCreateBatch` waits until the entire batch succeeds before registering any member; rollback discards registered readiness records and removes created Things. Detached candidate preparation and family resolution do not register entities.
 
+Placement may subsequently merge a newly registered incoming stack into an
+existing keeper. The native `ItemPlacementContext` boundary retires that exact
+deleted source's unpublished readiness record and keeps the survivor's real
+quantity notification. Final cohort release therefore resolves live identities
+instead of retrying the deleted incoming ID. Neither this reconciliation nor
+publication retries rerun creation or merge mechanics.
+
 `commitUpdate`/`commitReplacement` capture only the edited Thing's ordinary item components before canonical replacement and queue the native projection after the accepted mutation. Short-description-only refinement and timestamp changes do not start a mid-turn notification; the next admitted base captures that representation. The adapter reads final holder and compact/full item scope; out-of-scope edits produce no shared line, while departure from a visible holder publishes its loss. A transient revision belongs to each live Thing. If delivery fails after commit, the exact prepared call retries the same notification and returns its prior receipt without replacing the Thing again.
 
 `ThingFieldRegistry.js` supplies the canonical built-in field descriptors and aliases. `itemOrScenery` normalizes to `thingType`, and `type` normalizes to `itemTypeDetail`. Registered mod Thing fields are merged into the same registry for create/update filtering and patch application.
@@ -41,6 +48,23 @@ one `commitUpdate`. The `updateObjectFields` chat tool checks the same canonical
 candidate boundary after its registered-field preparation. Invalid later fields
 therefore leave earlier fields unchanged; tool-visible errors retain their original
 cause plus the rejecting field and corrective guidance.
+
+A permanent direct edit can revise the canonical tier when the target is the
+family's sole live unit. The editor and field tool validate the detached item
+and family proposal before committing them together. The item and family IDs
+are preserved, so future copies at the edited rarity use the revised design.
+Other rarity variants retain their designs. A stack of multiple units counts
+as multiple family members.
+
+The editor's scenery-to-item transition, including dragging a Thing from
+Scenery to Items, prepares a canonical family from that Thing's intrinsic
+design without a generation prompt. A new family starts at the converted
+Thing's current rarity (the configured default when unset). The conversion
+keeps its ID, holder, level, quantity, contents, and artwork, and anchors the
+observed price at the current level. For an existing family, the current tier
+must match the design and the family supplies the canonical binding and art.
+Conflicting or missing tiers identify what needs to change. A failed edit
+before live replacement rolls back its newly registered family.
 
 ## Generation And Hydration
 

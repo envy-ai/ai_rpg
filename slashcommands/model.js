@@ -46,6 +46,7 @@ class ModelCommand extends SlashCommandBase {
       throw new Error('A non-empty model name is required.');
     }
 
+    Globals.validateAdamantRuntimeConfigChange?.(['ai', 'model'], model);
     config.ai.model = model;
     await interaction.reply({
       content: `Main AI model set to \`${model}\` for subsequent root-routed prompts.`,

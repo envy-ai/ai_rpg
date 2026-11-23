@@ -54,6 +54,67 @@ test('equivalent known designs require no arbitrary keeper but genuine differenc
     assert.ok(!conflict.keeperThingId);
 });
 
+test('captured empty properties and null weight variants do not create migration conflicts', () => {
+    const fixture = require('./fixtures/item_family_empty_design_pairs.json');
+    const things = fixture.groups.flatMap(group => group.members.map(member => structuredClone(member.thing)));
+    const options = { things, families: fixture.families, rarityDefinitions: rarities,
+        resolveHolder: () => ({ type: 'player', id: 'char_exis', label: 'Exis' }), gameEpoch: 1, sourceSaveFingerprint: 'save' };
+    const before = structuredClone(things);
+    const first = Migration.audit(options), second = Migration.audit(options);
+    for (const captured of fixture.groups) {
+        const group = first.groups.find(row => row.originalName === captured.name);
+        assert.ok(!group || !group.requiresKeeperChoice, captured.name);
+    }
+    assert.equal(first.sourceFingerprint, second.sourceFingerprint);
+    assert.deepEqual(first.groups, second.groups);
+    assert.deepEqual(things, before);
+});
+
+test('saved reviews reclassify old empty-field fingerprints while retaining source and choices', () => {
+    const fixture = require('./fixtures/item_family_empty_design_pairs.json');
+    const things = fixture.groups.flatMap(group => group.members.map(member => structuredClone(member.thing)));
+    const options = { things, families: [], rarityDefinitions: rarities,
+        resolveHolder: () => ({ type: 'player', id: 'char_exis', label: 'Exis' }), gameEpoch: 1, sourceSaveFingerprint: 'save' };
+    const audit = Migration.audit(options);
+    for (const group of audit.groups) {
+        const captured = fixture.groups.find(row => row.name === group.originalName);
+        for (const member of group.members) member.designFingerprint = captured.members.find(row => row.thing.id === member.thingId).designFingerprint;
+        group.requiresKeeperChoice = true;
+        group.automaticDisposition = null;
+    }
+    let draft = Migration.createDraft(audit);
+    const group = draft.groups[0];
+    for (const current of draft.groups) draft = Migration.setKeeper(draft, current.groupId, current.members[0].thingId);
+    draft = Migration.setLock(draft, group.members[1].thingId, true);
+    const [batch] = Migration.planRenameBatches(draft);
+    draft = Migration.applyRenameResponse(draft, batch, `<itemRenames><item><thingId>${group.members[1].thingId}</thingId><name>Distinct Resin</name></item></itemRenames>`);
+    const before = structuredClone(draft);
+    const updated = Migration.reclassifyDraft(draft);
+    assert.ok(updated.groups.every(row => !row.requiresKeeperChoice));
+    assert.equal(updated.groups[0].keeperThingId, group.members[0].thingId);
+    assert.equal(updated.groups[0].members[1].locked, true);
+    assert.equal(updated.renameCandidates.find(row => row.thingId === group.members[1].thingId).proposedName, 'Distinct Resin');
+    assert.deepEqual(updated.source, before.source);
+    assert.equal(updated.sourceFingerprint, before.sourceFingerprint);
+    assert.deepEqual(updated.artSelections, before.artSelections);
+    assert.deepEqual(draft, before);
+    const repeated = Migration.reclassifyDraft(updated);
+    assert.deepEqual({ ...repeated, updatedAt: updated.updatedAt }, updated);
+});
+
+test('populated design fields, including zero weight, remain meaningful conflicts', () => {
+    const make = (id, metadata, bonus = 1) => new Thing({ id, name: 'Measured Device', description: 'A device.', thingType: 'item', rarity, level: 2,
+        metadata, unscaledAttributeBonuses: [{ attribute: 'strength', bonus }], attributeBonuses: [{ attribute: 'strength', bonus }] });
+    for (const [left, right] of [[{}, {weight: 0}], [{weight: 1}, {weight: 2}], [{properties: 'warm'}, {properties: 'cold'}]]) {
+        const things = [make('measured_a', left), make('measured_b', right)];
+        const audit = Migration.audit({ things, rarityDefinitions: rarities, resolveHolder: () => ({ type: 'player', id: 'player' }) });
+        assert.equal(audit.groups[0].requiresKeeperChoice, true);
+        Thing.clear();
+    }
+    const things = [make('bonus_a', {}, 1), make('bonus_b', {}, 2)];
+    assert.equal(Migration.audit({ things, rarityDefinitions: rarities, resolveHolder: () => ({ type: 'player', id: 'player' }) }).groups[0].requiresKeeperChoice, true);
+});
+
 test('reclassifying an older saved review preserves keeper, locks, accepted names and art choices', () => {
     const make = (id, bonus, imageId) => new Thing({ id, name: 'Saved Design', description: 'A device.', thingType: 'item', rarity, level: 2, imageId,
         attributeBonuses: [{ attribute: 'strength', bonus }], unscaledAttributeBonuses: [{ attribute: 'strength', bonus }] });

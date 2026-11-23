@@ -470,12 +470,22 @@ class ModExtensionRegistry {
                     'xmlPrompt.placeholder',
                     providerResults
                 );
+                if (field.xmlPromptOmittedChildFieldsProvider) {
+                    const omitted = field.xmlPromptOmittedChildFieldsProvider(descriptionContext || {});
+                    const children = field.xmlPrompt.collection?.fields.map(child => child.fieldName) || [];
+                    if (!Array.isArray(omitted) || omitted.some(name => typeof name !== 'string' || !children.includes(name))
+                        || new Set(omitted).size !== omitted.length) {
+                        throw new Error(`Entity field "${field.entityType}.${field.fieldName}" prompt omissions must name distinct declared collection children.`);
+                    }
+                    cloned.xmlPrompt.omittedChildFields = [...omitted];
+                }
             }
         }
         if (cloned.xmlPrompt) {
             delete cloned.xmlPrompt.placeholderProvider;
         }
         delete cloned.descriptionProvider;
+        delete cloned.xmlPromptOmittedChildFieldsProvider;
         return cloned;
     }
 
@@ -1429,6 +1439,8 @@ class ModExtensionRegistry {
         xmlPrompt = undefined,
         toolSchema = undefined,
         validateValue = undefined,
+        normalizeValue = undefined,
+        xmlPromptOmittedChildFieldsProvider = undefined,
         descriptionProvider = undefined,
         xmlPromptPlaceholderProvider = undefined
     } = {}) {
@@ -1465,6 +1477,12 @@ class ModExtensionRegistry {
             throw new Error(`Entity field "${normalizedEntityType}.${normalizedFieldName}" validateValue must be a function when provided.`);
         }
 
+        if (normalizeValue !== undefined && normalizeValue !== null && typeof normalizeValue !== 'function') {
+            throw new Error(`Entity field "${normalizedEntityType}.${normalizedFieldName}" normalizeValue must be a function when provided.`);
+        }
+        if (xmlPromptOmittedChildFieldsProvider !== undefined && typeof xmlPromptOmittedChildFieldsProvider !== 'function') {
+            throw new Error(`Entity field "${normalizedEntityType}.${normalizedFieldName}" xmlPromptOmittedChildFieldsProvider must be a function when provided.`);
+        }
         const record = {
             modName: normalizedModName,
             entityType: normalizedEntityType,
@@ -1474,6 +1492,8 @@ class ModExtensionRegistry {
             description: typeof description === 'string' ? description.trim() : '',
             descriptionProvider: descriptionProvider || null,
             validateValue: validateValue || null,
+            normalizeValue: normalizeValue || null,
+            xmlPromptOmittedChildFieldsProvider: xmlPromptOmittedChildFieldsProvider || null,
             exposeToCreateTool: ModExtensionRegistry.#normalizeBoolean(exposeToCreateTool),
             exposeToUpdateTool: ModExtensionRegistry.#normalizeBoolean(exposeToUpdateTool),
             exposeToGeneratorPrompt: normalizedExposeToGeneratorPrompt,

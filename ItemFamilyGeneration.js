@@ -54,12 +54,6 @@ async function parseItemFamilyV3(response, { request, rarityDefinitions, parseIt
     if (typeof parseItems !== 'function') throw new TypeError('parseItemFamilyV3 requires native parseItems.');
     const xml = Utils.extractFinalXmlRootBlock(response, 'itemFamily');
     if (!xml) throw new Error('Return one complete <itemFamily>...</itemFamily> XML root.');
-    if (schema) {
-        const guard = new XmlClosingTagGuard({ mode: true, schema, allowToolCalls: false });
-        const violation = guard.inspect(xml);
-        if (violation) throw new Error(`itemFamily XML schema rejects ${violation.actualName || 'markup'}: ${violation.message} Correct that field and return one complete family.`);
-        if (guard.terminalState(xml).incomplete) throw new Error('itemFamily XML schema requires one complete root and every required variant field; close the root and supply missing fields.');
-    }
     const document = Utils.parseXmlDocumentStrict(xml);
     const root = document.documentElement;
     if (!root || root.tagName !== 'itemFamily') throw new Error('itemFamily must be the outer XML root.');
@@ -105,6 +99,20 @@ async function parseItemFamilyV3(response, { request, rarityDefinitions, parseIt
     const itemNodes = elementChildren(variantsNodes[0]);
     if (itemNodes.some(node => node.tagName !== 'item' || node.attributes?.length) || itemNodes.length !== missing.length) {
         throw new Error(`itemFamily.variants requires exactly ${missing.length} <item> entries in this order: ${missing.join(', ')}; omit existing tiers.`);
+    }
+    for (const [index, item] of itemNodes.entries()) {
+        const path = `itemFamily.variants.item[${index + 1}].shortDescription`;
+        const summaries = elementChildren(item).filter(child => child.tagName === 'shortDescription');
+        if (!summaries.length || !summaries[0].textContent.trim()) throw new Error(`${path} is required.`);
+        if (summaries.length !== 1 || summaries[0].attributes?.length || elementChildren(summaries[0]).length) {
+            throw new Error(`${path} must be one plain-text element; remove duplicate, attributed or nested content.`);
+        }
+    }
+    if (schema) {
+        const guard = new XmlClosingTagGuard({ mode: true, schema, allowToolCalls: false });
+        const violation = guard.inspect(xml);
+        if (violation) throw new Error(`itemFamily XML schema rejects ${violation.actualName || 'markup'}: ${violation.message} Correct that field and return one complete family.`);
+        if (guard.terminalState(xml).incomplete) throw new Error('itemFamily XML schema requires one complete root and every required variant field; close the root and supply missing fields.');
     }
     const serializer = new XMLSerializer();
     for (let index = 0; index < itemNodes.length; index++) {

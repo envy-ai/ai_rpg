@@ -221,6 +221,7 @@ Responses:
   - `modification`: `{ locationChanged, alteration, alterationSummary }`
   - `plausibility`: `{ type, reason }`
   - `narrative`: `{ description, otherEffect }`
+  - `craftingInterludeError` is present when the interlude fails after the modification commits. It carries `{ message, stack }`.
 - 200 implausible outcome: `{ success: true, applied: false, implausible: true, reason, outcome, resultLevel: "implausible", plausibility }`. No location, inventory, time, or history mutation occurs; the shared crafting client displays `reason` as a non-error popup notification.
 - 400: `{ success: false, error }`
   - No active player.
@@ -232,6 +233,7 @@ Responses:
 Notes:
 - Received items are generated into the active player's inventory and must not exactly match selected input names. Selected tools/materials that survive use should be omitted from `itemsConsumed`.
 - Accepted location-modification outcomes create a prompt-excluded `check-results` success-degree entry.
+- Prose-mode modification uses the same [crafting interlude](crafting.md#chat-events-and-time) as other crafting actions when its applied duration meets the configured threshold.
 - If `locationChanged=true`, the route clears base-image state and weather/lighting image variants when the applied alteration modifies the location text.
 - Failed and critical-failure outcomes may still alter the location when the resolved result describes a real botched, incomplete, damaging, or otherwise visible environmental effect.
 - Consumed materials are matched exactly against selected slot item names. Unknown consumed names fail loudly. If no materials/tools were selected, the prompt result must not consume items.

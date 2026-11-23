@@ -102,6 +102,7 @@ class SetConfigCommand extends SlashCommandBase {
 
     const value = parseValue(rawValue);
     try {
+      Globals.validateAdamantRuntimeConfigChange?.(segments, value);
       setNestedValue(config, segments, value);
     } catch (error) {
       await interaction.reply({

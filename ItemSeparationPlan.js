@@ -4,7 +4,7 @@ const Utils = require('./Utils.js');
 const { parseLocationThingsPlan } = require('./LocationThingGenerationPlan.js');
 
 /** The native compact mixed roster with the portable-only kind bound by host. */
-function parseItemSeparationPlan(response, { portableOnly, rarityDefinitions } = {}) {
+function parseItemSeparationPlan(response, { portableOnly, rarityDefinitions, requireDesignIntent = false } = {}) {
     if (typeof portableOnly !== 'boolean') throw new TypeError('Separation planning needs its host-known portableOnly flag.');
     const xml = Utils.extractFinalXmlRootBlock(response, 'thingsPlan');
     const document = Utils.parseXmlDocumentStrict(xml);
@@ -20,7 +20,7 @@ function parseItemSeparationPlan(response, { portableOnly, rarityDefinitions } =
         if (kinds[0]) kinds[0].textContent = 'item';
         else { const kind = document.createElement('itemOrScenery'); kind.textContent = 'item'; row.appendChild(kind); }
     }
-    return parseLocationThingsPlan(document.toString(), { rarityDefinitions,
+    return parseLocationThingsPlan(document.toString(), { rarityDefinitions, requireDesignIntent,
         itemCount: 0, sceneryCount: 0, rarityList: { items: {}, scenery: {} }, requireDescriptions: false });
 }
 

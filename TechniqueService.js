@@ -5,6 +5,7 @@ const BalancePolicy = require('./TechniqueBalancePolicy.js');
 const ChargePool = require('./ItemChargePool.js');
 const { resolveDamageEffectivenessMultiplier, applyDamageEffectiveness } = require('./DamageEffectiveness.js');
 const TechniqueFormulaVariables = require('./public/js/technique-formula-variables.js');
+const { isWeaponThing } = require('./public/js/item-equipment.js');
 const IdGenerator = require('./IdGenerator.js');
 const { ValidationIssueCollector, withValidationContext } = require('./ResponseValidation.js');
 const { createHash } = require('crypto');
@@ -15,11 +16,14 @@ const actorList = actors => actors instanceof Map ? [...actors.values()] : Array
 const worldMinute = () => require('./Globals.js').getTotalWorldMinutes();
 const getActor = id => require('./Player.js').getById(id);
 const locationId = actor => actor.isInPlayerParty ? require('./Globals.js').currentPlayer?.location?.id : actor.location?.id;
+const usesWeaponDamage = mechanics => mechanics.effects.some(effect => effect.kind === 'damage' && effect.damageMode === 'weapon');
 const assertFiniteJson = (value, label) => {
     if (typeof value === 'number' && !Number.isFinite(value)) throw new Error(`${label} contains a nonfinite number.`);
     if (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') throw new Error(`${label} must contain serializable JSON data.`);
     if (value && typeof value === 'object') for (const [key, child] of Object.entries(value)) assertFiniteJson(child, `${label}.${key}`);
 };
+
+class TechniqueTargetEligibilityError extends Error {}
 
 /** Saved-world catalogue, acquisition and exact-once execution boundary. */
 class TechniqueService {
@@ -209,6 +213,24 @@ class TechniqueService {
         const receipts = new Map();
         for (const raw of value.receipts) {
             const receipt = this.#normalizeReceipt(raw, definitions);
+            if (receipt.attemptedDefinition) {
+                const attempted = new Technique(receipt.attemptedDefinition);
+                const attemptedDisciplines = new Map(disciplines);
+                if (receipt.attemptedDiscipline) {
+                    const discipline = Technique.normalizeDiscipline(receipt.attemptedDiscipline);
+                    attemptedDisciplines.set(discipline.id, discipline);
+                    this.#validateRequirementReferences(discipline.accessRequirements, attemptedDisciplines, definitions);
+                }
+                for (const id of attempted.disciplineIds) if (!attemptedDisciplines.has(id)) throw new Error(`Receipt attempted definition ${attempted.id} references missing discipline ${id}.`);
+                for (const revision of attempted.revisions) {
+                    this.#validateRequirementReferences([...revision.acquisitionRequirements, ...revision.useRequirements], attemptedDisciplines, definitions);
+                    for (const effect of revision.effects) for (const grant of effect.status?.techniqueGrants ?? []) {
+                        const granted = definitions.get(grant.techniqueId);
+                        if (!granted) throw new Error(`Receipt attempted definition ${attempted.id} references missing status grant ${grant.techniqueId}.`);
+                        granted.getRevision(grant.definitionRevision);
+                    }
+                }
+            }
             if (receipt.kind === 'discipline' && !disciplines.has(receipt.techniqueId)) throw new Error(`Receipt references missing discipline ${receipt.techniqueId}. ${this.availableDisciplineIds(disciplines)}`);
             if (receipts.has(receipt.operationId)) throw new Error(`Duplicate technique receipt ${receipt.operationId}.`);
             receipts.set(receipt.operationId, receipt);
@@ -239,15 +261,39 @@ class TechniqueService {
         }
     }
 
+    /** Read-only preflight for a staged discipline before its metadata becomes fixed. */
+    static validateDisciplineRequirementReferences(discipline, {
+        disciplines = this.#disciplines, definitions = this.#definitions
+    } = {}) {
+        const normalized = Technique.normalizeDiscipline(discipline);
+        const disciplineMap = disciplines instanceof Map ? disciplines
+            : new Map(disciplines.map(value => [value.id, value]));
+        const definitionMap = definitions instanceof Map ? definitions
+            : new Map(definitions.map(value => [value.id, value]));
+        this.#validateRequirementReferences(normalized.accessRequirements, disciplineMap, definitionMap);
+        return normalized;
+    }
+
     static #normalizeReceipt(value, definitions = this.#definitions) {
         assertFiniteJson(value, 'technique receipt');
-        Technique.assertKeys(value, ['operationId', 'kind', 'actorId', 'techniqueId', 'turnId', 'worldMinute', 'committed', 'source', 'success', 'costOutcome', 'costs', 'checks', 'effects', 'techniqueChanges', 'evidenceIds', 'request', 'display', 'questRewardResult'], 'technique receipt');
+        Technique.assertKeys(value, ['operationId', 'kind', 'actorId', 'techniqueId', 'turnId', 'worldMinute', 'committed', 'source', 'success', 'costOutcome', 'costs', 'checks', 'effects', 'techniqueChanges', 'evidenceIds', 'request', 'display', 'questRewardResult', 'failure', 'attemptedDefinition', 'attemptedDiscipline'], 'technique receipt');
         const receipt = clone(value);
         for (const field of ['operationId', 'actorId', 'techniqueId']) Technique.text(receipt[field], `receipt.${field}`);
         if (!['use', 'learn', 'improve', 'evidence', 'discipline', 'initialization'].includes(receipt.kind)) throw new Error('Unknown technique receipt kind.');
         if (receipt.committed !== true) throw new Error('Only committed technique receipts may be persisted.');
         Technique.number(receipt.worldMinute, 'receipt.worldMinute', { minimum: 0 });
-        if (!['discipline', 'initialization'].includes(receipt.kind) && !definitions.has(receipt.techniqueId)) throw new Error(`Receipt references unknown technique ${receipt.techniqueId}.`);
+        let attemptedDefinition = null;
+        if (receipt.attemptedDefinition !== undefined) {
+            if (receipt.kind !== 'use' || receipt.failure?.kind !== 'insufficient_resources') throw new Error('receipt.attemptedDefinition is only valid for an insufficient-resource novel attempt.');
+            attemptedDefinition = new Technique(receipt.attemptedDefinition);
+            if (attemptedDefinition.id !== receipt.techniqueId) throw new Error('receipt.attemptedDefinition.id must match receipt.techniqueId.');
+            if (receipt.attemptedDiscipline !== undefined) {
+                const discipline = Technique.normalizeDiscipline(receipt.attemptedDiscipline);
+                if (discipline.id !== attemptedDefinition.disciplineId) throw new Error('receipt.attemptedDiscipline.id must match the attempted definition disciplineId.');
+            }
+        } else if (receipt.attemptedDiscipline !== undefined) throw new Error('receipt.attemptedDiscipline requires the novel attemptedDefinition.');
+        if (!['discipline', 'initialization'].includes(receipt.kind) && !definitions.has(receipt.techniqueId) && !attemptedDefinition) throw new Error(`Receipt references unknown technique ${receipt.techniqueId}.`);
+        if (receipt.failure !== undefined && receipt.kind !== 'use') throw new Error('Only use receipts may contain an attempt failure.');
         if (!receipt.request || receipt.request.kind !== receipt.kind || receipt.request.actorId !== receipt.actorId || typeof receipt.request.techniqueId !== 'string') throw new Error('Technique receipt requires its coherent original request.');
         if (receipt.display !== undefined) {
             Technique.assertKeys(receipt.display, ['actorName', 'techniqueName', 'techniqueDescription', 'locationId', 'targets', 'effects'], 'receipt.display');
@@ -291,7 +337,7 @@ class TechniqueService {
         }
         if (receipt.kind === 'use') {
             Technique.text(receipt.turnId, 'receipt.turnId');
-            if (typeof receipt.success !== 'boolean' || !['normal', 'failure'].includes(receipt.costOutcome)) throw new Error('Invalid receipt attempt outcome.');
+            if (typeof receipt.success !== 'boolean' || !['normal', 'failure', 'none'].includes(receipt.costOutcome)) throw new Error('Invalid receipt attempt outcome.');
             for (const field of ['costs', 'checks', 'effects', 'techniqueChanges']) if (!Array.isArray(receipt[field])) throw new Error(`receipt.${field} must be an array.`);
             Technique.assertKeys(receipt.source, ['sourceId', 'sourceKind', 'itemId', 'statusId', 'abilityId', 'definitionRevision', 'personalRevision'], 'receipt.source');
             Technique.text(receipt.source.sourceId, 'receipt.source.sourceId');
@@ -309,7 +355,12 @@ class TechniqueService {
                 if (receipt.source.abilityId !== undefined) Technique.text(receipt.source.abilityId, 'receipt.source.abilityId');
                 if (receipt.source.itemId !== undefined || receipt.source.personalRevision !== undefined) throw new Error('Status receipt cannot have item or personal revision.');
             }
-            definitions.get(receipt.techniqueId).getRevision(receipt.source.definitionRevision);
+            (attemptedDefinition ?? definitions.get(receipt.techniqueId)).getRevision(receipt.source.definitionRevision);
+            if (receipt.failure !== undefined) {
+                this.#validateResourceFailure(receipt.failure);
+                if (receipt.success || receipt.costOutcome !== 'none' || ['costs', 'checks', 'effects', 'techniqueChanges'].some(field => receipt[field].length)) throw new Error('An insufficient-resource receipt must be unsuccessful with costOutcome none and no payments, checks, effects or learning.');
+                if (attemptedDefinition && (receipt.source.sourceKind !== 'learned' || receipt.source.sourceId !== `learned:${receipt.techniqueId}` || receipt.source.personalRevision !== 1)) throw new Error('A failed novel attempt must retain its staged first learned source identity without installing learning.');
+            } else if (receipt.costOutcome === 'none') throw new Error('receipt.costOutcome none requires an insufficient-resource failure.');
             Technique.assertKeys(receipt.request, ['kind', 'actorId', 'techniqueId', 'disciplineId', 'turnId', 'sourceId', 'targetIds', 'intent', 'expectedDefinitionRevision', 'expectedPersonalRevision', 'weaponItemId', 'utilitySelections'], 'receipt.request');
             if (receipt.request.disciplineId !== undefined) Technique.text(receipt.request.disciplineId, 'receipt.request.disciplineId');
             if (receipt.request.weaponItemId !== undefined) Technique.text(receipt.request.weaponItemId, 'receipt.request.weaponItemId');
@@ -398,7 +449,7 @@ class TechniqueService {
                     for (const calculation of effect.calculations) this.#validateCalculation(calculation, 'receipt.effect.statusCalculation', true, true);
                 }
             }
-            if (!receipt.effects.length || receipt.success !== receipt.effects.some(effect => effect.success) || receipt.costOutcome !== (receipt.success ? 'normal' : 'failure')) throw new Error('Receipt attempt outcome does not match its effects.');
+            if (!receipt.failure && (!receipt.effects.length || receipt.success !== receipt.effects.some(effect => effect.success) || receipt.costOutcome !== (receipt.success ? 'normal' : 'failure'))) throw new Error('Receipt attempt outcome does not match its effects.');
             if (receipt.request.targetIds && receipt.effects.some(effect => !receipt.request.targetIds.includes(effect.targetId))) throw new Error('Receipt applied an effect to an unrequested target.');
             if (receipt.request.targetIds === null && receipt.effects.some(effect => effect.targetId !== receipt.actorId)) throw new Error('Implicit self-target receipt contains another target.');
             for (const effect of receipt.effects) if (!receipt.checks.some(check => check.targetId === effect.targetId && check.outcome.success === effect.success)) throw new Error('Receipt effect has no matching check outcome.');
@@ -478,6 +529,30 @@ class TechniqueService {
         return receipt;
     }
 
+    static #validateResourceFailure(failure) {
+        Technique.assertKeys(failure, ['kind', 'resources'], 'receipt.failure');
+        if (failure.kind !== 'insufficient_resources' || !Array.isArray(failure.resources) || !failure.resources.length) throw new Error('receipt.failure requires kind insufficient_resources and a nonempty resources list.');
+        const identities = new Set();
+        for (const [index, cost] of failure.resources.entries()) {
+            const at = `receipt.failure.resources[${index}]`;
+            Technique.assertKeys(cost, ['costOutcome', 'key', 'resource', 'needId', 'itemId', 'mode', 'unit', 'direction', 'amount', 'value', 'min', 'max', 'nextValue'], at);
+            if (!['normal', 'failure'].includes(cost.costOutcome) || !['health', 'need', 'charge'].includes(cost.resource) || !['increase', 'decrease'].includes(cost.direction)) throw new Error(`${at}: select normal/failure costs, a health/need/charge resource and increase/decrease direction.`);
+            const identity = `${cost.costOutcome}:${cost.key}`;
+            if (identities.has(identity)) throw new Error(`${at}: duplicate resource for this cost outcome; combine costs for each resource.`);
+            identities.add(identity);
+            for (const field of ['amount', 'value', 'min', 'max', 'nextValue']) Technique.number(cost[field], `${at}.${field}`);
+            if (cost.resource === 'health' && (cost.key !== 'health' || cost.direction !== 'decrease' || cost.needId !== undefined)) throw new Error(`${at}: health must use key health and decrease direction without needId.`);
+            if (cost.resource === 'need' && cost.key !== `need:${Technique.text(cost.needId, `${at}.needId`)}`) throw new Error(`${at}.key must match its needId.`);
+            if (cost.resource === 'charge') {
+                if (cost.key !== `charge:${Technique.text(cost.itemId, `${at}.itemId`)}` || cost.direction !== 'decrease' || cost.min !== 0 || cost.needId !== undefined) throw new Error(`${at}: charge must identify its exact item and decreasing zero-minimum pool.`);
+                ChargePool.normalizePool({ mode: cost.mode, unit: cost.unit, capacity: cost.max, amount: cost.value });
+                ChargePool.validatePayment(cost, cost.amount, at);
+            } else if (['itemId', 'mode', 'unit'].some(key => cost[key] !== undefined)) throw new Error(`${at}: itemId, mode and unit are only valid for charge resources.`);
+            const expected = cost.resource === 'charge' ? ChargePool.subtract(cost.value, cost.amount) : cost.value + (cost.direction === 'decrease' ? -cost.amount : cost.amount);
+            if (cost.amount <= 0 || cost.min > cost.max || cost.value < cost.min || cost.value > cost.max || cost.nextValue !== expected || (cost.nextValue >= cost.min && cost.nextValue <= cost.max)) throw new Error(`${at}: provide a positive required amount and valid current bounds whose exact nextValue exceeds those bounds.`);
+        }
+    }
+
     static #validateCalculation(calculation, label, authored = false, status = false) {
         Technique.assertKeys(calculation, ['amount', 'inputs', 'authored', 'unitAmount', 'targetCount', 'perTarget', ...(status ? ['field', 'identity', 'magnitude'] : [])], label);
         Technique.number(calculation.amount, `${label}.amount`);
@@ -510,6 +585,10 @@ class TechniqueService {
         this.#disciplineIcons = state.disciplineIcons ?? new Map();
         for (const id of this.#disciplines.keys()) IdGenerator.register('discipline', id);
         for (const id of this.#definitions.keys()) IdGenerator.register('technique', id);
+        for (const receipt of this.#receipts.values()) {
+            if (receipt.attemptedDefinition) IdGenerator.register('technique', receipt.attemptedDefinition.id);
+            if (receipt.attemptedDiscipline) IdGenerator.register('discipline', receipt.attemptedDiscipline.id);
+        }
     }
 
     static toJSON({ includePresentation = true } = {}) {
@@ -799,6 +878,28 @@ class TechniqueService {
         };
     }
 
+    static #validateAttachmentCandidateDefenses(revisions) {
+        const skillNames = [...require('./Player.js').getAvailableSkills().keys()]
+            .filter(name => !['n/a', 'none'].includes(name.toLowerCase()));
+        const configuredSkills = new Set(skillNames.map(name => name.toLowerCase()));
+        const issues = new ValidationIssueCollector();
+        const checkDefense = (check, path) => {
+            if (!check?.defense || configuredSkills.has(check.defense.toLowerCase())) return;
+            const fix = skillNames.length
+                ? `Omit defense or select a configured skill: ${skillNames.join(', ')}.`
+                : 'Omit defense because no defense skills are configured.';
+            issues.add(new Error(`${path}.defense references unknown defense skill ${JSON.stringify(check.defense)}. ${fix} A weapon target's toughness uses the separate toughnessAttribute field.`));
+        };
+        for (const [revisionIndex, revision] of revisions.entries()) {
+            const path = `candidate.revisions[${revisionIndex}]`;
+            checkDefense(revision.check, `${path}.check`);
+            for (const [effectIndex, effect] of revision.effects.entries()) {
+                checkDefense(effect.check, `${path}.effects[${effectIndex}].check`);
+            }
+        }
+        issues.throwIfAny();
+    }
+
     static #prepareAbilityAttachmentBatch({ actor, entries, expected, origin = 'automatic', pendingAbility = null }) {
         this.#assertActor(actor);
         if (!['automatic', 'editor'].includes(origin)) throw new Error('Unknown ability attachment authoring origin.');
@@ -880,10 +981,13 @@ class TechniqueService {
                                     recipes.throwIfAny();
                                 }
                                 let definition = definitions.get(option.techniqueId ?? option.candidate?.id);
-                                if (definition && option.candidate && !same(definition.toJSON({ includePresentation: false }), new Technique(BalancePolicy.materializeDefinition(option.candidate, { actor, origin })).toJSON({ includePresentation: false }))) throw new Error(`Attachment candidate cannot overwrite technique ${definition.id}. Reference it using techniqueId without candidate, or propose a distinct new candidate without a supplied ID.`);
-                                if (!definition && option.candidate) {
+                                if (option.candidate) {
                                     const candidate = new Technique(BalancePolicy.materializeDefinition(option.candidate, { actor, origin }));
-                                    definition = this.#findEquivalentIn(definitions, candidate) ?? candidate;
+                                    this.#validateAttachmentCandidateDefenses(candidate.revisions);
+                                    if (definition && !same(definition.toJSON({ includePresentation: false }), candidate.toJSON({ includePresentation: false }))) {
+                                        throw new Error(`Attachment candidate cannot overwrite technique ${definition.id}. Reference it using techniqueId without candidate, or propose a distinct new candidate without a supplied ID.`);
+                                    }
+                                    definition ??= this.#findEquivalentIn(definitions, candidate) ?? candidate;
                                 }
                                 if (!definition) throw new Error(`Unknown attached technique ${option.techniqueId ?? option.candidate?.id}. Use an existing catalogue techniqueId, or provide a complete new candidate instead of the reference.`);
                                 const chosenId = option.disciplineId ?? proposedDiscipline?.id ?? definition.disciplineId;
@@ -1285,9 +1389,21 @@ class TechniqueService {
         const costs = [...byResource.values()];
         for (const cost of costs) {
             cost.nextValue = cost.resource === 'charge' ? ChargePool.subtract(cost.value, cost.amount) : cost.value + (cost.direction === 'decrease' ? -cost.amount : cost.amount);
-            if (requireAffordable && (!Number.isFinite(cost.nextValue) || cost.nextValue < cost.min || cost.nextValue > cost.max)) throw new Error(`Insufficient ${cost.key} for ${label}: requires ${cost.amount}, current ${cost.value}.`);
+            if (!Number.isFinite(cost.nextValue)) throw new Error(`${label}.${cost.key}: payment arithmetic must remain finite. Correct the authored amount or formula.`);
+            if (requireAffordable && (cost.nextValue < cost.min || cost.nextValue > cost.max)) throw new Error(`Insufficient ${cost.key} for ${label}: requires ${cost.amount}, current ${cost.value}.`);
         }
         return costs;
+    }
+
+    static #resourceFailure(costs, failureCosts) {
+        const resources = [];
+        for (const [costOutcome, vector] of [['normal', costs], ['failure', failureCosts]]) for (const cost of vector) {
+            if (cost.nextValue >= cost.min && cost.nextValue <= cost.max) continue;
+            resources.push(Object.fromEntries(['key', 'resource', 'needId', 'itemId', 'mode', 'unit', 'direction', 'amount', 'value', 'min', 'max', 'nextValue']
+                .filter(key => cost[key] !== undefined).map(key => [key, cost[key]])));
+            resources[resources.length - 1].costOutcome = costOutcome;
+        }
+        return resources.length ? { kind: 'insufficient_resources', resources } : null;
     }
 
     static #sourceBlockers(actor, definition, source) {
@@ -1300,10 +1416,10 @@ class TechniqueService {
         }
         try { BalancePolicy.validateManagedRevision(source.mechanics, actor); } catch (error) { errors.push(error.message); }
         let weapon = null;
-        const requiresWeaponSelection = source.mechanics.effects.some(effect => effect.kind === 'damage' && effect.damageMode === 'weapon')
-            && new Set(Object.values(actor.getGear()).filter(slot => slot.slotType === 'weapon' && slot.itemId && slot.item).map(slot => slot.itemId)).size > 1;
+        const weapons = usesWeaponDamage(source.mechanics) ? this.#equippedWeapons(actor) : undefined;
+        const requiresWeaponSelection = weapons?.size > 1;
         if (!requiresWeaponSelection) {
-            try { weapon = this.#weapon(actor, source.mechanics); } catch (error) { errors.push(error.message); }
+            try { weapon = this.#weapon(actor, source.mechanics, undefined, weapons); } catch (error) { errors.push(error.message); }
         }
         let costs = [], failureCosts = [];
         try { costs = weapon ? this.#weaponCosts(actor, source.mechanics.costs, 'normal costs', { source, targetCount: 1, weapon }) : this.#costs(actor, source.mechanics.costs, 'normal costs', { requireAffordable: false, source }); } catch (error) { errors.push(error.message); }
@@ -1379,7 +1495,16 @@ class TechniqueService {
 
     static getPromptContext(actors, { includeSummonActors = true } = {}) {
         const Utility = require('./TechniqueUtilityEffects.js');
-        return actorList(actors).filter(Boolean).map(actor => ({ actorId: actor.id, actorName: actor.name, chargeItems: actor.getInventoryItems().filter(item => item.chargePool && !item.hiddenFromPlayer).map(item => ({ itemId: item.id, name: item.name, chargePool: item.chargePool, equipped: actor.hasEquippedThing(item.id) })), weaponItems: Object.values(actor.getGear()).filter(slot => slot.slotType === 'weapon' && slot.item && !slot.item.hiddenFromPlayer).map(slot => ({ itemId: slot.item.id, name: slot.item.name, level: slot.item.level, rarity: slot.item.rarity, chargePool: slot.item.chargePool })), utilityContext: Utility.getPromptContext(actor, { includeSummonActors }), formulaVariables: TechniqueFormulaVariables.catalog(actor), balanceAuthoring: BalancePolicy.getAuthoringContext({ actor }), disciplineAccess: this.getEffectiveDisciplineAccess(actor), techniques: this.getAvailable(actor, { includeBlocked: true }) }));
+        return actorList(actors).filter(Boolean).map(actor => ({
+            actorId: actor.id, actorName: actor.name,
+            chargeItems: actor.getInventoryItems().filter(item => item.chargePool && !item.hiddenFromPlayer)
+                .map(item => ({ itemId: item.id, name: item.name, chargePool: item.chargePool, equipped: actor.hasEquippedThing(item.id) })),
+            weaponItems: [...this.#equippedWeapons(actor).values()].filter(item => !item.hiddenFromPlayer)
+                .map(item => ({ itemId: item.id, name: item.name, level: item.level, rarity: item.rarity, chargePool: item.chargePool })),
+            utilityContext: Utility.getPromptContext(actor, { includeSummonActors }),
+            formulaVariables: TechniqueFormulaVariables.catalog(actor), balanceAuthoring: BalancePolicy.getAuthoringContext({ actor }),
+            disciplineAccess: this.getEffectiveDisciplineAccess(actor), techniques: this.getAvailable(actor, { includeBlocked: true })
+        }));
     }
 
     static getCompactPromptContext(actors, options) {
@@ -1689,7 +1814,10 @@ class TechniqueService {
                     const check = effect.check ?? revision.check;
                     for (const key of ['skill', 'opposedSkill']) if (check[key] && ![...actor.getSkills().keys()].some(name => name.toLowerCase() === check[key].toLowerCase())) throw new Error(`Unknown initial technique check skill ${check[key]}.`);
                     for (const key of ['attribute', 'opposedAttribute']) if (check[key] && !actor.getAttributeNames().some(name => name.toLowerCase() === check[key].toLowerCase())) throw new Error(`Unknown initial technique check attribute ${check[key]}.`);
-                    if (!['teleport', 'summon', 'resurrection'].includes(effect.kind)) this.#validateEffectReferences(actor, actor, this.#effect(actor, effect, { techniqueId: definition.id, sourceId: `learned:${definition.id}`, sourceKind: 'learned', definitionRevision: revision.revision, personalRevision: 1 }, operationId));
+                    if (!['teleport', 'summon', 'resurrection'].includes(effect.kind)) {
+                        const resolvedEffect = this.#effect(actor, effect, { techniqueId: definition.id, sourceId: `learned:${definition.id}`, sourceKind: 'learned', definitionRevision: revision.revision, personalRevision: 1 }, operationId);
+                        this.#validateEffectReferences(actor, actor, resolvedEffect, revision.check);
+                    }
                 }
                 disciplines.set(discipline.id, discipline);
                 definitions.set(definition.id, definition);
@@ -1955,6 +2083,10 @@ class TechniqueService {
         return clone(receipt);
     }
 
+    static isTargetEligibilityError(error) {
+        return error instanceof TechniqueTargetEligibilityError;
+    }
+
     static #targets(actor, mechanics, ids) {
         const targetIds = ids === undefined && mechanics.target.kind === 'self' ? [actor.id] : ids;
         if (!Array.isArray(targetIds) || !targetIds.length || targetIds.some(id => typeof id !== 'string' || !id.trim()) || new Set(targetIds).size !== targetIds.length) throw new Error('Technique targetIds must be a nonempty array of distinct character IDs.');
@@ -1963,8 +2095,8 @@ class TechniqueService {
         const targets = targetIds.map(id => {
             const target = getActor(id);
             if (!target) throw new Error(`Unknown technique target ${id}.`);
-            if (target.isDead && !mechanics.target.allowDead) throw new Error(`Technique cannot target dead actor ${target.name}.`);
-            if (!target.isDead && mechanics.target.allowDead) throw new Error(`Resurrection technique requires a dead target; ${target.name} is alive.`);
+            if (target.isDead && !mechanics.target.allowDead) throw new TechniqueTargetEligibilityError(`Technique cannot target dead actor ${target.name}.`);
+            if (!target.isDead && mechanics.target.allowDead) throw new TechniqueTargetEligibilityError(`Resurrection technique requires a dead target; ${target.name} is alive.`);
             if (target !== actor && locationId(target) !== locationId(actor)) throw new Error(`Technique target ${target.name} is not in the actor location.`);
             return target;
         });
@@ -1976,18 +2108,26 @@ class TechniqueService {
         return targets;
     }
 
-    static #weapon(actor, mechanics, requestedId) {
-        if (!mechanics.effects.some(effect => effect.kind === 'damage' && effect.damageMode === 'weapon')) {
+    static #equippedWeapons(actor) {
+        const weapons = new Map();
+        for (const { slotType, itemId, item } of Object.values(actor.getGear())) {
+            if (!itemId || item?.id !== itemId || weapons.has(itemId)) continue;
+            if (slotType === 'weapon' || isWeaponThing(item)) weapons.set(itemId, item);
+        }
+        return weapons;
+    }
+
+    static #weapon(actor, mechanics, requestedId, equippedWeapons) {
+        if (!usesWeaponDamage(mechanics)) {
             if (requestedId !== undefined) throw new Error('weaponItemId is valid only for a weapon-based damage technique. Omit it for this action.');
             return null;
         }
-        const weapons = Object.values(actor.getGear()).filter(slot => slot.slotType === 'weapon' && slot.itemId && slot.item).map(slot => slot.item);
-        const byId = new Map(weapons.map(item => [item.id, item]));
+        const byId = equippedWeapons ?? this.#equippedWeapons(actor);
         if (requestedId !== undefined) Technique.text(requestedId, 'weaponItemId');
-        if (!weapons.length) throw new Error(`Weapon-based technique requires an equipped weapon for ${actor.name}. Equip one before using it.`);
+        if (!byId.size) throw new Error(`Weapon-based technique requires an equipped weapon for ${actor.name}. Equip one before using it.`);
         if (requestedId === undefined && byId.size !== 1) throw new Error(`Multiple weapons are equipped for ${actor.name}. Select one exact weaponItemId: ${[...byId.keys()].join(', ')}.`);
-        const item = byId.get(requestedId ?? weapons[0].id);
-        if (!item) throw new Error(`Weapon ${requestedId} is not equipped by ${actor.name}. Select one exact equipped weaponItemId: ${[...byId.keys()].join(', ')}.`);
+        const item = requestedId === undefined ? byId.values().next().value : byId.get(requestedId);
+        if (!item) throw new Error(`Weapon ${requestedId} is not equipped by ${actor.name} as an eligible weapon. Select one exact equipped weaponItemId: ${[...byId.keys()].join(', ')}.`);
         const pool = item.chargePool;
         const nativeCost = pool ? pool.costPerUse ?? (pool.mode === 'discrete' && pool.ammoType ? 1 : undefined) : 0;
         if (pool && nativeCost === undefined) throw new Error(`Weapon ${item.id}.chargePool.costPerUse is required for a powered weapon technique. Configure its exact finite cost.`);
@@ -1995,15 +2135,15 @@ class TechniqueService {
         return { itemId: item.id, item, nativeCost, snapshot: { itemId: item.id, name: item.name, description: item.description, level: item.level, rarity: item.rarity, baseWeaponDamage: require('./Globals.js').config.baseWeaponDamage, chargePool: pool ? clone(pool) : null } };
     }
 
-    static #weaponCosts(actor, raw, label, { source, targetCount, weapon }) {
-        if (!weapon?.item.chargePool || weapon.nativeCost === 0) return this.#costs(actor, raw, label, { source, targetCount });
+    static #weaponCosts(actor, raw, label, { source, targetCount, weapon, requireAffordable = true }) {
+        if (!weapon?.item.chargePool || weapon.nativeCost === 0) return this.#costs(actor, raw, label, { source, targetCount, requireAffordable });
         const explicit = this.#costs(actor, raw, label, { source, targetCount, requireAffordable: false });
         const sameItem = explicit.find(cost => cost.resource === 'charge' && cost.itemId === weapon.itemId);
         if (sameItem) {
             if (sameItem.amount < weapon.nativeCost) throw new Error(`${label}: explicit charge payment for selected weapon ${weapon.itemId} is ${sameItem.amount}, below its native cost ${weapon.nativeCost}. Set total same-item charge cost to at least the native cost; it will be paid once, not added twice.`);
-            return this.#costs(actor, raw, label, { source, targetCount });
+            return this.#costs(actor, raw, label, { source, targetCount, requireAffordable });
         }
-        return this.#costs(actor, [...raw, { resource: 'charge', binding: 'ownedItem', itemId: weapon.itemId, amount: weapon.nativeCost }], label, { source, targetCount });
+        return this.#costs(actor, [...raw, { resource: 'charge', binding: 'ownedItem', itemId: weapon.itemId, amount: weapon.nativeCost }], label, { source, targetCount, requireAffordable });
     }
 
     static #weaponEffectDamage(effect, checked, weapon, rating) {
@@ -2116,8 +2256,8 @@ class TechniqueService {
         BalancePolicy.validateManagedRevision(source.mechanics, actor);
         const targets = this.#targets(actor, source.mechanics, options.targetIds);
         const weapon = this.#weapon(actor, source.mechanics, options.weaponItemId);
-        const costs = this.#weaponCosts(actor, source.mechanics.costs, 'normal costs', { source, targetCount: targets.length, weapon });
-        const failureCosts = this.#weaponCosts(actor, source.mechanics.failureCosts ?? source.mechanics.costs, 'failure costs', { source, targetCount: targets.length, weapon });
+        const costs = this.#weaponCosts(actor, source.mechanics.costs, 'normal costs', { source, targetCount: targets.length, weapon, requireAffordable: false });
+        const failureCosts = this.#weaponCosts(actor, source.mechanics.failureCosts ?? source.mechanics.costs, 'failure costs', { source, targetCount: targets.length, weapon, requireAffordable: false });
         const effects = source.mechanics.effects.map(effect => this.#effect(actor, effect, source, operationId));
         const partyOwner = require('./Globals.js').currentPlayer;
         const partyTeleportGroupIds = partyOwner && targets.some(target => target.id === partyOwner.id)
@@ -2139,12 +2279,12 @@ class TechniqueService {
         // Keep staged world changes isolated until synchronous commit.
         candidate = this.#definitions.has(definition.id) ? null : definition;
         candidateDiscipline = this.#disciplines.has(discipline.id) ? null : discipline;
-        return { actor, definition, source, learned, disciplineGrant, candidate, candidateDiscipline, associatedDefinition, costs, failureCosts, targets, effects, weapon, utilityPlans, partyTeleportGroupIds, ...(candidate ? { authoringPolicyDigest: BalancePolicy.digest(BalancePolicy.resolvePolicy()) } : {}) };
+        return { actor, definition, source, learned, disciplineGrant, candidate, candidateDiscipline, associatedDefinition, costs, failureCosts, failure: this.#resourceFailure(costs, failureCosts), targets, effects, weapon, utilityPlans, partyTeleportGroupIds, ...(candidate ? { authoringPolicyDigest: BalancePolicy.digest(BalancePolicy.resolvePolicy()) } : {}) };
     }
 
     static preview(options) {
         const prepared = this.#preflight({ ...options, operationId: options.operationId ?? 'preview', turnId: options.turnId ?? 'preview' });
-        return { techniqueId: prepared.definition.id, source: this.#sourceIdentity(prepared.source), mechanics: clone(prepared.source.mechanics), costs: clone(prepared.costs), failureCosts: clone(prepared.failureCosts), effects: clone(prepared.effects), targetIds: prepared.targets.map(target => target.id), ...(prepared.weapon ? { weaponItemId: prepared.weapon.itemId, weapon: clone(prepared.weapon.snapshot) } : {}) };
+        return { techniqueId: prepared.definition.id, source: this.#sourceIdentity(prepared.source), mechanics: clone(prepared.source.mechanics), costs: clone(prepared.costs), failureCosts: clone(prepared.failureCosts), effects: clone(prepared.effects), targetIds: prepared.targets.map(target => target.id), ...(prepared.failure ? { failure: clone(prepared.failure) } : {}), ...(prepared.weapon ? { weaponItemId: prepared.weapon.itemId, weapon: clone(prepared.weapon.snapshot) } : {}) };
     }
 
     // A real attempt settles only its explicit participants before taking the
@@ -2169,6 +2309,11 @@ class TechniqueService {
         const preflight = this.#preflight(options);
         const epoch = this.#epoch;
         const signature = clone(this.#preparationSignature(preflight));
+        if (preflight.failure) {
+            const prepared = { operationId: options.operationId, turnId: options.turnId, actorId: options.actor.id, techniqueId: preflight.definition.id, source: this.#sourceIdentity(preflight.source), checks: [], effects: [], damageEffectiveness: [], success: false, failure: clone(preflight.failure) };
+            this.#prepared.set(prepared, { options, request, epoch, preflight, signature, outcome: clone(prepared) });
+            return prepared;
+        }
         const assessmentRows = preflight.targets.flatMap(target => preflight.effects
             .filter(effect => effect.kind === 'damage')
             .map(effect => ({ target, effect: clone(effect), check: clone(effect.check ?? preflight.source.mechanics.check) })));
@@ -2260,6 +2405,21 @@ class TechniqueService {
         if (fresh.candidate) IdGenerator.register('technique', fresh.candidate.id);
         if (fresh.candidateDiscipline) IdGenerator.register('discipline', fresh.candidateDiscipline.id);
         const actor = fresh.actor;
+        if (prepared.failure) {
+            const receipt = {
+                operationId: prepared.operationId, kind: 'use', actorId: actor.id, techniqueId: fresh.definition.id,
+                turnId: prepared.turnId, worldMinute: worldMinute(), committed: true,
+                display: this.#displaySnapshot(actor, fresh.definition, fresh.targets, fresh.effects),
+                source: this.#sourceIdentity(fresh.source), success: false, costOutcome: 'none',
+                failure: clone(prepared.failure), costs: [], checks: [], effects: [], techniqueChanges: [], request: state.request,
+                ...(fresh.candidate ? { attemptedDefinition: fresh.candidate.toJSON({ includePresentation: false }) } : {}),
+                ...(fresh.candidate && fresh.candidateDiscipline ? { attemptedDiscipline: clone(fresh.candidateDiscipline) } : {})
+            };
+            this.#normalizeReceipt(receipt);
+            this.#receipts.set(prepared.operationId, receipt);
+            this.#prepared.delete(prepared);
+            return this.#publishReceipt(receipt);
+        }
         const affected = [...new Set([actor, ...fresh.targets])];
         const snapshots = affected.map(target => ({ target, health: target.health, needBars: target.getNeedBars({ scope: 'stored' }), statuses: target.getIntrinsicStatusEffects(), techniques: target.techniques, disciplineAccess: target.disciplineAccess }));
         const previousDefinition = this.#definitions.get(fresh.definition.id);

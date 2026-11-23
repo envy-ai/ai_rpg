@@ -5,8 +5,11 @@ over **one authoritative holder ledger**. The caller supplies resolved `items`
 and native ordered `rarityDefinitions` from `Thing.getAllRarityDefinitions()`.
 The helper never looks up other holders, splits records, or mutates quantities.
 
-Select by `name`, `thingId`, or `thingIds`. Optional `rarity`, absolute `level`,
-`thingType` and synchronous boolean `eligible(item)` narrow that selection.
+Select by `name`, `thingId`, `thingIds`, or `reference`. A `reference` can be
+an exact Thing ID, a saved item family ID, or the human-readable item name.
+Explicit instance IDs resolve before family IDs, and family IDs before names.
+Optional `rarity`, absolute `level`, `thingType` and synchronous boolean
+`eligible(item)` narrow that selection.
 Names use trim, Unicode NFC and lowercase normalization. Exact IDs never spill
 into other records. Omitted `quantity` selects one unit; populated quantity must
 be a positive safe integer. Explicit zero for a level remains a level constraint.

@@ -94,7 +94,7 @@ const baseOutcomeXml = `
       </itemsConsumed>
       <itemsCrafted>
         <item>
-          <name>Planted Onion Row</name>
+          <name>Planted Onion Row</name><designIntent>Planted onions.</designIntent>
           <count>1</count>
           <rarity>Common</rarity>
         </item>
@@ -107,7 +107,7 @@ const baseOutcomeXml = `
 test('salvage outputs bind each result to an explicitly selected source tier', async () => {
     const { parseCraftingResultsResponse, restore } = loadParseCraftingResultsResponse();
     const salvageSourceGroups = [{ id: 'salvage_group_1', level: 2 }, { id: 'salvage_group_2', level: 12 }];
-    const xml = groups => `<response><craftingResults><result><level>success</level><itemsConsumed/><itemsRecovered>${groups.map(group => `<item><name>Iron bar</name><count>1</count><rarity>Common</rarity>${group}</item>`).join('')}</itemsRecovered><timeTaken>10 minutes</timeTaken></result></craftingResults></response>`;
+    const xml = groups => `<response><craftingResults><result><level>success</level><itemsConsumed/><itemsRecovered>${groups.map(group => `<item><name>Iron bar</name><designIntent>A metal bar.</designIntent><count>1</count><rarity>Common</rarity>${group}</item>`).join('')}</itemsRecovered><timeTaken>10 minutes</timeTaken></result></craftingResults></response>`;
     try {
         const result = (await parseCraftingResultsResponse(xml(['<sourceGroupId>salvage_group_2</sourceGroupId>', '<sourceGroupId>salvage_group_1</sourceGroupId>']), { salvageSourceGroups })).get('success');
         assert.deepEqual(Array.from(result.itemsRecovered, item => item.level), [12, 2]);
@@ -120,7 +120,7 @@ test('salvage outputs bind each result to an explicitly selected source tier', a
 test('batch salvage degree outputs never inherit fields positionally from another output', async () => {
     const { parseCraftingResultsResponse, restore } = loadParseCraftingResultsResponse();
     const salvageSourceGroups = [{ id: 'salvage_group_1', level: 2 }, { id: 'salvage_group_2', level: 12 }];
-    const output = (group, name, rarity) => `<item><sourceGroupId>${group}</sourceGroupId>${name ? `<name>${name}</name>` : ''}${rarity ? `<rarity>${rarity}</rarity>` : ''}<count>1</count></item>`;
+    const output = (group, name, rarity) => `<item><sourceGroupId>${group}</sourceGroupId>${name ? `<name>${name}</name><designIntent>Metal output.</designIntent>` : ''}${rarity ? `<rarity>${rarity}</rarity>` : ''}<count>1</count></item>`;
     const wrap = (level, contents) => `<response><craftingResults><result><level>${level}</level>${contents}</result></craftingResults></response>`;
     const base = wrap('success', `<itemsConsumed/><itemsRecovered>${output('salvage_group_1', 'Low ore', 'Common')}${output('salvage_group_2', 'High ore', 'Rare')}</itemsRecovered><timeTaken>10 minutes</timeTaken>`);
     const options = { baseOutcomeXml: base, salvageSourceGroups };
@@ -149,7 +149,7 @@ test('craft result XML preserves selected source IDs, quantities and output stac
         const xml = `<response><craftingResults><result><level>success</level>
           <itemsConsumed><item><thingId>iron_1</thingId><quantity>3</quantity></item>
           <item><thingId>iron_2</thingId><quantity>1</quantity></item></itemsConsumed>
-          <itemsCrafted><item><name>Iron bar</name><count>2</count><rarity>Common</rarity></item></itemsCrafted>
+          <itemsCrafted><item><name>Iron bar</name><designIntent>A metal bar.</designIntent><count>2</count><rarity>Common</rarity></item></itemsCrafted>
           <timeTaken>10 minutes</timeTaken></result></craftingResults></response>`;
         const result = (await parseCraftingResultsResponse(xml)).get('success');
         assert.deepEqual(JSON.parse(JSON.stringify(result.consumedItems)), [
@@ -182,7 +182,7 @@ test('success-degree craft parsing fills omitted result fields from the base out
         <itemName>Primordial Leaf Compost</itemName>
       </itemsConsumed>
       <item>
-        <name>Blessed Onion Row</name>
+        <name>Blessed Onion Row</name><designIntent>Planted onions.</designIntent>
         <count>1</count>
         <rarity>Uncommon</rarity>
       </item>
@@ -270,13 +270,13 @@ test('success-degree craft parsing rejects mismatched item field closing tags', 
     }
 });
 
-function loadDegreePromptHelper({ complete, retries = 3, logs = [] }) {
+function loadDegreePromptHelper({ complete, retries = 3, logs = [], renderedContexts = [] }) {
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
     const start = source.indexOf('        async function renderCraftOutcomeForDegree(');
     const end = source.indexOf('\n        function parseCraftingNarrativeResponse(', start);
     assert.ok(start >= 0 && end > start);
     const parser = loadParseCraftingResultsResponse();
-    const context = { promptEnv: { render: () => '<template/>' }, parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'generation' }), config: { ai: { retryAttempts: retries } },
+    const context = { promptEnv: { render: (_name, value) => { renderedContexts.push(value); return '<template/>'; } }, parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'generation' }), config: { ai: { retryAttempts: retries } },
         LLMClient: { chatCompletion: complete, logPrompt: options => logs.push(options) }, parseCraftingResultsResponse: parser.parseCraftingResultsResponse,
         getThingGenerationSchemaExtensions: require('../ThingGenerationSchema.js').getThingGenerationSchemaExtensions, modExtensionRegistry: null, ...require('../PromptRetryPolicy.js'), console: { warn() {} } };
     vm.createContext(context);
@@ -347,7 +347,7 @@ test('degree prompt does not retry cancellation, unrelated completion failures, 
 });
 
 test('degree helper selects the proper schema for every crafting mode and leaves extensions lazy', async () => {
-    const cases = [['craft', 'craftingResults', 'craft-success-degree-v3.schema.xml'], ['process', 'craftingResults', 'craft-success-degree-v3.schema.xml'], ['repair', 'craftingResults', 'craft-success-degree-v3.schema.xml'], ['upgrade', 'craftingResults', 'craft-success-degree-v3.schema.xml'], ['salvage', 'salvageResults', 'salvage-success-degree-v3.schema.xml'], ['harvest', 'harvestResults', 'harvest-success-degree-v3.schema.xml']];
+    const cases = [['craft', 'craftingResults', 'craft-success-degree-v4.schema.xml'], ['process', 'craftingResults', 'craft-success-degree-v4.schema.xml'], ['repair', 'craftingResults', 'craft-success-degree-v4.schema.xml'], ['upgrade', 'craftingResults', 'craft-success-degree-v4.schema.xml'], ['salvage', 'salvageResults', 'salvage-success-degree-v4.schema.xml'], ['harvest', 'harvestResults', 'harvest-success-degree-v4.schema.xml']];
     const requests = [];
     const h = loadDegreePromptHelper({ complete: async options => { requests.push(options); const wrapper = cases.find(row => row[0] === options.metadataLabel.replace('craft_success_degree_', ''))[1]; return `<response><${wrapper}><result><level>success</level></result></${wrapper}></response>`; } });
     try {
@@ -385,4 +385,48 @@ test('degree helper recovers actual mocked transport guard exhaustion with a fre
         assert.match(requests[1].messages.at(-1).content, /previous craft success-degree XML/i);
         assert.ok(!notices.some(args => args[1] === 'prompt_failed'));
     } finally { h.restore(); axios.post = old.post; Globals.config = old.config; Globals.baseDir = old.base; Globals.realtimeHub = old.hub; LLMClient.resetLiveTokenStreamCapabilitiesForTests(); }
+});
+
+test('degree consumption receipts never inherit output fields when base consumption is empty', async () => {
+    const { parseCraftingResultsResponse, restore } = loadParseCraftingResultsResponse();
+    const wrap = (level, inner) => `<response><craftingResults><result><level>${level}</level>${inner}</result></craftingResults></response>`;
+    const base = wrap('success', '<itemsConsumed/><itemsCrafted><item><name>Garden Bed</name><designIntent>Fresh soil.</designIntent><rarity>Common</rarity><count>1</count></item></itemsCrafted><timeTaken>20 minutes</timeTaken>');
+    const receipt = '<itemsConsumed><item><thingId>soil_1</thingId><quantity>2</quantity></item></itemsConsumed>';
+    try {
+        for (const output of ['', '<itemsCrafted><item><name>Improved Bed</name></item></itemsCrafted>']) {
+            const result = (await parseCraftingResultsResponse(wrap('major_success', `${receipt}${output}`), { baseOutcomeXml: base })).get('major_success');
+            assert.deepEqual(JSON.parse(JSON.stringify(result.consumedItems)), [{ thingId: 'soil_1', quantity: 2 }]);
+            assert.equal(result.itemsRecovered.length, 1);
+            assert.equal(result.itemsRecovered[0].name, output ? 'Improved Bed' : 'Garden Bed');
+            assert.equal(result.itemsRecovered[0].designIntent, 'Fresh soil.');
+        }
+        const populatedBase = wrap('success', '<itemsConsumed><item><thingId>soil_1</thingId><quantity>2</quantity></item></itemsConsumed><itemsCrafted/><timeTaken>20 minutes</timeTaken>');
+        const empty = (await parseCraftingResultsResponse(wrap('major_success', '<itemsConsumed/><itemsCrafted/>'), { baseOutcomeXml: populatedBase })).get('major_success');
+        assert.deepEqual(JSON.parse(JSON.stringify(empty.consumedItems)), []);
+        assert.deepEqual(JSON.parse(JSON.stringify(empty.itemsRecovered)), []);
+        await assert.rejects(parseCraftingResultsResponse(wrap('major_success', '<itemsConsumed><item><thingId>soil_1</thingId><quantity><value>2</value></quantity></item></itemsConsumed>'), { baseOutcomeXml: base }), /quantity/i);
+    } finally { restore(); }
+});
+
+
+test('degree prompt receives the original player notes about preserving tools and containers', async () => {
+    const renderedContexts = [];
+    const valid = '<response><craftingResults><result><level>success</level><itemsConsumed/><itemsCrafted/><timeTaken>1 minute</timeTaken></result></craftingResults></response>';
+    const h = loadDegreePromptHelper({ renderedContexts, complete: async () => valid });
+    try {
+        await h.render({ baseContext: {}, baseOutcomeXml: valid, successOrFailure: 'success', mode: 'craft', craftingNotes: 'The tiller and crate are not consumed.' });
+        assert.equal(renderedContexts[0].craftingNotes, 'The tiller and crate are not consumed.');
+    } finally { h.restore(); }
+});
+
+test('all degree prompt variants render the supplied player preservation notes', () => {
+    const nunjucks = require('nunjucks');
+    const path = require('node:path');
+    const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts')));
+    require('../nunjucks_filters.js').addXmlTextFilter(env);
+    for (const template of ['craft-success-degree.njk', 'craft-success-degree-v3.njk', 'craft-success-degree-v4.njk']) {
+        const rendered = env.render(`_includes/${template}`, { character: { name: 'Player' }, mode: 'craft', craftTargetType: 'item',
+            intendedItemName: 'Garden bed', success_or_failure: 'major_success', craftingNotes: 'The tiller & crate are not consumed.', inputItems: [] });
+        assert.match(rendered, /The tiller &amp; crate are not consumed\./, template);
+    }
 });

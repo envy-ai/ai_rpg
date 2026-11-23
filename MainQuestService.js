@@ -116,7 +116,7 @@ function resolveBinding(node, label, resolvers) {
     return { type, id: resolved.id, name: resolved.name || name };
 }
 
-function parsePressure(node, { pressureEnabled }) {
+function parsePressure(node, { pressureEnabled, resolvers }) {
     if (!node) return null;
     const playerFacingText = childText(node, 'playerFacingText');
     const deadlineNode = child(node, 'deadline');
@@ -124,20 +124,25 @@ function parsePressure(node, { pressureEnabled }) {
     if (deadlineNode && pressureEnabled) {
         const inText = childText(deadlineNode, 'in');
         const event = childText(deadlineNode, 'event');
-        if (inText || event) {
-            if (!inText || !event) throw new Error('<pressure><deadline> needs both <in> (a duration such as "3 days") and <event>.');
+        const region = childText(deadlineNode, 'region');
+        const location = childText(deadlineNode, 'location');
+        if (inText || event || region || location) {
+            if (!inText || !event || !region || !location) {
+                throw new Error('<pressure><deadline> requires <in> (a positive duration such as "3 days"), <event>, <region>, and <location>. Supply all four fields or omit the deadline to keep the current schedule.');
+            }
             const Utils = require('./Utils.js');
             try {
-                Utils.parseDurationToMinutes(inText, { fieldName: 'pressure deadline in' });
+                const minutes = Utils.parseDurationToMinutes(inText, { fieldName: 'pressure deadline in' });
+                if (!Number.isInteger(minutes) || minutes <= 0) throw new Error('The deadline must be in the future.');
             } catch (error) {
-                throw new Error(`<pressure><deadline><in> "${inText}" is not a valid duration. Use hours or days, such as "36 hours" or "4 days".`, { cause: error });
+                throw new Error(`<pressure><deadline><in> "${inText}" is not a valid duration. Use a positive duration such as "36 hours" or "4 days".`, { cause: error });
             }
-            deadline = {
-                in: inText,
-                event,
-                region: requiredChildText(deadlineNode, 'region', '<pressure><deadline>'),
-                location: requiredChildText(deadlineNode, 'location', '<pressure><deadline>')
-            };
+            try {
+                resolvers.resolveDeadlineTarget(region, location);
+            } catch (error) {
+                throw new Error(`<pressure><deadline> <region> "${region}" and <location> "${location}": ${error.message} Use the exact name or ID of an existing location and its region, or omit the deadline to keep the current schedule.`, { cause: error });
+            }
+            deadline = { in: inText, event, region, location };
         }
     }
     return { playerFacingText, deadline };
@@ -216,7 +221,7 @@ function parseGenerateResponse(raw, { stageCount, followHeroJourney = false, mod
         roles,
         stages,
         endings,
-        pressure: parsePressure(child(root, 'pressure'), { pressureEnabled })
+        pressure: parsePressure(child(root, 'pressure'), { pressureEnabled, resolvers })
     };
 }
 
@@ -244,7 +249,7 @@ function parseStageResponse(raw, { hasNextStage, mainQuest, resolvers, pressureE
         prose: requiredChildText(root, 'prose', '<mainQuestStage>'),
         quest: { summary: requiredChildText(questNode, 'summary', '<quest>'), giver: childText(questNode, 'giver') },
         bindings,
-        pressure: parsePressure(child(root, 'pressure'), { pressureEnabled })
+        pressure: parsePressure(child(root, 'pressure'), { pressureEnabled, resolvers })
     };
 }
 
@@ -310,7 +315,7 @@ function parseCheckResponse(raw, { mainQuest, resolvers, pressureEnabled }) {
         recasts,
         replan,
         ending,
-        pressure: parsePressure(child(root, 'pressure'), { pressureEnabled })
+        pressure: parsePressure(child(root, 'pressure'), { pressureEnabled, resolvers })
     };
 }
 
@@ -543,7 +548,7 @@ function normalizeStartRequest(raw = {}) {
  *  assertCurrent() validates the caller's admitted gameplay operation,
  *  getConfig(), getPlayer(), getWorldMinute(), getWorldTime(),
  *  runPrompt({ promptType, label, variables, parse }) -> parsed result,
- *  resolvers: { findNpcByName, findFactionByName },
+ *  resolvers: { findNpcByName, findFactionByName, resolveDeadlineTarget },
  *  createStageQuest({ mainQuest, stage, summary, giver }) -> Quest,
  *  getQuestById(id), removePlayerQuest(questId),
  *  scheduleEvent({ event, region, location, in }) -> { id },

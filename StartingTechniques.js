@@ -13,7 +13,7 @@ const { configureTinyBrainPromptContext, isTinyBrainPromptEnabled, resolveTinyBr
 const { wrapTaskInBaseContext } = require('./BaseContextTaskPrompt.js');
 const { xmlValue, buildTechniqueCatalogueOutlineGroups } = require('./TechniqueSelectionContext.js');
 const { extractTinyBrainXmlResponse } = require('./TinyBrainXmlResponse.js');
-const { parseAutomaticTechniqueCandidate } = require('./TechniquePrompt.js');
+const { parseAutomaticTechniqueCandidate, assertNoAuthoringPlaceholders } = require('./TechniquePrompt.js');
 const { runPromptWithParseRetries, resolveConfiguredPromptMaxAttempts } = require('./PromptRetryPolicy.js');
 const { ValidationIssueCollector, withValidationContext } = require('./ResponseValidation.js');
 
@@ -95,13 +95,15 @@ function parseStartingTechniques(response, { actors, disciplines: stagedDiscipli
 }
 
 /** Compact authoring decisions only; actor facts and mechanical definitions stay in fixed context. */
-function parseStartingTechniquePlan(response, { actors, disciplines = TechniqueService.getDisciplines() }) {
+function parseStartingTechniquePlan(response, { actors, disciplines = TechniqueService.getDisciplines(),
+    definitions = TechniqueService.getDefinitions() }) {
     const doc = Utils.parseXmlDocumentStrict(extractTinyBrainXmlResponse(response, 'startingTechniquePlan'), 'text/xml');
     const root = doc.documentElement;
     if (root?.tagName !== 'startingTechniquePlan') throw new Error('Expected <startingTechniquePlan>.');
     container(root, ['actor']);
     const found = new Map();
     const stagedDisciplines = [...disciplines];
+    const proposedParents = new Map();
     for (const node of children(root)) {
         container(node, ['actorId', 'disciplines']);
         const idNode = field(node, 'actorId', actors.length !== 1);
@@ -119,13 +121,17 @@ function parseStartingTechniquePlan(response, { actors, disciplines = TechniqueS
             for (const child of rosterNodes) headerNode.removeChild(child);
             const header = parseTechniqueXmlValue(headerNode, disciplineHeaderSchema, 'roster.discipline');
             const parent = resolveTechniqueDisciplineHeader(header, { disciplines: stagedDisciplines });
-            if (parent.candidateDiscipline && !stagedDisciplines.some(value => value.id === parent.disciplineId)) stagedDisciplines.push(parent.candidateDiscipline);
+            if (parent.candidateDiscipline && !stagedDisciplines.some(value => value.id === parent.disciplineId)) {
+                stagedDisciplines.push(parent.candidateDiscipline);
+                proposedParents.set(parent.disciplineId, parent.candidateDiscipline);
+            }
             const discipline = stagedDisciplines.find(value => value.id === parent.disciplineId);
             if (!rosterNodes.length || !children(rosterNodes[0]).length) throw new Error('Roster discipline.techniques requires at least one technique; omit unused discipline blocks.');
             container(rosterNodes[0], ['technique']);
             for (const entry of children(rosterNodes[0])) {
                 container(entry, ['name', 'description']);
                 const name = scalar(field(entry, 'name', true));
+                assertNoAuthoringPlaceholders(name, `roster.actor[${actorId}].discipline[${parent.disciplineId}].technique.name`);
                 const description = scalar(field(entry, 'description', true));
                 const key = JSON.stringify([parent.disciplineId, name.toLowerCase()]);
                 if (names.has(key)) throw new Error(`Duplicate roster technique ${name} in ${discipline.name} for ${actor.name}.`);
@@ -136,6 +142,13 @@ function parseStartingTechniquePlan(response, { actors, disciplines = TechniqueS
         found.set(actorId, { actorId, actorName: actor.name, techniques });
     }
     if (found.size !== actors.length) throw new Error('Starting-technique roster must include every requested actor exactly once, including empty repertoires.');
+    for (const parent of proposedParents.values()) {
+        try {
+            TechniqueService.validateDisciplineRequirementReferences(parent, { disciplines: stagedDisciplines, definitions });
+        } catch (cause) {
+            throw withValidationContext(cause, `roster.discipline[${parent.name}].accessRequirements`);
+        }
+    }
     return actors.map(actor => found.get(actor.id));
 }
 
@@ -168,7 +181,8 @@ async function generateStagedStartingTechniques({ actors, config, systemPrompt, 
             },
             parsers: {
                 starting_technique_plan: response => {
-                    const plan = parseStartingTechniquePlan(response, { actors, disciplines: catalogue.disciplines });
+                    const plan = parseStartingTechniquePlan(response, { actors, disciplines: catalogue.disciplines,
+                        definitions: catalogue.definitions });
                     roster = plan;
                     prepared = fixedPrepared;
                     return { value: plan };

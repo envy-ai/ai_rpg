@@ -14,11 +14,15 @@ class ContextEntityReadiness {
     #directReceipts = new WeakMap();
     #related = new WeakMap();
 
-    constructor({ getOwner, isEnabled, resolveScope, append }) {
+    constructor({ getOwner, isEnabled, resolveScope, append, registerRollback = null, deferCommit = null }) {
         for (const [name, callback] of Object.entries({ getOwner, isEnabled, resolveScope, append })) {
             if (typeof callback !== 'function') throw new TypeError(`ContextEntityReadiness requires ${name}().`);
         }
+        for (const [name, callback] of Object.entries({ registerRollback, deferCommit })) {
+            if (callback !== null && typeof callback !== 'function') throw new TypeError(`ContextEntityReadiness ${name} must be a function when supplied.`);
+        }
         Object.assign(this, { getOwner, isEnabled, resolveScope, append });
+        Object.assign(this, { registerRollback, deferCommit });
     }
 
     setRelatedCaptureHooks({ captureBefore, releaseBefore }) {
@@ -119,7 +123,14 @@ class ContextEntityReadiness {
         } catch (error) { group.errors.push(error); throw error; }
     }
 
-    register(entityKind, entity) {
+    // Native generators register fresh IDs. Moving/reusing an installed ID
+    // can join the finalization cohort without supplying evidence of birth.
+    register(entityKind, entity, { existing = false } = {}) {
+        if (typeof existing !== 'boolean') throw new TypeError('Generated entity registration existing must be a boolean.');
+        return this.#register(entityKind, entity, !existing);
+    }
+
+    #register(entityKind, entity, knownAbsentBefore) {
         if (!this.isEnabled()) return;
         const group = this.#groups.getStore();
         if (!group?.active) throw new Error(`Register ${entityKind} readiness inside its native generation scope.`);
@@ -130,11 +141,13 @@ class ContextEntityReadiness {
         const key = `${entityKind}:${entity.id}`;
         const existing = this.#pending.get(key);
         if (existing && existing.group !== group) throw new Error(`Generated ${key} is already owned by another readiness scope.`);
-        if (!existing) {
-            const record = { key, entityKind, id: entity.id, group };
-            group.records.set(key, record);
-            this.#pending.set(key, record);
+        if (existing) {
+            existing.knownAbsentBefore ||= knownAbsentBefore;
+            return;
         }
+        const record = { key, entityKind, id: entity.id, group, knownAbsentBefore };
+        group.records.set(key, record);
+        this.#pending.set(key, record);
     }
 
     discard(entityKind, id) {
@@ -151,6 +164,83 @@ class ContextEntityReadiness {
         if (entityKind === 'npc') group.transitions = group.transitions.filter(change => change.actorId !== id);
     }
 
+    /** Native placement confirmed this exact Thing was physically deleted. */
+    retireThing(id) {
+        if (!this.isEnabled()) return false;
+        if (typeof id !== 'string' || !id.trim()) throw new TypeError('Retired Thing readiness requires its exact native ID.');
+        const key = `thing:${id}`;
+        const record = this.#pending.get(key);
+        const directRecords = [...this.#directPending.values()].filter(direct => direct.entityKind === 'thing' && direct.entity.id === id);
+        if (!record && !directRecords.length) return false;
+        const owner = this.getOwner();
+        const undos = [];
+        const staged = this.registerRollback?.(() => {
+            if (owner !== this.getOwner()) throw new Error('Retired Thing rollback belongs to a replaced world runtime.');
+            const errors = [];
+            for (const undo of [...undos].reverse()) try { undo(); } catch (error) { errors.push(error); }
+            if (errors.length) throw new AggregateError(errors, 'Retired Thing readiness rollback failed.', { cause: errors[0] });
+        }) === true;
+        if (staged && !this.deferCommit) throw new Error('Staged Thing readiness retirement requires its native commit continuation.');
+        const replace = (object, field, value, group = null) => {
+            const before = object[field];
+            object[field] = value;
+            undos.push(() => {
+                // A cohort already finalized/discarded inside the rolled-back
+                // stage stays closed; its dead owner must never be resurrected.
+                if (group && !group.active) return;
+                if (object[field] !== value) throw new Error(`Retired Thing ${id} readiness ${field} changed before rollback.`);
+                object[field] = before;
+            });
+        };
+        const remove = (map, key, value) => {
+            map.delete(key);
+            undos.push(() => {
+                if (value.group && !value.group.active) return;
+                if (value.group) this.#assertCurrent(value.group);
+                if (map.has(key) && map.get(key) !== value) throw new Error(`Retired Thing ${id} readiness identity changed before rollback.`);
+                map.set(key, value);
+            });
+        };
+        let unpublishedBirth = false;
+        const targetsThing = change => (change.type === 'entity-ready' && change.entityKind === 'thing' && change.id === id)
+            || (change.projection === 'item' && change.id === id);
+        if (record) {
+            this.#assertCurrent(record.group);
+            const group = record.group;
+            const birth = group.notification?.changes.find(change => change.type === 'entity-ready'
+                && change.entityKind === 'thing' && change.id === id);
+            // A published notification must replay its identical receipt even
+            // when later native deletion has removed one of its entities.
+            unpublishedBirth = !birth || !group.owner.isCompletionPublished(birth.completion);
+            if (unpublishedBirth) {
+                if (group.notification) replace(group, 'notification', { ...group.notification,
+                    changes: group.notification.changes.filter(change => !targetsThing(change)) }, group);
+                for (const related of group.related || []) {
+                    const changes = related.input.changes.filter(change => !targetsThing(change));
+                    if (changes.length !== related.input.changes.length) replace(related, 'input', { ...related.input, changes }, group);
+                }
+            }
+            remove(this.#pending, key, record);
+            remove(group.records, key, record);
+        }
+        for (const direct of directRecords) {
+            if (direct.owner !== this.getOwner()) throw new Error('Retired Thing readiness belongs to a replaced world runtime.');
+            const birth = direct.notification?.changes.find(change => change.type === 'entity-ready'
+                && change.entityKind === 'thing' && change.id === id);
+            if (birth && direct.owner.isCompletionPublished(birth.completion)) continue;
+            const changes = (direct.notification?.changes || direct.related?.input.changes || []).filter(change => !targetsThing(change));
+            if (changes.length) {
+                replace(direct, 'notification', { runtimeGeneration: direct.owner.runtimeGeneration,
+                    operationId: direct.operationId, operationVersion: direct.operationVersion, changes });
+                continue;
+            }
+            replace(direct, 'retired', true);
+            if (staged) this.deferCommit(() => this.#publishDirect(direct));
+            else this.#publishDirect(direct);
+        }
+        return unpublishedBirth;
+    }
+
     publish(entityKind, entity, { operationId, operationVersion, relatedChanges = null } = {}) {
         if (!this.isEnabled()) return;
         if (!entity || typeof entity.id !== 'string' || !entity.id.trim()) throw new TypeError('A ready entity needs its canonical ID.');
@@ -163,7 +253,7 @@ class ContextEntityReadiness {
         if (this.isActive()) {
             const group = this.#groups.getStore();
             if (related && related.group !== group) throw new Error('Ready-related changes belong to another generation cohort.');
-            this.register(entityKind, entity);
+            this.#register(entityKind, entity, false);
             if (related) related.attached = true;
             return;
         }
@@ -192,6 +282,11 @@ class ContextEntityReadiness {
     #publishDirect(record) {
         if (record.owner !== this.getOwner()) throw new Error('Ready entity publication belongs to a replaced world runtime.');
         try {
+            if (record.retired) {
+                this.#releaseRelated(record.related);
+                this.#directPending.delete(record.key);
+                return { disposition: 'retired', revision: null };
+            }
             if (!record.notification) {
                 const scope = this.resolveScope(record.entityKind, record.entity.id);
                 const completion = record.owner.createCompletionHandle({ entityKind: record.entityKind, id: record.entity.id, scope });
@@ -263,7 +358,8 @@ class ContextEntityReadiness {
                 const changes = [];
                 for (const record of group.records.values()) {
                     const scope = this.resolveScope(record.entityKind, record.id);
-                    const completion = group.owner.createCompletionHandle({ entityKind: record.entityKind, id: record.id, scope });
+                    const completion = group.owner.createCompletionHandle({ entityKind: record.entityKind, id: record.id, scope },
+                        { knownAbsentBefore: record.knownAbsentBefore });
                     group.owner.completeCompletionHandle(completion);
                     changes.push({ type: 'entity-ready', entityKind: record.entityKind, id: record.id, scope, completion });
                 }

@@ -18,6 +18,7 @@ const PROJECTIONS = new Set(['actor', 'location', 'region', 'item', 'quest', 'my
 const REMOVABLE = new Set([...PROJECTIONS].filter(value => value !== 'world'));
 const EVIDENCE = new Set(['published-passage', 'hidden-story-note', 'native-receipt', 'offscreen-report']);
 const GUIDANCE = new Set(['plot-summary', 'plot-expander', 'tonal-evaluation', 'faction-plan', 'main-quest']);
+const { validateItemFamilyIds } = require('./ActionItemDetails.js');
 const FIELD_TYPES = Object.freeze({
   actor: { name: 'text', description: 'text', shortDescription: 'text', class: 'text', race: 'text', disposition: 'text', isDead: 'boolean', hiddenFromPlayer: 'boolean', personality: 'object', goals: 'list', aiNotes: 'text', relationships: 'list', dispositionsTowardsPlayer: 'list', selectedImportantMemories: 'list', skills: 'list', abilities: 'list', techniques: 'list', statusEffects: 'list', inventory: 'list', needs: 'list', playerGuidance: 'text', currency: 'number', activeQuestCount: 'integer', modStatusSections: 'list' },
   location: { name: 'text', description: 'text', statusEffects: 'list', exits: 'list', items: 'list', npcs: 'list' },
@@ -176,12 +177,14 @@ class TurnPromptContext {
     return this.compose();
   }
 
-  createCompletionHandle({ entityKind, id, scope }) {
+  createCompletionHandle({ entityKind, id, scope }, { knownAbsentBefore = false } = {}) {
     enumValue(entityKind, KINDS, 'completion.entityKind');
     nonempty(id, 'completion.id');
+    if (typeof knownAbsentBefore !== 'boolean') fail('completion.knownAbsentBefore', 'must be true or false');
     const isolatedScope = nativeScope(scope, entityKind, 'completion.scope');
     const handle = Object.freeze({});
-    this.#handles.set(handle, { number: this.#nextHandle++, entityKind, id, scope: stable(isolatedScope), state: 'pending', staged: [] });
+    this.#handles.set(handle, { number: this.#nextHandle++, entityKind, id, scope: stable(isolatedScope),
+      knownAbsentBefore, state: 'pending', staged: [] });
     return handle;
   }
 
@@ -196,6 +199,12 @@ class TurnPromptContext {
     if (!record || record.state !== 'pending') fail('completion', 'is not a pending handle for this runtime');
     record.state = 'complete';
     return handle;
+  }
+
+  isCompletionPublished(handle) {
+    const record = this.#handles.get(handle);
+    if (!record) fail('completion', 'is not a native handle for this runtime');
+    return record.state === 'published';
   }
 
   discardCompletionHandle(handle) {
@@ -284,7 +293,13 @@ class TurnPromptContext {
       nonempty(input.sourceId, `${path}.sourceId`); nonempty(input.text, `${path}.text`);
       return { change: { ...input }, identity: { ...input } };
     }
-    fail(`${path}.type`, `"${type}" is unsupported`, 'use entity-ready, party-membership, entity, remove, evidence, or guidance');
+    if (type === 'item-details') {
+      keys(input, ['type', 'familyIds'], path);
+      const familyIds = [...validateItemFamilyIds(input.familyIds)];
+      const change = { type, familyIds };
+      return { change, identity: change };
+    }
+    fail(`${path}.type`, `"${type}" is unsupported`, 'use entity-ready, party-membership, entity, remove, evidence, guidance, or item-details');
   }
 
   #prepareInput(input, { allowPendingReady = false } = {}) {
@@ -332,6 +347,7 @@ class TurnPromptContext {
         turnToken: epoch?.turnToken ?? null,
         operationId,
         operationVersion,
+        knownAbsentBefore: change.type === 'entity-ready' && this.#handles.get(change.completion).knownAbsentBefore,
         isCovered: key => Boolean(epoch && (nextCoverage.has(key)
           ? nextCoverage.get(key) !== null
           : epoch.coverage.has(key))),

@@ -3,6 +3,7 @@ const Thing = require('./Thing.js');
 const ItemChargePool = require('./ItemChargePool.js');
 const IdGenerator = require('./IdGenerator.js');
 const ThingFieldRegistry = require('./ThingFieldRegistry.js');
+const ItemFamilySearchIndex = require('./ItemFamilySearchIndex.js');
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const key = value => String(value || '').trim().normalize('NFC').toLowerCase();
@@ -11,12 +12,25 @@ const same = (a, b) => JSON.stringify(ordered(a)) === JSON.stringify(ordered(b))
 const supplied = value => value !== undefined && value !== null
     && !(typeof value === 'string' && !value.trim());
 
+class ItemSeedConstraintConflict extends Error {
+    constructor(field, requested, expected, familyName, rarity) {
+        const show = value => value === undefined ? 'omitted' : JSON.stringify(value);
+        const detail = `item.${field} conflicts with canonical family ${show(familyName)} (${rarity}). Requested value is ${show(requested)}. Canonical value is ${show(expected)}.`;
+        super(`${detail} Use the requested value when authoring this variant, or use the fixed canonical value when requesting reuse.`);
+        this.name = 'ItemSeedConstraintConflict';
+        this.detail = detail;
+    }
+}
+
 /** Per-operation preparation, shared authoring, and explicit post-commit persistence. */
 class ItemReuseService {
-    constructor({ catalogue = ItemCatalogue, authorFamily, prepareVariant = null, rarityDefinitions = null } = {}) {
+    constructor({ catalogue = ItemCatalogue, authorFamily, matchFamilies = null, searchIndex = null, prepareVariant = null, rarityDefinitions = null } = {}) {
         if (typeof authorFamily !== 'function') throw new Error('Item reuse requires an authorFamily callback.');
         this.catalogue = catalogue;
         this.authorFamily = authorFamily;
+        if (matchFamilies !== null && typeof matchFamilies !== 'function') throw new TypeError('Item family matching requires a callback.');
+        this.matchFamilies = matchFamilies;
+        this.searchIndex = searchIndex || new ItemFamilySearchIndex({ catalogue });
         this.prepareVariant = prepareVariant;
         this.rarityDefinitions = rarityDefinitions;
         this.inflight = new Map();
@@ -160,16 +174,38 @@ class ItemReuseService {
             ...(Object.keys(valueAnchors).length ? { valueAnchors } : {}) };
     }
 
+    /** Narrative text guides design selection. Item type labels compare by normalized spelling. */
+    assertSeedConstraints(seed, variant, family, rarity, absoluteLevel) {
+        const ignored = new Set(['name', 'rarity', 'count', 'relativeLevel', 'level', 'hiddenFromPlayer',
+            'discoveryDifficulty', 'itemOrScenery', 'thingType', 'reason', 'notes', 'description',
+            'shortDescription', 'designIntent', 'familyId', 'identityBound', 'containerContents',
+            'containedThingIds', 'installedModuleIds', 'moduleInstalledOnItemId']);
+        for (const [field, value] of Object.entries(seed || {})) {
+            if (ignored.has(field) || !supplied(value)) continue;
+            let expected = variant[field];
+            let matches;
+            if (['value', 'weight'].includes(field) && Number.isFinite(Number(value)) && Number.isFinite(Number(expected))) {
+                expected = field === 'value' && family.valueAnchors?.[rarity] && absoluteLevel !== null
+                    ? require('./utils/item-value-formula.js').evaluateItemValue({ ...family.valueAnchors[rarity], level: absoluteLevel }) : Number(expected);
+                matches = Number(value) === expected;
+            } else if (field === 'type' && typeof value === 'string' && typeof expected === 'string') {
+                matches = key(value) === key(expected);
+            } else {
+                matches = same(value, expected);
+            }
+            if (!matches) throw new ItemSeedConstraintConflict(field, value, expected, family.name, rarity);
+        }
+    }
+
     createSession() {
         const service = this;
         const epoch = this.catalogue.generation;
         if (this.epoch !== epoch) { this.inflight.clear(); this.epoch = epoch; }
-        const staged = new Map();
-        let committed = false;
-        const assertCurrent = () => {
+        const staged = new Map(), reviews = [];
+        let committed = false, stagingRevision = 0;
+        const assertWorld = () => {
             if (service.catalogue.generation !== epoch) throw new Error('Item generation was cancelled because the game changed; start a new request in the current game.');
             if (committed) throw new Error('Item reuse session is already committed.');
-            service.catalogue.validateFamilyCommit([...staged.values()]);
         };
         const lookup = name => {
             const stagedFamily = staged.get(key(name));
@@ -178,22 +214,118 @@ class ItemReuseService {
             if (matches.length > 1) throw new Error(`Item name "${name}" matches multiple canonical families; resolve their identity before generating an item.`);
             return matches[0] || null;
         };
-        return {
-            assertCurrent,
-            getPromptFamilies() { return [...service.catalogue.getFamilies().filter(family => !staged.has(key(family.name))), ...staged.values()]
-                .map(({ id, name, rarities }) => ({ id, name, rarities })); },
-            async resolve(request = {}) {
-                assertCurrent();
-                const name = typeof request.name === 'string' ? request.name.trim() : '';
-                if (!name || request.itemOrScenery === 'scenery' || request.seed?.itemOrScenery === 'scenery') return null;
-                const seed = request.seed || {};
+        const spec = (request, overlay = [...staged.values()]) => {
+            const seed = request.seed || {};
+            const proposal = Object.fromEntries(['name', 'description', 'shortDescription', 'designIntent', 'notes',
+                'rarity', 'count', 'relativeLevel', 'absoluteLevel'].map(field => [field, supplied(request[field]) ? request[field] : seed[field]])
+                .filter(([, value]) => supplied(value)));
+            if (proposal.absoluteLevel === undefined && request.level !== undefined) proposal.absoluteLevel = request.level;
+            if (supplied(proposal.rarity)) proposal.rarity = service.normalizeRarity(proposal.rarity);
+            proposal.constraints = Object.fromEntries(Object.entries(seed).filter(([field]) => ![
+                'name', 'description', 'shortDescription', 'designIntent', 'notes', 'reason', 'familyId', 'identityBound'
+            ].includes(field) && !(field === 'value' && request.canonicalValueForReuse)));
+            const hits = service.searchIndex.search(proposal, { limit: 8, stagedFamilies: overlay });
+            if (!Array.isArray(hits) || hits.length > 8) throw new Error('Item family search must return at most eight candidates.');
+            const candidates = hits.map(({ family }, index) => ({ reference: `candidate_${index + 1}`, family }));
+            return { proposal, candidates, collision: Boolean(lookup(request.name)), overlay: clone(overlay),
+                revision: service.catalogue.familyRevision, stagingRevision };
+        };
+        const evidenceSignature = value => JSON.stringify(value.candidates.map(({ reference, family }) =>
+            [reference, key(family.name), service.catalogue.familyFingerprint(family)]));
+        const validateDecision = (decision, selection, row) => {
+            if (!decision || typeof decision !== 'object') throw new Error('itemFamilyMatches.match requires a reuse or create-new decision for every proposal.');
+            if (decision.familyReference != null) {
+                const candidate = selection.candidates.find(entry => entry.reference === decision.familyReference);
+                if (!candidate) throw new Error('itemFamilyMatches.match.familyReference must reference a supplied candidate for this row; select a listed reference or createNew.');
+                const rarity = selection.proposal.rarity ? service.normalizeRarity(selection.proposal.rarity) : null;
+                const variant = candidate.family.variants.find(entry => entry.rarity === rarity);
+                if (variant) {
+                    try {
+                        service.assertSeedConstraints(selection.proposal.constraints, variant, candidate.family, rarity,
+                            selection.proposal.absoluteLevel ?? null);
+                    } catch (cause) {
+                        if (!(cause instanceof ItemSeedConstraintConflict)) throw cause;
+                        const path = row === undefined ? 'itemFamilyMatches.match' : `itemFamilyMatches.match[row=${row}]`;
+                        const newNameInstruction = selection.collision
+                            ? 'Supply a distinct newName with createNew=true because the proposed name is already in use.'
+                            : 'Omit newName for this row.';
+                        throw new Error(`${path}.familyReference ${candidate.reference} is incompatible with ${JSON.stringify(selection.proposal.name)}. ${cause.detail} Choose a compatible supplied familyReference for this row or return createNew=true. ${newNameInstruction}`, { cause });
+                    }
+                }
+                return;
+            }
+            const newName = decision.newName?.trim() || selection.proposal.name;
+            if (!newName || lookup(newName)) throw new Error('itemFamilyMatches.match.newName must be a distinct new canonical name when creating a design whose proposed name already exists; choose a new name or reuse a supplied candidate.');
+        };
+        const choose = async requests => {
+            const selections = requests.map(request => spec(request));
+            const pending = selections.map((selection, index) => ({ selection, index }))
+                .filter(({ selection }) => selection.candidates.length || selection.collision);
+            const decisions = selections.map(() => ({ familyReference: null }));
+            if (pending.length) {
+                if (!service.matchFamilies) throw new Error('Item family candidates require a semantic matchFamilies adapter; do not silently author a new family after matching fails.');
+                const run = () => service.matchFamilies({ requests: pending.map(({ selection }) => selection),
+                    context: requests[0].context || {},
+                    validateDecision: (decision, index, row = index + 1) => validateDecision(decision, pending[index].selection, row) });
+                const answer = requests[0].withNestedPrompt ? await requests[0].withNestedPrompt(run) : await run();
+                assertWorld();
+                if (!Array.isArray(answer) || answer.length !== pending.length) throw new Error('Item family matching must return exactly one decision per proposal.');
+                pending.forEach(({ selection, index }, position) => {
+                    validateDecision(answer[position], selection, position + 1);
+                    decisions[index] = answer[position];
+                });
+            }
+            return selections.map((selection, index) => ({ spec: selection, decision: decisions[index] }));
+        };
+        const assertCurrent = () => {
+            assertWorld();
+            for (const review of reviews) if (review.revision !== service.catalogue.familyRevision) {
+                if (evidenceSignature(spec(review.request, review.overlay)) !== review.signature) {
+                    throw new Error(`Item family candidates for "${review.request.name}" changed after review; restart before placing generated items.`);
+                }
+                review.revision = service.catalogue.familyRevision;
+            }
+            service.catalogue.validateFamilyCommit([...staged.values()]);
+        };
+        const resolve = async (request = {}, preparedChoice = null, reconciliations = 0) => {
+                assertWorld();
+                const proposedName = typeof request.name === 'string' ? request.name.trim() : '';
+                if (!proposedName || request.itemOrScenery === 'scenery' || request.seed?.itemOrScenery === 'scenery') return null;
+                const seed = { ...(request.seed || {}) };
                 const absoluteLevel = request.absoluteLevel ?? request.level ?? null;
                 if (absoluteLevel !== null && (!Number.isSafeInteger(absoluteLevel) || absoluteLevel < 1)) throw new Error('item.absoluteLevel must be a positive frozen safe integer before family resolution.');
-                request = { ...request, ...(absoluteLevel !== null ? { absoluteLevel } : {}) };
-                if (request.withNestedPrompt != null && typeof request.withNestedPrompt !== 'function') {
-                    throw new TypeError('Item reuse withNestedPrompt must be a callback runner.');
+                request = { ...request, name: proposedName, ...(absoluteLevel !== null ? { absoluteLevel } : {}) };
+                for (const field of ['description', 'shortDescription', 'designIntent', 'notes']) {
+                    const value = supplied(request[field]) ? request[field] : seed[field];
+                    if (supplied(value) && typeof value !== 'string') throw new TypeError(`item.${field} must be text when supplied; omit blank guidance.`);
+                    if (supplied(value)) request[field] = value;
+                    else delete request[field];
                 }
-                let family = lookup(name);
+                if (request.withNestedPrompt != null && typeof request.withNestedPrompt !== 'function') throw new TypeError('Item reuse withNestedPrompt must be a callback runner.');
+                const familyId = supplied(request.familyId) ? request.familyId : supplied(seed.familyId) ? seed.familyId : null;
+                for (const value of [request.identityBound, seed.identityBound]) if (supplied(value) && typeof value !== 'boolean') {
+                    throw new TypeError('item.identityBound must be true or false when supplied.');
+                }
+                if (familyId !== null && typeof familyId !== 'string') throw new TypeError('item.familyId must be an exact canonical family ID when supplied.');
+                const bound = familyId != null || request.identityBound === true || seed.identityBound === true;
+                let choice = null, family = null, name = proposedName;
+                if (bound) {
+                    family = familyId ? service.catalogue.getFamilyById(familyId) : lookup(proposedName);
+                    if (!family || key(family.name) !== key(proposedName)) throw new Error(`item.familyId/name does not reference the saved canonical family "${proposedName}"; preserve the exact bound identity.`);
+                } else {
+                    choice = preparedChoice || (await choose([request]))[0];
+                    if (evidenceSignature(spec(request)) !== evidenceSignature(choice.spec)) {
+                        if (reconciliations >= 3) throw new Error('Item matching changed repeatedly during review; restart generation in the current catalogue.');
+                        return resolve(request, null, reconciliations + 1);
+                    }
+                    validateDecision(choice.decision, choice.spec);
+                    family = choice.decision.familyReference == null ? null
+                        : choice.spec.candidates.find(entry => entry.reference === choice.decision.familyReference).family;
+                    name = family?.name || choice.decision.newName?.trim() || proposedName;
+                }
+                // Merchant roster prices guide newly authored stock, while an
+                // accepted existing design keeps its canonical scaled value.
+                if (family && request.canonicalValueForReuse) delete seed.value;
                 const requestedRarity = request.rarity ?? seed.rarity;
                 const normalizedRequestedRarity = requestedRarity === undefined || requestedRarity === null || String(requestedRarity).trim() === ''
                     ? null : service.normalizeRarity(requestedRarity);
@@ -211,9 +343,11 @@ class ItemReuseService {
                     const canonicalSeed = Object.fromEntries(Object.entries(seed).filter(([field]) => ![
                         'count', 'relativeLevel', 'level', 'hiddenFromPlayer', 'discoveryDifficulty', 'rarity', 'reason',
                         'notes', 'containerContents', 'containedThingIds', 'installedModuleIds', 'moduleInstalledOnItemId'
+                        , 'familyId', 'identityBound', 'designIntent'
                     ].includes(field)));
+                    if (canonicalSeed.name !== undefined) canonicalSeed.name = name;
                     const sourceFamily = family?.id ? service.catalogue.getFamilyById(family.id) : null;
-                    const authorKey = `${epoch}:${key(name)}:${targetRarity || ''}:${absoluteLevel}:${sourceFamily?.id || ''}:${sourceFamily ? service.catalogue.familyFingerprint(sourceFamily) : ''}:${JSON.stringify(ordered(canonicalSeed))}`;
+                    const authorKey = `${epoch}:${key(name)}:${targetRarity || ''}:${absoluteLevel}:${sourceFamily?.id || ''}:${sourceFamily ? service.catalogue.familyFingerprint(sourceFamily) : ''}:${JSON.stringify(ordered({ ...canonicalSeed, designIntent: request.designIntent, description: request.description, shortDescription: request.shortDescription, notes: request.notes, contextGuidance: Object.fromEntries(['itemContext', 'additionalLore', 'abilityContext'].map(field => [field, request.context?.[field]])) }))}`;
                     const awaitAuthoring = () => {
                         if (!service.inflight.has(authorKey)) {
                             const pending = Promise.resolve().then(() => service.authorFamily({ ...request, name, seed: canonicalSeed,
@@ -228,8 +362,13 @@ class ItemReuseService {
                     family = request.withNestedPrompt
                         ? await request.withNestedPrompt(awaitAuthoring)
                         : await awaitAuthoring();
-                    assertCurrent();
+                    assertWorld();
+                    if (choice && evidenceSignature(spec(request)) !== evidenceSignature(choice.spec)) {
+                        if (reconciliations >= 3) throw new Error('Item matching changed repeatedly during authoring; restart generation in the current catalogue.');
+                        return resolve(request, null, reconciliations + 1);
+                    }
                     staged.set(key(name), family);
+                    stagingRevision += 1;
                 }
                 let rarity = targetRarity ? service.normalizeRarity(targetRarity) : null;
                 if (!rarity) {
@@ -249,20 +388,14 @@ class ItemReuseService {
                         family = { ...family, ...(family.id ? { expectedFingerprint: family.expectedFingerprint || service.catalogue.familyFingerprint(family) } : {}),
                             valueAnchors: { ...(family.valueAnchors || {}), [rarity]: anchor } };
                         staged.set(key(name), family);
+                        stagingRevision += 1;
                     }
                 }
-                const ignored = new Set(['name', 'rarity', 'count', 'relativeLevel', 'level', 'hiddenFromPlayer', 'discoveryDifficulty', 'itemOrScenery', 'thingType', 'reason',
-                    'notes', 'containerContents', 'containedThingIds', 'installedModuleIds', 'moduleInstalledOnItemId']);
-                for (const [field, value] of Object.entries(seed)) {
-                    if (ignored.has(field) || !supplied(value)) continue;
-                    if (['value', 'weight'].includes(field) && Number.isFinite(Number(value)) && Number.isFinite(Number(variant[field]))) {
-                        const expected = field === 'value' && family.valueAnchors?.[rarity] && absoluteLevel !== null
-                            ? require('./utils/item-value-formula.js').evaluateItemValue({ ...family.valueAnchors[rarity], level: absoluteLevel }) : Number(variant[field]);
-                        if (Number(value) !== expected) throw new Error(`item.${field} conflicts with canonical family "${family.name}" ${rarity}; change the constraint or choose a distinct new item name.`);
-                    } else if (!same(value, variant[field])) throw new Error(`item.${field} conflicts with canonical family "${family.name}" ${rarity}; change the constraint or choose a distinct new item name.`);
-                }
+                service.assertSeedConstraints(seed, variant, family, rarity, absoluteLevel);
                 const item = clone(variant);
-                item.name = name;
+                item.name = family.name;
+                item.itemReuseProposalName = proposedName;
+                item.itemReuseResolution = { proposedName, canonicalName: family.name, familyId: family.id || null }; 
                 item.itemReuseFamilyName = family.name;
                 item.itemFamilyId = family.id || null;
                 item.count = request.count ?? seed.count ?? 1;
@@ -284,7 +417,25 @@ class ItemReuseService {
                     // The parser-facing item record carries its final per-unit value.
                     item.value = item.metadata.value;
                 }
+                if (choice) reviews.push({ request, signature: evidenceSignature(choice.spec),
+                    overlay: choice.spec.overlay, revision: service.catalogue.familyRevision });
                 return ItemReuseService.materializeBindings(item);
+        };
+        return {
+            assertCurrent,
+            resolve,
+            async resolveBatch(requests) {
+                if (!Array.isArray(requests)) throw new TypeError('Item family batch requires an array of requests.');
+                const resolved = [];
+                for (let start = 0; start < requests.length; start += 8) {
+                    const chunk = requests.slice(start, start + 8);
+                    const free = chunk.filter(request => request.itemOrScenery !== 'scenery' && request.seed?.itemOrScenery !== 'scenery'
+                        && !request.familyId && !request.seed?.familyId && !request.identityBound && !request.seed?.identityBound);
+                    const choices = await choose(free);
+                    let cursor = 0;
+                    for (const request of chunk) resolved.push(await resolve(request, free.includes(request) ? choices[cursor++] : null));
+                }
+                return resolved;
             },
             commit() {
                 assertCurrent();

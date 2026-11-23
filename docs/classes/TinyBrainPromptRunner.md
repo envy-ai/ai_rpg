@@ -21,6 +21,8 @@ When a retry returns exactly the same text as that stage's preceding failed resp
 
 Standard and TinyBrain player-action prompts anchor every complete draft and final response to the last published player-facing narrative entry. Internal planning and earlier drafts do not advance that starting point; necessary setup and transitions must appear in the published response. Split origin/between/destination prose remains one continuous response.
 
+Both player-action templates repeat the direct-dialogue rule at the prose-writing steps, including split travel prose, attack narration, and the direct response path. They ask for quoted NPC speech in the current scene, narrate recaps as recaps, and quote the player only when the action supplies their words. The existing draft audit asks the model to locate indirect speech in the actual draft and propose a quoted line preserving its meaning. The TinyBrain voice audit keeps its existing checkpoint.
+
 The `ability_attachments` family runs a complete owned ability batch or independent pending-option list in one conversation. One fixed context/catalogue outline precedes per-ability catalogue selection and authoring checkpoints; each uses declared XML roots and existing domain parsers. A local terminal builder performs no extra completion. Accepted earlier abilities survive current-checkpoint retries, and the family shares native queue/progress/log ownership. See [AbilityAttachmentAuthoring](AbilityAttachmentAuthoring.md).
 
 `TinyBrainPromptRunner.js` executes staged prompts used when `ai.tinybrain: true`. It drives player actions, event checks, need-bar checks, quest rewards, game intros, random/creative/NPC narration, crafting, location modification, checked containers, scene summaries, while-away updates, scheduled-event resolution, and scheduled-event interruption rewrites. It lets a small model answer one reasoning instruction at a time while preserving the conversation, tool calls, and tool results for later checkpoints and the final response.
@@ -29,7 +31,7 @@ The normal one-shot player-action path remains active when the option is omitted
 
 Eleven narrative prompt templates share `_includes/tinybrain-prose-audit.njk`. The audit asks for a decided yes/no verdict in exactly one `revisionDecision` root with one `revise` child, plus at most three brief corrections as plain text in `issues` when revision is needed. It forbids reasoning, competing verdicts and nested issue XML, and requires every element to close. Mere synonyms or descriptive item names do not warrant revision when identity remains unambiguous; actual quantity, outcome, continuity and domain-specific contradictions still do. These are prompt instructions, without a new parser limit, checkpoint or retry path. Existing optional-prose revisions may still return exact `N/A` when no useful narration remains.
 
-Standalone need-bar checks use two completions. When both TinyBrain event families are enabled, those same phases append inside the event program, retaining its accepted transcript, single base context, log, progress group and queue owner. The first asks for the existing plain-text per-character planning analysis and forbids XML. The second retains that analysis and asks only for the `<characters>` block. A strict domain parser retries the second phase in place when its XML or need-bar fields are malformed.
+Standalone need-bar checks use two completions. When both TinyBrain event families are enabled, those same phases append inside the event program, retaining its accepted transcript, single base context, log, progress group and queue owner. The first asks for a Markdown outline with one bullet per affected character and one indented bullet per affected need bar. Each need-bar bullet gives one sentence explaining how and why the bar changes. The first completion asks for `N/A` when no bars change and accepts a nonblank response. The second retains the plan and asks only for the `<characters>` block. A strict domain parser retries the second phase in place when its XML or need-bar fields are malformed.
 
 ## Nunjucks Tags
 
@@ -224,3 +226,9 @@ execution retains its queue reservation during nested destination expansion.
 Its extracted callback fixture supplies the originating request's `stream` and
 asserts that `stream.clientId` reaches the technique operation, while preserving
 the destination-result and session-commit assertions.
+
+The checked-container program skips its permanence question after an
+authoritative failed check. Its successful-check question uses the registered
+`container_permanently_opened` parser, so cross-field errors are corrected in
+that checkpoint rather than first appearing during terminal assembly. Existing
+check tool receipts and no-reroll handling remain unchanged.

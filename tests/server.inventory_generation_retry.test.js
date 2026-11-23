@@ -22,7 +22,7 @@ function createModulesRegistry() {
         modExtensionRegistry: registry,
         things: new Map(),
         getCurrentPlayer: () => null,
-        getActiveSettingSnapshot: () => ({
+        currentSetting: {
             modSettings: {
                 modules: {
                     displayLabel: 'Modules',
@@ -30,7 +30,7 @@ function createModulesRegistry() {
                     slotTypes: [{ id: 'core', label: 'Core', description: 'Main module socket.' }]
                 }
             }
-        }),
+        },
         findActorByName: () => null
     };
     const scope = loader.createModScope(
@@ -54,11 +54,12 @@ function loadRealThingParser() {
         parseHiddenDiscoveryXmlPair, StatusEffect: require('../StatusEffect.js'),
         require: require('node:module').createRequire(require.resolve('../server.js')), console, getDefaultRarityLabel: () => 'Common' };
     vm.createContext(context);
-    vm.runInContext(`${source.slice(start, end)}\nthis.parseThingsXml = parseThingsXml;`, context);
+    const normalizerStart = source.indexOf('function normalizeRegisteredThingFieldValue('), normalizerEnd = source.indexOf('\nfunction getThingExtensionFieldInputsFromSource(', normalizerStart);
+    vm.runInContext(`${source.slice(normalizerStart, normalizerEnd)}\n${source.slice(start, end)}\nthis.parseThingsXml = parseThingsXml;`, context);
     return context.parseThingsXml;
 }
 
-function loadInventoryGenerator({ responses, retryAttempts = 1, mode = 'inventory', requestedItems = [], parseInventoryItems = null, planOverride = null, reuseSession = null, ownerLevel = 1, nativeScaling = false } = {}) {
+function loadInventoryGenerator({ responses, retryAttempts = 1, mode = 'inventory', requestedItems = [], parseInventoryItems = null, planOverride = null, reuseSession = null, ownerLevel = 1, nativeScaling = false, configureContext = null } = {}) {
     const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
     const validatorStart = source.indexOf('function prepareParsedThingCandidateBatch(');
     const validatorEnd = source.indexOf('\nfunction itemReuseSeedXml', validatorStart);
@@ -227,6 +228,7 @@ function loadInventoryGenerator({ responses, retryAttempts = 1, mode = 'inventor
     }
     const extracted = `${source.slice(validatorStart, validatorEnd)}\n${source.slice(generatorStart, generatorEnd)}\nthis.generateInventoryForCharacter = generateInventoryForCharacter;`;
     vm.runInContext(extracted, context);
+    if (configureContext) configureContext(context, source);
 
     return {
         character,
@@ -270,7 +272,8 @@ test('known inventory item uses native scaling once at the new owner level witho
         responses: [], planOverride: plan, ownerLevel: 8, nativeScaling: true,
         reuseSession: () => {
             const service = new ItemReuseService({
-                authorFamily: async () => { authorCalls++; return null; }
+                authorFamily: async () => { authorCalls++; return null; },
+                matchFamilies: async ({ requests }) => requests.map(({ candidates }) => ({ familyReference: candidates[0].reference }))
             });
             require('../ItemCatalogue.js').commitFamilies([{
                 name: 'Iron Sword', minimumRarity: 'common', maximumRarity: 'common', rarities: ['common'],
@@ -390,4 +393,67 @@ test('independent status and item kind errors both survive a later direct valida
             return true;
         });
     } finally { Globals.modExtensionRegistry = previousRegistry; Globals.config = previousConfig; }
+});
+
+for (const mode of ['standard', 'tinybrain']) test(`${mode} NPC inventory repairs a banned roster proposal before native family authoring and preserves its mechanics`, { concurrency: false, timeout: 10000 }, async () => {
+    const LLMClient = require('../LLMClient.js');
+    const ItemCatalogue = require('../ItemCatalogue.js');
+    const ItemReuseService = require('../ItemReuseService.js');
+    const axios = require('axios');
+    const prior = { config: Globals.config, post: axios.post, log: LLMClient.logPrompt };
+    const authorRequests = [], completions = [];
+    const proposal = { name: 'Scavenged Server Plating Fragment', designIntent: 'A useful metal fragment.', rarity: 'common', count: 3, relativeLevel: 2, itemOrScenery: 'item' };
+    Globals.config = { max_concurrent_requests_all_models: 1, strictXMLParsing: true, formulas: { items: { value: 'base_price' } }, ai: { backend: 'openai_compatible', endpoint: 'https://example.invalid/v1/chat/completions', apiKey: 'test', model: 'inventory-repair-test', stream: false, retryAttempts: 0, max_concurrent_requests: 1, tinybrain: mode === 'tinybrain' } };
+    axios.post = async (_url, payload) => {
+        completions.push(payload);
+        return { status: 200, data: { model: payload.model, choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: '<items><item><id>item_name_request_1</id><name>Server Plating Fragment</name></item></items>' } }] } };
+    };
+    LLMClient.logPrompt = () => {};
+    const h = loadInventoryGenerator({ responses: [], planOverride: [proposal], ownerLevel: 5, nativeScaling: true,
+        configureContext(context, source) {
+            Object.assign(context, { Globals, LLMClient, canonicalItemBatchPlan: require('../ItemBatchGenerationPlan.js').canonicalItemBatchPlan, sharedItemReuseService: new ItemReuseService({
+                rarityDefinitions: [{ key: 'common', label: 'Common', prevalence: 1 }],
+                authorFamily: async request => {
+                    authorRequests.push(request);
+                    return { name: request.name, minimumRarity: 'common', maximumRarity: 'common', variants: [{ name: request.name, rarity: 'common', itemOrScenery: 'item', description: 'A useful metal fragment.', shortDescription: 'A useful metal fragment.', attributeBonuses: [], value: 2, weight: 1 }] };
+                }
+            }), getSlopWordList: () => ['scavenged'], findThingByName: () => null,
+                hasConfiguredAiBackend: () => true, itemReuseSeedXml: () => '<seed/>', promptEnv: { render: () => 'fixture' },
+                parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'rename' }),
+                formatGenerationPromptMessageForLog: message => message.content });
+            vm.runInContext('sharedItemReuseService = this.testReuseService;', Object.assign(context, { testReuseService: context.sharedItemReuseService }));
+            const fragment = (start, end) => {
+                const first = source.indexOf(start), last = source.indexOf(end, first);
+                assert.ok(first >= 0 && last > first, `missing ${start}`);
+                return source.slice(first, last);
+            };
+            vm.runInContext([
+                fragment('function getSlopWordsFromName(', '\nasync function ensureLocationNameAllowed('),
+                fragment('function parseThingNameRegenResponse(', '\nfunction parseLocationNameRegenResponse('),
+                fragment('async function ensureThingNamesAllowed(', '\nGlobals.ensureThingNamesAllowed'),
+                fragment('function createItemReuseSession(', '\nfunction carryPendingRegionOwnership('),
+                fragment('async function resolveItemBatchRoster(', '\nasync function generateInventoryForCharacter(')
+            ].join('\n'), context);
+        }
+    });
+    try {
+        h.character.isNPC = true;
+        const items = await h.generate({ throwOnError: true });
+        assert.equal(completions.length, 1);
+        assert.equal(authorRequests.length, 1);
+        assert.equal(authorRequests[0].name, 'Server Plating Fragment');
+        assert.equal(authorRequests[0].designIntent, proposal.designIntent);
+        assert.equal(authorRequests[0].count, 3);
+        assert.equal(authorRequests[0].relativeLevel, 2);
+        assert.equal(proposal.name, 'Scavenged Server Plating Fragment');
+        assert.equal(items.length, 1);
+        assert.equal(items[0].name, 'Server Plating Fragment');
+        assert.equal(items[0].count, 3);
+        assert.equal(items[0].level, 7);
+        assert.equal(items[0].rarity, 'common');
+        assert.equal(items[0].metadata.itemReuseFamilyName, 'Server Plating Fragment');
+        assert.equal(h.character.inventory[0], items[0]);
+    } finally {
+        h.cleanup(); ItemCatalogue.clear(); Globals.config = prior.config; axios.post = prior.post; LLMClient.logPrompt = prior.log;
+    }
 });

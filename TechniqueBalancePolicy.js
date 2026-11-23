@@ -116,14 +116,29 @@ function resolvePolicy(config = require('./Globals.js').config ?? {}) {
     policy.referenceBaseWeaponDamage = numeric(config.baseWeaponDamage === undefined ? 5 : config.baseWeaponDamage, 'baseWeaponDamage');
     return policy;
 }
+function recipeDamageMode(value, kind, path) {
+    if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) return undefined;
+    if (kind !== 'damage') throw new Error(`${path} belongs only to a damage recipe component. Remove it from healing, buff or debuff components.`);
+    if (!['technique', 'weapon'].includes(value)) throw new Error(`${path} must be technique or weapon. Choose weapon for a strike with an equipped weapon, or technique for standalone damage.`);
+    return value;
+}
+function validateWeaponRecipeCheck(revision, path) {
+    if (revision.check?.kind !== 'attack') throw new Error(`${path}.check.kind must be attack for weapon damage. Use an attack check with the actual acting skill and target toughnessAttribute; use damageMode technique for standalone damage.`);
+    if (typeof revision.check.toughnessAttribute !== 'string' || !revision.check.toughnessAttribute.trim()) throw new Error(`${path}.check.toughnessAttribute is required for weapon damage. Name the actual target attribute used for toughness.`);
+}
+function recipeNumericEffect(id, kind, amount, damageMode) {
+    if (kind === 'damage' && damageMode === 'weapon') return { id, kind, damageMode: 'weapon', multiplier: 1, bonus: amount };
+    return { id, kind, ...(kind === 'damage' ? { damageMode: 'technique' } : {}), amount };
+}
 function validateRecipeProposal(proposal) {
     if (Array.isArray(proposal?.components)) return validateComponentsProposal(proposal, true);
     if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) keys(proposal, [], 'recipe');
     const issues = new ValidationIssueCollector();
-    issues.capture(() => keys(proposal, ['recipeId', 'skillName', 'attributeName', 'resourceProfileId', 'effectId'], 'recipe'));
+    issues.capture(() => keys(proposal, ['recipeId', 'skillName', 'attributeName', 'resourceProfileId', 'effectId', 'damageMode'], 'recipe'));
     if (!['standard-healing', 'standard-damage'].includes(proposal.recipeId)) issues.add(new Error(`recipe.recipeId ${proposal.recipeId} is unsupported. Use standard-healing or standard-damage (or semantic kind healing/damage in an authoring proposal).`));
     for (const key of ['skillName', 'attributeName', 'resourceProfileId']) issues.capture(() => text(proposal[key], `recipe.${key}`));
     if (proposal.effectId !== undefined) issues.capture(() => text(proposal.effectId, 'recipe.effectId'));
+    issues.capture(() => recipeDamageMode(proposal.damageMode, proposal.recipeId === 'standard-damage' ? 'damage' : 'healing', 'recipe.damageMode'));
     issues.throwIfAny();
     return clone(proposal);
 }
@@ -131,13 +146,14 @@ function validateAuthoringRecipeProposal(proposal) {
     if (Array.isArray(proposal?.components) || ['buff', 'debuff', 'standard-buff', 'standard-debuff'].includes(proposal?.kind) || ['standard-buff', 'standard-debuff'].includes(proposal?.recipeId)) return validateComponentsProposal(proposal, false);
     if (!proposal || typeof proposal !== 'object' || Array.isArray(proposal)) keys(proposal, [], 'recipe');
     const issues = new ValidationIssueCollector();
-    issues.capture(() => keys(proposal, ['kind', 'recipeId', 'skillName', 'attributeName', 'resourceProfileId', 'effectId'], 'recipe'));
+    issues.capture(() => keys(proposal, ['kind', 'recipeId', 'skillName', 'attributeName', 'resourceProfileId', 'effectId', 'damageMode'], 'recipe'));
     const idKind = { 'standard-healing': 'healing', 'standard-damage': 'damage' }[proposal.recipeId];
     if (proposal.recipeId !== undefined && !idKind) issues.add(new Error(`recipe.recipeId ${proposal.recipeId} is unsupported. Use standard-healing or standard-damage (or semantic kind healing/damage in an authoring proposal).`));
     const kind = proposal.kind ?? idKind;
     if (!['healing', 'damage'].includes(kind)) issues.add(new Error('recipe.kind must be healing or damage. Supply one of these kinds, or its matching recipeId standard-healing/standard-damage.'));
     else if (idKind && kind !== idKind) issues.add(new Error('recipe.kind conflicts with recipe.recipeId. Match healing with standard-healing or damage with standard-damage, or omit recipeId for semantic authoring.'));
     for (const field of ['skillName', 'attributeName', 'resourceProfileId', 'effectId']) if (proposal[field] !== undefined) issues.capture(() => text(proposal[field], `recipe.${field}`));
+    issues.capture(() => recipeDamageMode(proposal.damageMode, kind, 'recipe.damageMode'));
     issues.throwIfAny();
     return { ...clone(proposal), kind };
 }
@@ -173,7 +189,8 @@ function resolveAuthoringRecipeProposal(proposal, { actor, policy = resolvePolic
         resourceProfileId: issues.capture(() => select('resourceProfileId', context.resourceProfiles.map(row => row.resourceProfileId))),
     };
     issues.throwIfAny();
-    return { ...result, recipeId: `standard-${normalized.kind}`, effectId: normalized.effectId ?? (normalized.kind === 'healing' ? 'restore' : 'strike') };
+    const damageMode = recipeDamageMode(normalized.damageMode, normalized.kind, 'recipe.damageMode');
+    return { ...result, recipeId: `standard-${normalized.kind}`, effectId: normalized.effectId ?? (normalized.kind === 'healing' ? 'restore' : 'strike'), ...(damageMode === undefined ? {} : { damageMode }) };
 }
 function bindResource(profile, actor, id) {
     const bar = actor.getNeedBars({ scope: 'active' }).find(entry => entry.id === profile.needId);
@@ -224,7 +241,7 @@ function compiledAmounts(balance) {
     const constant = coefficients.referenceMultiplier * snapshot.referenceBaseWeaponDamage + parameters[kind === 'healing' ? 'healingBonus' : 'damageBonus'];
     return {
         costs: [{ resource: 'need', needId: selections.needId, direction: profile.direction, amount: { formula: `ceil(${parameters.baseCost} / (${profile.denominatorConstant} + ${profile.skillEfficiency} * ${skill} + ${profile.levelEfficiency} * level))` } }],
-        effects: [{ id: selections.effectId, kind, ...(kind === 'damage' ? { damageMode: 'technique' } : {}), amount: { formula: `round(${constant} + ${coefficients.levelCoefficient} * level + ${coefficients.skillCoefficient} * ${skill} + ${coefficients.attributeCoefficient} * ${attribute})` } }]
+        effects: [recipeNumericEffect(selections.effectId, kind, { formula: `round(${constant} + ${coefficients.levelCoefficient} * level + ${coefficients.skillCoefficient} * ${skill} + ${coefficients.attributeCoefficient} * ${attribute})` }, selections.damageMode)]
     };
 }
 function compileRecipe({ proposal, actor, policy = resolvePolicy(), revision = {} }, kind) {
@@ -236,10 +253,11 @@ function compileRecipe({ proposal, actor, policy = resolvePolicy(), revision = {
     const snapshot = issues.capture(() => snapshotFor(policy, proposal.resourceProfileId, kind));
     if (snapshot) issues.capture(() => bindResource(snapshot.resourceProfile, actor, proposal.resourceProfileId));
     issues.throwIfAny();
+    const damageMode = recipeDamageMode(proposal.damageMode, kind, 'recipe.damageMode');
     const balance = {
         schemaVersion: 1, recipeId: `standard-${kind}`,
         policy: { version: snapshot.version, digest: digest(snapshot), snapshot },
-        selections: { skillName: selected.skill.name, attributeName: selected.attribute.name, resourceProfileId: proposal.resourceProfileId, needId: snapshot.resourceProfile.needId, effectId: proposal.effectId ?? (kind === 'healing' ? 'restore' : 'strike') },
+        selections: { skillName: selected.skill.name, attributeName: selected.attribute.name, resourceProfileId: proposal.resourceProfileId, needId: snapshot.resourceProfile.needId, effectId: proposal.effectId ?? (kind === 'healing' ? 'restore' : 'strike'), ...(damageMode === undefined ? {} : { damageMode }) },
         parameters: parametersFor(snapshot, [])
     };
     const result = { revision: 1, acquisitionRequirements: [], useRequirements: [], target: { kind: 'self', allowDead: false }, check: { kind: 'automatic' }, ...clone(revision), ...compiledAmounts(balance), balance };
@@ -262,7 +280,9 @@ function validateManagedRevision(revision, actor, path = 'mechanics') {
     numeric(snapshot.referenceBaseWeaponDamage, 'balance.policy.snapshot.referenceBaseWeaponDamage');
     validatePolicy({ version: snapshot.version, healing: { standard: snapshot.healing ?? DEFAULT_POLICY.healing.standard }, ...(kind === 'damage' ? { damage: { standard: snapshot.damage } } : {}), resourceProfiles: { selected: snapshot.resourceProfile }, improvementSteps: snapshot.improvementSteps, referenceBaseWeaponDamage: snapshot.referenceBaseWeaponDamage });
     if (balance.policy.version !== snapshot.version || balance.policy.digest !== digest(snapshot)) throw new Error('balance.policy.digest does not match the saved policy snapshot. For a new automatic technique, omit balance and propose recipe selectors for engine compilation.');
-    keys(balance.selections, ['skillName', 'attributeName', 'resourceProfileId', 'needId', 'effectId'], 'balance.selections');
+    keys(balance.selections, ['skillName', 'attributeName', 'resourceProfileId', 'needId', 'effectId', 'damageMode'], 'balance.selections');
+    const damageMode = recipeDamageMode(balance.selections.damageMode, kind, 'balance.selections.damageMode');
+    if (damageMode === 'weapon') validateWeaponRecipeCheck(revision, path);
     for (const field of ['skillName', 'attributeName', 'resourceProfileId', 'needId', 'effectId']) text(balance.selections[field], `balance.selections.${field}`);
     if (balance.selections.needId !== snapshot.resourceProfile.needId) throw new Error('balance.selections.needId conflicts with saved resource profile. Retain the profile need ID; for new authoring omit balance and use recipe selectors.');
     keys(balance.parameters, ['baseCost', kind === 'healing' ? 'healingBonus' : 'damageBonus', 'appliedImprovementIds'], 'balance.parameters');
@@ -280,7 +300,7 @@ function validateManagedRevision(revision, actor, path = 'mechanics') {
         const denominator = snapshot.resourceProfile.denominatorConstant + snapshot.resourceProfile.skillEfficiency * selected.skill.value + snapshot.resourceProfile.levelEfficiency * actor.level;
         numeric(denominator, 'Managed resource denominator', 0, true);
         bindResource(snapshot.resourceProfile, actor, balance.selections.resourceProfileId);
-        for (const [label, amount] of [['cost', compiled.costs[0].amount], [kind, compiled.effects[0].amount]]) {
+        for (const [label, amount] of [['cost', compiled.costs[0].amount], [kind, compiled.effects[0].amount ?? compiled.effects[0].bonus]]) {
             const value = Evaluator.compile(amount.formula)(Variables.resolve(amount.formula, actor));
             numeric(value, `Managed ${label} amount`);
         }
@@ -289,7 +309,7 @@ function validateManagedRevision(revision, actor, path = 'mechanics') {
 }
 
 const COMPONENT_KINDS = ['healing', 'damage', 'buff', 'debuff'];
-const COMPONENT_FIELDS = ['kind', 'skillName', 'attributeName', 'resourceProfileId', 'effectId', 'statusStatKind', 'statusStatName', 'statusModifierKind', 'statusName', 'statusDescription'];
+const COMPONENT_FIELDS = ['kind', 'skillName', 'attributeName', 'resourceProfileId', 'effectId', 'damageMode', 'statusStatKind', 'statusStatName', 'statusModifierKind', 'statusName', 'statusDescription'];
 const componentKind = component => component.kind ?? ({ 'standard-healing': 'healing', 'standard-damage': 'damage', 'standard-buff': 'buff', 'standard-debuff': 'debuff' }[component.recipeId]);
 function validateComponentsProposal(proposal, canonical = false) {
     keys(proposal, Array.isArray(proposal?.components) ? ['components', 'recipeId'] : [...COMPONENT_FIELDS, 'recipeId'], 'recipe');
@@ -303,6 +323,7 @@ function validateComponentsProposal(proposal, canonical = false) {
         keys(component, COMPONENT_FIELDS.concat(Array.isArray(proposal.components) ? [] : ['recipeId']), at);
         const kind = componentKind(component);
         if (!COMPONENT_KINDS.includes(kind)) throw new Error(`${at}.kind must be healing, damage, buff or debuff.`);
+        recipeDamageMode(component.damageMode, kind, `${at}.damageMode`);
         for (const field of ['skillName', 'resourceProfileId', 'effectId']) if (canonical || component[field] !== undefined) text(component[field], `${at}.${field}`);
         if (['healing', 'damage'].includes(kind)) {
             if (canonical || component.attributeName !== undefined) text(component.attributeName, `${at}.attributeName`);
@@ -364,6 +385,8 @@ function resolveComponentsProposal(proposal, { actor, policy = resolvePolicy() }
         if (ids.has(effectId)) issues.add(new Error(`${at}.effectId (${component}): ${effectId} duplicates another component. Supply distinct stable effect IDs in each component's <effectId>.`));
         ids.add(effectId);
         const resolved = { kind, skillName, resourceProfileId: profileId, effectId };
+        const damageMode = recipeDamageMode(entry.damageMode, kind, `${at}.damageMode`);
+        if (damageMode !== undefined) resolved.damageMode = damageMode;
         if (['healing', 'damage'].includes(kind)) resolved.attributeName = selection('attributeName', context.attributes.map(row => row.name), `the attribute used to scale the ${kind} amount`, 'actual attributes');
         else {
             const kinds = ['skill', 'attribute'].filter(kind => context[`${kind}s`].length);
@@ -429,7 +452,7 @@ function compiledComponents(balance) {
         if (['healing', 'damage'].includes(selection.kind)) {
             const coefficient = component.coefficients, attribute = Variables.keyFor({ kind: 'attribute', name: selection.attributeName });
             const constant = coefficient.referenceMultiplier * snapshot.referenceBaseWeaponDamage + bonuses[index];
-            effects.push({ id: selection.effectId, kind: selection.kind, ...(selection.kind === 'damage' ? { damageMode: 'technique' } : {}), amount: { formula: `round(${constant} + ${coefficient.levelCoefficient} * level + ${coefficient.skillCoefficient} * ${skill} + ${coefficient.attributeCoefficient} * ${attribute})` } });
+            effects.push(recipeNumericEffect(selection.effectId, selection.kind, { formula: `round(${constant} + ${coefficient.levelCoefficient} * level + ${coefficient.skillCoefficient} * ${skill} + ${coefficient.attributeCoefficient} * ${attribute})` }, selection.damageMode));
         } else {
             const sign = selection.kind === 'buff' ? 1 : -1;
             const baseline = selection.statusModifierKind === 'fixed' ? component.status.fixedMagnitude : component.status.percentMagnitude;
@@ -483,6 +506,7 @@ function validateComponentsRevision(revision, actor, path = 'mechanics') {
         keys(selection, [...COMPONENT_FIELDS, 'needId'], `balance.selections.components[${index}]`);
         if (selection.kind !== snapshot.components[index].kind) throw new Error(`balance.selections.components[${index}].kind conflicts with snapshot.`);
         validateComponentsProposal({ recipeId: 'standard-components', components: [Object.fromEntries(Object.entries(selection).filter(([key]) => key !== 'needId'))] }, true);
+        if (selection.damageMode === 'weapon') validateWeaponRecipeCheck(revision, path);
         text(selection.needId, `balance.selections.components[${index}].needId`);
         if (selection.needId !== snapshot.components[index].resourceProfile.needId) throw new Error(`balance.selections.components[${index}].needId conflicts with saved profile.`);
         if (ids.has(selection.effectId)) throw new Error(`balance.selections.components[${index}].effectId duplicates ${selection.effectId}.`);
@@ -513,7 +537,8 @@ function validateComponentsRevision(revision, actor, path = 'mechanics') {
             bindResource(profile, actor, selection.resourceProfileId);
             const value = Evaluator.compile(compiled.costs[index].amount.formula)(Variables.resolve(compiled.costs[index].amount.formula, actor));
             numeric(value, `Managed component ${index} cost`);
-            if (compiled.effects[index].amount) numeric(Evaluator.compile(compiled.effects[index].amount.formula)(Variables.resolve(compiled.effects[index].amount.formula, actor)), `Managed component ${index} amount`);
+            const amount = compiled.effects[index].amount ?? compiled.effects[index].bonus;
+            if (amount) numeric(Evaluator.compile(amount.formula)(Variables.resolve(amount.formula, actor)), `Managed component ${index} amount`);
         });
     }
     return true;

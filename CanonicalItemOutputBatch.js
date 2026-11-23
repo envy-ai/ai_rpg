@@ -24,14 +24,21 @@ class CanonicalItemOutputBatch {
             return { ...entry, name: entry.name.trim(), count, level,
                 itemOrScenery: String(entry.itemOrScenery || entry.thingType || 'item').trim().toLowerCase() };
         });
+        // Preserve supplied design/structural intent while keeping native placement host-owned.
+        const portableRoster = roster.filter(entry => entry.itemOrScenery === 'item');
+        const portableResolved = await session.resolveBatch(portableRoster.map(entry => ({
+            name: entry.name, description: entry.description, shortDescription: entry.shortDescription,
+            designIntent: entry.designIntent, count: entry.count, rarity: entry.rarity,
+            relativeLevel: entry.relativeLevel ?? 0, absoluteLevel: entry.level, itemOrScenery: 'item',
+            seed: entry
+        })));
+        let portableIndex = 0;
         const preparedEntries = [], resolvedEntries = [];
         for (const [index, entry] of roster.entries()) {
             session.assertCurrent();
             const portable = entry.itemOrScenery === 'item';
             if (!portable && entry.itemOrScenery !== 'scenery') throw new Error(`outputs[${index}].itemOrScenery must be item or scenery.`);
-            const resolved = portable ? await session.resolve({ name: entry.name, count: entry.count,
-                rarity: entry.rarity, relativeLevel: entry.relativeLevel ?? 0, absoluteLevel: entry.level,
-                itemOrScenery: 'item' }) : entry;
+            const resolved = portable ? portableResolved[portableIndex++] : entry;
             if (!resolved) throw new Error(`outputs[${index}] ${entry.name} has no canonical portable family; resolve the design before consuming inputs or registering outputs.`);
             session.assertCurrent();
             const units = portable && resolved.chargePool ? entry.count : 1;

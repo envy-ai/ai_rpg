@@ -208,7 +208,7 @@ test('base-context compact item lines render stack counts as a separate quantity
     assert.doesNotMatch(rendered, /Silver Key \(x2\)/);
 });
 
-test('base-context status effect XML includes effect names', () => {
+test('base-context preserves location status XML and uses compact actor and item status rows', () => {
     const promptEnv = createPromptEnv();
     const context = buildRenderContext();
     context.saveFileSaveVersion = 0;
@@ -232,8 +232,8 @@ test('base-context status effect XML includes effect names', () => {
     const rendered = promptEnv.render('base-context.xml.njk', context);
 
     assert.match(rendered, /<effect>\s*<name>Bleeding Wounds<\/name>\s*<description>Open cuts continue to bleed\.<\/description>/);
-    assert.match(rendered, /<effect>\s*<name>Shaken<\/name>\s*<description>Hands tremble after the ambush\.<\/description>/);
-    assert.match(rendered, /<effect>\s*<name>True North<\/name>\s*<description>The needle refuses to point anywhere else\.<\/description>/);
+    assert.match(rendered, /\* Shaken: Hands tremble after the ambush\./);
+    assert.match(rendered, /\* True North: The needle refuses to point anywhere else\./);
 });
 
 test('base-context inventory omits installed modules as standalone items', () => {

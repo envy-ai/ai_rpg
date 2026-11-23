@@ -33,7 +33,8 @@ function loadAuthor(responses) {
         formatGenerationPromptMessageForLog: message => `${message.role}: ${message.content}`, console
     };
     vm.createContext(context);
-    vm.runInContext(`${source.slice(parserStart, parserEnd)}\n${source.slice(start, end)}\nthis.author = authorStandardItemFamily;`, context);
+    const normalizerStart = source.indexOf('function normalizeRegisteredThingFieldValue('), normalizerEnd = source.indexOf('\nfunction getThingExtensionFieldInputsFromSource(', normalizerStart);
+    vm.runInContext(`${source.slice(normalizerStart, normalizerEnd)}\n${source.slice(parserStart, parserEnd)}\n${source.slice(start, end)}\nthis.author = authorStandardItemFamily;`, context);
     return { author: context.author, calls, logs };
 }
 
@@ -41,8 +42,8 @@ test('family authoring corrects nested schema error through one native retry wit
     Thing.clear(); ItemCatalogue.clear();
     const rarity = Thing.getAllRarityDefinitions()[0].key;
     const wrap = contents => `<itemFamily><minimumRarity>${rarity}</minimumRarity><maximumRarity>${rarity}</maximumRarity><variants><item>${contents}</item></variants></itemFamily>`;
-    const invalid = wrap('<description>A lamp.</description><unknownField>bad</unknownField>');
-    const valid = wrap('<description>A lamp.</description>');
+    const invalid = wrap('<description>A lamp.</description><shortDescription>A lamp.</shortDescription><unknownField>bad</unknownField>');
+    const valid = wrap('<description>A lamp.</description><shortDescription>A lamp.</shortDescription>');
     const h = loadAuthor([invalid, valid]);
     try {
         const result = await h.author({ name: 'Retry Lamp', rarity, seed: {}, context: {} });
@@ -62,12 +63,12 @@ test('family authoring retries a real registered module-slot violation and accep
     const loader = new ModLoader(path.join(__dirname, '..'), { config: { mods: { modules: { enabled: true } } } });
     const scope = loader.createModScope('modules', path.join(__dirname, '..', 'mods', 'modules'), {
         modExtensionRegistry: registry, things: new Map(), getCurrentPlayer: () => null, findActorByName: () => null,
-        getActiveSettingSnapshot: () => ({ modSettings: { modules: { displayLabel: 'Modules', itemLabel: 'Module', slotTypes: [{ id: 'core', label: 'Core', description: 'Core socket.' }] } } })
+        currentSetting: { modSettings: { modules: { displayLabel: 'Modules', itemLabel: 'Module', slotTypes: [{ id: 'core', label: 'Core', description: 'Core socket.' }] } } }
     }, { mod: {}, modConfig: {} });
     require('../mods/modules/mod.js').register(scope); Globals.modExtensionRegistry = registry;
     Thing.clear(); ItemCatalogue.clear();
     const rarity = Thing.getAllRarityDefinitions()[0].key;
-    const wrap = slot => `<itemFamily><minimumRarity>${rarity}</minimumRarity><maximumRarity>${rarity}</maximumRarity><variants><item><description>A device.</description>${slot}<moduleSlots><moduleSlot><type>core</type></moduleSlot></moduleSlots></item></variants></itemFamily>`;
+    const wrap = slot => `<itemFamily><minimumRarity>${rarity}</minimumRarity><maximumRarity>${rarity}</maximumRarity><variants><item><description>A device.</description><shortDescription>A device.</shortDescription>${slot}<moduleSlots><moduleSlot><type>core</type></moduleSlot></moduleSlots></item></variants></itemFamily>`;
     const invalid = wrap(''), valid = wrap('<slot>head</slot>');
     const h = loadAuthor([invalid, valid]);
     try {
@@ -77,4 +78,21 @@ test('family authoring retries a real registered module-slot violation and accep
         assert.match(h.calls[1].messages.at(-1).content, /slot|equippable/i);
         assert.equal(Thing.getAll().length, 0); assert.equal(ItemCatalogue.getFamilies().length, 0);
     } finally { Globals.modExtensionRegistry = previous; Thing.clear(); ItemCatalogue.clear(); }
+});
+
+test('family authoring retries a missing short description and preserves the corrected text', async () => {
+    Thing.clear(); ItemCatalogue.clear();
+    const rarity = Thing.getAllRarityDefinitions()[0].key;
+    const wrap = text => `<itemFamily><minimumRarity>${rarity}</minimumRarity><maximumRarity>${rarity}</maximumRarity><variants><item><description>An articulated lamp.</description>${text}</item></variants></itemFamily>`;
+    const invalid = wrap('<shortDescription> </shortDescription>'), valid = wrap('<shortDescription>Articulated task lamp.</shortDescription>');
+    const h = loadAuthor([invalid, valid]);
+    try {
+        const result = await h.author({ name: 'Task Lamp', rarity, seed: {}, context: {} });
+        assert.equal(result.variants[0].shortDescription, 'Articulated task lamp.');
+        assert.equal(h.calls.length, 2);
+        assert.equal(h.calls[1].messages.at(-2).content, invalid);
+        assert.match(h.calls[1].messages.at(-1).content, /shortDescription/i);
+        assert.equal(h.logs.length, 2);
+        assert.equal(Thing.getAll().length, 0);
+    } finally { Thing.clear(); ItemCatalogue.clear(); }
 });

@@ -208,7 +208,7 @@ test('mixed area outcomes pay normal costs once, while all misses pay the failur
     });
 });
 
-test('preflight rejects an unaffordable outcome without learning, charging, rolling, or installing candidates', async () => {
+test('unaffordable discovery is recorded without charging, rolling, or applying effects', async () => {
     await withWorld(async ({ actor, target1 }) => {
         actor.setHealth(4);
         const candidate = definition('technique-candidate', mechanics({
@@ -219,19 +219,89 @@ test('preflight rejects an unaffordable outcome without learning, charging, roll
             effects: [{ id: 'restore', kind: 'healing', amount: 2 }]
         }));
         let checks = 0;
-        await assert.rejects(TechniqueService.execute({
+        const request = {
             operationId: 'too-poor-attempt', turnId: 'turn-1', actor, candidate,
             candidateDiscipline: { id: 'discipline-test', name: 'Test Discipline', description: 'Test only.', publicAccess: true },
             acquisition: { definitionRevision: 1, provenance: { kind: 'discovery', reason: 'A qualified test discovery.' } },
             targetIds: [target1.id], origin: 'editor',
             prepareCheck: async () => { checks += 1; return { success: false }; }
-        }), /Insufficient health.*failure costs/);
+        };
+        const receipt = await TechniqueService.execute(request);
+        assert.equal(receipt.success, false);
+        assert.deepEqual(receipt.costs, []);
         assert.equal(checks, 0);
         assert.equal(actor.health, 4);
         assert.equal(actor.techniques.length, 0);
         assert.equal(TechniqueService.getDefinition(candidate.id), null);
-        assert.equal(TechniqueService.getReceipt('too-poor-attempt'), null);
+        assert.deepEqual(TechniqueService.getReceipt('too-poor-attempt'), receipt);
+        const saved = JSON.parse(JSON.stringify(TechniqueService.toJSON()));
+        const corrupt = JSON.parse(JSON.stringify(saved));
+        corrupt.receipts.find(entry => entry.operationId === 'too-poor-attempt').failure.resources[0].nextValue = 4;
+        assert.throws(() => TechniqueService.validateState(corrupt), /nextValue|bounds/);
+        TechniqueService.hydrate(saved);
+        assert.deepEqual(TechniqueService.getReceipt('too-poor-attempt'), receipt);
+        actor.setHealth(10);
+        assert.deepEqual(await TechniqueService.execute(request), receipt);
+        assert.equal(actor.health, 10);
+        assert.equal(checks, 0);
+        assert.equal(TechniqueService.getDefinition(candidate.id), null);
+        const { createPlayerTechniqueSession } = require('../PlayerTechniqueIntent.js');
+        const session = createPlayerTechniqueSession({ resolveActor: () => actor });
+        const referenceXml = `<resolutionPlan><technique><actor>${actor.name}</actor><intent>Recall the attempt.</intent><techniqueId>${candidate.id}</techniqueId><operationId>too-poor-attempt</operationId><targets><targetId>${target1.id}</targetId></targets></technique></resolutionPlan>`;
+        assert.equal(session.parsePlan(referenceXml, { checkpointId: 1 }).value[0].argumentsObject.operationId, 'too-poor-attempt');
+        const newSession = createPlayerTechniqueSession({ resolveActor: () => actor });
+        assert.throws(() => newSession.parsePlan(referenceXml.replace('<operationId>too-poor-attempt</operationId>', '<newAttempt>true</newAttempt>'), { checkpointId: 1 }), /unknown technique/i);
     });
+});
+
+test('insufficient mana records a single failed attempt and replay ignores later balances', async () => {
+    await withWorld(async ({ actor, target1, target2 }) => {
+        actor.setNeedBarValue('mana', 90);
+        actor.setHealth(10);
+        target1.setHealth(3);
+        target2.setHealth(3);
+        learn(actor, 'technique-mana-area-failure', mechanics({
+            target: 'area',
+            check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' },
+            costs: [
+                { resource: 'need', needId: 'mana', direction: 'decrease', amount: 65, perTarget: true },
+                { resource: 'health', amount: 1, perTarget: true }
+            ],
+            failureCosts: [{ resource: 'need', needId: 'mana', direction: 'decrease', amount: 1 }],
+            effects: [{ id: 'restore', kind: 'healing', amount: 2 }]
+        }));
+        actor.setNeedBarValue('mana', 0);
+        const available = TechniqueService.getAvailable(actor, { includeBlocked: true }).find(row => row.techniqueId === 'technique-mana-area-failure');
+        assert.equal(available.available, false);
+        actor.setNeedBarValue('mana', 90);
+        let checks = 0;
+        const request = { operationId: 'mana-area-failure', turnId: 'mana-failure-turn', actor,
+            techniqueId: 'technique-mana-area-failure', targetIds: [target1.id, target2.id],
+            prepareCheck: async () => { checks++; return { success: true }; } };
+        const receipt = await TechniqueService.execute(request);
+        assert.equal(receipt.committed, true);
+        assert.equal(receipt.success, false);
+        assert.equal(receipt.costOutcome, 'none');
+        assert.equal(receipt.failure.kind, 'insufficient_resources');
+        const mana = receipt.failure.resources.find(resource => resource.key === 'need:mana' && resource.costOutcome === 'normal');
+        assert.equal(mana.amount, 130);
+        assert.equal(mana.value, 90);
+        assert.deepEqual(receipt.costs, []);
+        assert.deepEqual(receipt.checks, []);
+        assert.deepEqual(receipt.effects, []);
+        assert.equal(actor.getNeedBarValue('mana'), 90);
+        assert.equal(actor.health, 10);
+        assert.equal(target1.health, 3);
+        assert.equal(target2.health, 3);
+        actor.setNeedBarValue('mana', 500);
+        assert.deepEqual(await TechniqueService.execute(request), receipt);
+        assert.equal(actor.getNeedBarValue('mana'), 500);
+        assert.equal(actor.health, 10);
+        assert.equal(target1.health, 3);
+        assert.equal(target2.health, 3);
+        assert.equal(checks, 0);
+        assert.equal(TechniqueService.getReceiptsForTurn('mana-failure-turn').length, 1);
+    }, { includeMana: true });
 });
 
 test('a qualified discovery learns on its first failed attempt; an unqualified discovery leaves no staged world state', async () => {
@@ -1214,6 +1284,7 @@ test('reused item family creates distinct Things and rebinds each technique gran
         let calls = 0;
         const service = new ItemReuseService({
             rarityDefinitions: [{ key: 'common', label: 'Common', prevalence: 1 }],
+            matchFamilies: async ({ requests }) => requests.map(({ candidates }) => ({ familyReference: candidates[0].reference })),
             authorFamily: async () => {
                 calls++;
                 return { name: 'Ward Focus', minimumRarity: 'common', maximumRarity: 'common', variants: [{
@@ -1255,7 +1326,10 @@ test('charge technique aggregates exact owned item costs, checks both outcomes, 
         assert.equal(receipt.costs[0].amount, 0.3);
         assert.deepEqual(await TechniqueService.execute(options), receipt);
         assert.equal(rolls, 1);
-        await assert.rejects(TechniqueService.execute({ ...options, operationId: 'cell-unaffordable' }), /insufficient/i);
+        const insufficient = await TechniqueService.execute({ ...options, operationId: 'cell-unaffordable' });
+        assert.equal(insufficient.success, false);
+        assert.deepEqual(insufficient.costs, []);
+        assert.equal(cell.chargePool.amount, 0);
         assert.equal(rolls, 1);
     });
 });
@@ -1976,4 +2050,93 @@ test('effectiveness assessment receives each effective damage type and exact tar
         assert.deepEqual(seen.map(row => [row.effect.id, row.check.damageType]), [['inherited', 'fire'], ['overridden', 'ice']]);
         assert.ok(seen.every(row => row.target.resistances === 'None' && row.target.vulnerabilities === ''));
     });
+});
+
+test('managed weapon recipe adds its compiled bonus to native weapon damage once and replays without another charge', async () => {
+    await withWorld(async ({ actor, target1 }) => {
+        actor.setLevel(1); actor.setSkillValue('Spellcasting', 0); actor.setAttribute('intelligence', 10);
+        const weapon = new Thing({ id: 'managed-weapon-blade', name: 'Powered Blade', description: 'A blade.', thingType: 'item', slot: 'weapon', chargePool: { mode: 'continuous', amount: 10, capacity: 10, unit: 'energy', costPerUse: 2 } });
+        actor.addInventoryItem(weapon); assert.equal(actor.equipItemInSlot(weapon, 'Right hand'), true);
+        const id = 'technique-managed-weapon';
+        TechniqueService.addDefinition(definition(id, { revision: 1, target: { kind: 'single' },
+            check: { kind: 'attack', skill: 'Spellcasting', attribute: 'intelligence', toughnessAttribute: 'strength' },
+            recipe: { recipeId: 'standard-damage', skillName: 'Spellcasting', attributeName: 'intelligence', resourceProfileId: 'mana', damageMode: 'weapon' } }), { actor, origin: 'automatic' });
+        TechniqueService.learn({ operationId: 'learn-managed-weapon', actor, techniqueId: id, provenance });
+        const effect = TechniqueService.getDefinition(id).revisions[0].effects[0];
+        assert.equal(effect.damageMode, 'weapon');
+        const evaluator = require('../public/js/formula-evaluator.js');
+        const bonus = evaluator.compile(effect.bonus.formula)(TechniqueFormulaVariables.resolve(effect.bonus.formula, actor));
+        let rolls = 0;
+        const request = { operationId: 'managed-weapon-use', turnId: 'managed-weapon-turn', actor, techniqueId: id, weaponItemId: weapon.id, targetIds: [target1.id], assessDamageEffectiveness: async () => [2],
+            prepareCheck: async () => { rolls++; return { success: true, damage: { weaponThingId: weapon.id, calculation: { unmitigatedDamage: 4, toughnessReduction: 2, damageEffectivenessMultiplier: 1 } } }; } };
+        const before = target1.health;
+        const receipt = await TechniqueService.execute(request);
+        const expected = Math.ceil((4 + bonus - 2) * 0.5);
+        assert.equal(receipt.effects[0].amount, expected);
+        assert.equal(target1.health, Math.max(0, before - expected));
+        assert.equal(weapon.chargePool.amount, 8);
+        assert.deepEqual(await TechniqueService.execute(request), receipt);
+        assert.equal(weapon.chargePool.amount, 8); assert.equal(rolls, 1);
+        const healthAfterHit = target1.health;
+        const missRequest = { ...request, operationId: 'managed-weapon-miss', turnId: 'managed-weapon-miss-turn', prepareCheck: async () => ({ success: false }) };
+        const miss = await TechniqueService.execute(missRequest);
+        assert.equal(target1.health, healthAfterHit);
+        assert.equal(weapon.chargePool.amount, 6);
+        assert.deepEqual(await TechniqueService.execute(missRequest), miss);
+        assert.equal(weapon.chargePool.amount, 6);
+    }, { includeMana: true, gearSlotsYaml: 'gear_slots:\n  weapon:\n    - Right hand\n    - Left hand\n' });
+});
+
+test('native equipped weapon eligibility agrees across prompt, availability and selection', async () => {
+    await withWorld(async ({ actor, target1 }) => {
+        const blade = new Thing({ id: 'eligible-hand', name: 'Hand Blade', description: 'A blade.', thingType: 'item', itemTypeDetail: 'Weapon', slot: 'hands', chargePool: { mode: 'continuous', amount: 10, capacity: 10, unit: 'energy', costPerUse: 2 } });
+        const glove = new Thing({ id: 'eligible-glove', name: 'Weapon Glove', description: 'A glove.', thingType: 'item', itemTypeDetail: 'Weapon', slot: 'gloves' });
+        const pen = new Thing({ id: 'eligible-tool', name: 'Glyph Pen', description: 'A pen.', thingType: 'item', itemTypeDetail: 'Tool', slot: 'accessory' });
+        const armor = new Thing({ id: 'ineligible-armor', name: 'Armor', description: 'Armor.', thingType: 'item', itemTypeDetail: 'Armor', slot: 'body' });
+        for (const item of [blade, glove, pen, armor]) actor.addInventoryItem(item);
+        for (const [item, slot] of [[blade, 'Right hand'], [blade, 'Left hand'], [glove, 'Right glove'], [pen, 'Accessory'], [armor, 'Body']]) assert.equal(actor.equipItemInSlot(item, slot), true);
+        const id = 'technique-eligible-equipment';
+        learn(actor, id, mechanics({ target: 'single', check: { kind: 'attack', skill: 'Strength', attribute: 'Strength', toughnessAttribute: 'Strength' }, effects: [{ id: 'strike', kind: 'damage', damageMode: 'weapon', multiplier: 1, bonus: 0 }] }));
+        const context = TechniqueService.getPromptContext([actor])[0];
+        assert.deepEqual(context.weaponItems.map(item => item.itemId).sort(), [blade.id, glove.id, pen.id].sort());
+        const app = express();
+        const actors = new Map([[actor.id, actor], [target1.id, target1]]);
+        registerTechniqueApiRoutes(app, { getCurrentPlayer: () => actor, getActors: () => actors, effectiveTechniqueLocation: () => 'fixture' });
+        const server = app.listen(0, '0.0.0.0');
+        await new Promise(resolve => server.once('listening', resolve));
+        try {
+            const response = await fetch(`http://0.0.0.0:${server.address().port}/api/techniques?actor=${actor.id}`);
+            assert.equal(response.status, 200);
+            assert.deepEqual((await response.json()).weaponItems, JSON.parse(JSON.stringify(context.weaponItems)));
+        } finally { await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+        const source = context.techniques.find(entry => entry.techniqueId === id).sources[0];
+        assert.equal(source.available, true);
+        assert.equal(source.requiresWeaponSelection, true);
+        pen.setHiddenDiscovery({ hiddenFromPlayer: true, discoveryDifficulty: 'Easy' });
+        assert.deepEqual(TechniqueService.getPromptContext([actor])[0].weaponItems.map(item => item.itemId).sort(), [blade.id, glove.id].sort());
+        pen.setHiddenDiscovery({ hiddenFromPlayer: false, discoveryDifficulty: null });
+        const request = { operationId: 'eligible-selection', turnId: 'eligible-turn', actor, techniqueId: id, targetIds: [target1.id], assessDamageEffectiveness: neutralEffectiveness, prepareCheck: async ({ weaponItemId }) => ({ success: true, damage: { weaponThingId: weaponItemId, calculation: { unmitigatedDamage: 4, toughnessReduction: 0, damageEffectivenessMultiplier: 1 } } }) };
+        await assert.rejects(TechniqueService.execute(request), /Multiple weapons.*weaponItemId/);
+        await assert.rejects(TechniqueService.execute({ ...request, weaponItemId: armor.id }), /not equipped/);
+        const receipt = await TechniqueService.execute({ ...request, weaponItemId: blade.id });
+        assert.equal(receipt.request.weaponItemId, blade.id);
+        assert.equal(blade.chargePool.amount, 8);
+        assert.deepEqual(await TechniqueService.execute({ ...request, weaponItemId: blade.id }), receipt);
+        assert.equal(blade.chargePool.amount, 8);
+        const stale = { ...request, operationId: 'eligible-stale', weaponItemId: blade.id, prepareCheck: async () => { blade.rarity = 'rare'; return { success: false }; } };
+        await assert.rejects(TechniqueService.execute(stale), /changed during preparation/);
+        assert.equal(blade.chargePool.amount, 8);
+        for (const item of [glove, pen]) {
+            const selected = await TechniqueService.execute({ ...request, operationId: `eligible-${item.id}`, weaponItemId: item.id });
+            assert.equal(selected.request.weaponItemId, item.id);
+        }
+        actor.unequipItemId(glove.id); actor.unequipItemId(pen.id);
+        const single = TechniqueService.getPromptContext([actor])[0];
+        assert.deepEqual(single.weaponItems.map(item => item.itemId), [blade.id]);
+        assert.notEqual(single.techniques.find(entry => entry.techniqueId === id).sources[0].requiresWeaponSelection, true);
+        let autoSelected;
+        await TechniqueService.execute({ ...request, operationId: 'eligible-dedup', prepareCheck: async ({ weaponItemId }) => { autoSelected = weaponItemId; return { success: false }; } });
+        assert.equal(autoSelected, blade.id);
+        assert.equal(blade.chargePool.amount, 6);
+    }, { gearSlotsYaml: 'gear_slots:\n  hands:\n    - Right hand\n    - Left hand\n  gloves:\n    - Right glove\n  accessory:\n    - Accessory\n  body:\n    - Body\n' });
 });

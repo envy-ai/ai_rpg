@@ -248,15 +248,15 @@ test('useTechnique awaits the real service and caches successful retries by muta
         }));
         learn(player, failure.id);
         const healthBeforeRejectedCall = player.health;
-        const rejected = await runtime.executeChatToolCall(toolCall('use-call-unaffordable', 'useTechnique', {
+        const failed = await runtime.executeChatToolCall(toolCall('use-call-unaffordable', 'useTechnique', {
             actor: player.name, techniqueId: failure.id, targetIds: [player.id], intent: 'Attempt an unaffordable technique.', newAttempt: true
         }), { resultCache: cache });
-        assert.equal(rejected.metadata.error, true);
-        assert.equal(rejected.metadata.code, 'tool_execution_error');
-        assert.match(rejected.metadata.message, /Insufficient health/);
-        assert.match(rejected.metadata.stack, /Insufficient health/);
+        assert.equal(failed.metadata.techniqueReceipt.success, false);
+        assert.equal(failed.metadata.techniqueReceipt.failure.kind, 'insufficient_resources');
+        assert.equal(failed.metadata.techniqueReceipt.costOutcome, 'none');
         assert.equal(player.health, healthBeforeRejectedCall);
-        assert.equal(TechniqueService.getReceipt('native-use-turn:use-call-unaffordable'), null);
+        assert.ok(TechniqueService.getReceipt('native-use-turn:use-call-unaffordable'));
+
     });
 });
 
@@ -338,7 +338,7 @@ test('standard player action corrects a prose-only escape after rejected discove
     }, { includeMana: true });
 });
 
-test('known technique attack shim retains its attempt lock after an unaffordable result and terminal prose', async () => {
+test('known technique attack shim settles an unaffordable attempt and accepts following prose', async () => {
     await withTechniqueWorld(async ({ player, target }) => {
         const definition = addDefinition('technique-shim-unaffordable', mechanics({
             costs: [{ resource: 'health', amount: 999 }],
@@ -373,21 +373,58 @@ test('known technique attack shim retains its attempt lock after an unaffordable
             resolveAttack: () => { ordinaryAttackCalls += 1; return { success: true, damage: 999 }; },
             responses: [
                 completion('', [call('recognized-shim-first')]),
-                completion('I use the healing technique.', []),
-                completion('', [call('recognized-shim-retry')]),
-                completion('The healing works.', [])
+                completion('I lack the energy to use the healing technique.', [])
             ]
         });
         const requestOptions = {
             messages: [{ role: 'user', content: 'Use the practiced healing technique.' }],
             tools: getChatToolDefinitions({ allowTechniqueExecution: true })
         };
-        await assert.rejects(runtime.runChatCompletionWithToolLoop({
+        const result = await runtime.runChatCompletionWithToolLoop({
             requestOptions, metadataLabel: 'player_action', techniqueSession: session
-        }), /insufficient health/i);
-        assert.equal(ordinaryAttackCalls, 0, 'a rejected known technique cannot be reinterpreted as ordinary attack damage');
-        assert.equal(player.health, initialHealth, 'the rejected attempt did not spend health or apply its effect');
-        assert.equal(TechniqueService.getReceiptsForTurn('shim-player-action').length, 0);
+        });
+        session.assertComplete();
+        assert.equal(runtime.completionOptions.length, 2);
+        assert.equal(ordinaryAttackCalls, 0);
+        assert.equal(player.health, initialHealth);
+        const receipts = TechniqueService.getReceiptsForTurn('shim-player-action');
+        assert.equal(receipts.length, 1);
+        assert.equal(receipts[0].failure.kind, 'insufficient_resources');
+        assert.match(result.response.data.choices[0].message.content, /lack the energy/);
+    });
+});
+
+test('known ability attack shim retains the rejected technique and never invokes ordinary attack', async () => {
+    await withTechniqueWorld(async world => {
+        const { player, target } = world;
+        const definition = addDefinition('shim-dead-target', mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' },
+            effects: [{ id: 'strike', kind: 'damage', amount: 2, damageMode: 'technique' }] }));
+        learn(player, definition.id); target.isDead = true; target.setHealth(0);
+        const health = player.health;
+        let ordinary = 0;
+        const session = createPlayerTechniqueSession({ resolveActor: byName([player, target]),
+            resolveAttackOperation: (name, args) => name === 'resolveAttack' && args.ability === definition.name
+                ? { actor: args.attacker, techniqueId: definition.id, sourceId: `learned:${definition.id}`, targetIds: [target.id], intent: args.intent } : null });
+        const args = { attacker: player.name, defender: target.name, attackerInfo: { attackSkill: 'Melee Combat', damageAttribute: 'Strength' },
+            defenderInfo: { evadeSkill: 'Dodge', deflectSkill: 'N/A' }, ability: definition.name, weapon: 'N/A',
+            circumstanceModifiers: { attackerCircumstanceModifier: [], defenderCircumstanceModifier: [] }, damageEffectiveness: 3, intent: 'Try the technique.' };
+        const runtime = createRuntime({ world, executeTechnique: async (operation, { operationId }) => {
+            const receipt = await TechniqueService.execute({ ...operation, actor: player, operationId, turnId: 'shim-reject', prepareCheck: () => { throw new Error('Must not roll'); } });
+            return toResult(receipt);
+        }, resolveAttack: () => { ordinary++; throw new Error('Must not invoke ordinary attack'); }, responses: [
+            completion('', [toolCall('shim-attempt', 'resolveAttack', args)]),
+            completion('', [toolCall('shim-reject', 'useTechnique', { reject: true })]),
+            completion('The technique fails.', [])
+        ] });
+        const result = await runtime.runChatCompletionWithToolLoop({ requestOptions: { messages: [{ role: 'user', content: 'Try the technique.' }], tools: getChatToolDefinitions({ allowTechniqueExecution: true }) }, metadataLabel: 'player_action', techniqueSession: session });
+        session.assertComplete();
+        const rejected = result.toolInvocations.find(invocation => invocation.metadata?.rejected);
+        assert.equal(rejected.metadata.techniqueId, definition.id);
+        assert.match(rejected.metadata.reason, /dead/i);
+        assert.equal(ordinary, 0);
+        assert.equal(player.health, health);
+        assert.equal(target.health, 0);
+        assert.equal(TechniqueService.getReceiptsForTurn('shim-reject').length, 0);
     });
 });
 
@@ -615,5 +652,43 @@ test('standard native tool loop reports ignored disabled technique and continues
         assert.doesNotMatch(cached.content, /already committed/i);
         assert.equal(player.health, before);
 
+    });
+});
+
+test('standard tool loop settles two separate dead-target attempts through explicit rejection', async () => {
+    await withTechniqueWorld(async world => {
+        const { player, target } = world;
+        const first = addDefinition('native-reject-first', mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' }, costs: [{ resource: 'health', amount: 1 }], effects: [{ id: 'hit', kind: 'damage', amount: 2, damageMode: 'technique' }] }));
+        const second = addDefinition('native-reject-second', mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' }, costs: [{ resource: 'health', amount: 1 }], effects: [{ id: 'hit', kind: 'damage', amount: 3, damageMode: 'technique' }] }));
+        learn(player, first.id); learn(player, second.id);
+        target.isDead = true; target.setHealth(0);
+        const health = player.health, known = JSON.stringify(player.techniques);
+        const source = require('node:fs').readFileSync(require.resolve('../api.js'), 'utf8');
+        const start = source.indexOf('        async function executeTechniqueOperation(');
+        const end = source.indexOf('        async function resolveTechniqueBeforeNarration(', start);
+        const prompt = require('../TechniquePrompt.js');
+        const execute = new Function('TechniqueService', 'resolveTechniqueActor', 'resolveTechniqueAttemptIdentity', 'ignoredTechniqueInvocation', 'receiptInvocation', 'withTechniqueDestinationContext', 'assertTechniqueTarget', 'prepareTechniqueCheck', 'prepareTechniqueTeleportDestinations', 'validateTechniquePreviewReferences', `${source.slice(start, end)}; return executeTechniqueOperation;`)(
+            TechniqueService, () => player, resolveTechniqueAttemptIdentity, prompt.ignoredTechniqueInvocation, receiptInvocation, value => value,
+            () => {}, () => { throw new Error('Must not roll'); }, options => TechniqueService.preview(options), () => {}
+        );
+        const session = createPlayerTechniqueSession({ resolveActor: byName([player, target]) });
+        const use = definition => ({ actor: player.name, techniqueId: definition.id, targetIds: [target.id], intent: 'Try the technique.' });
+        const runtime = createRuntime({ world, config: { ai: { max_tool_rounds: 7, retryAttempts: 2 } },
+            executeTechnique: (operation, options) => execute(operation, { ...options, turnId: 'native-reject-turn' }), responses: [
+                completion('', [toolCall('first-use', 'useTechnique', use(first))]),
+                completion('', [toolCall('first-reject', 'useTechnique', { reject: true })]),
+                completion('', [toolCall('second-use', 'useTechnique', use(second))]),
+                completion('', [toolCall('second-reject', 'useTechnique', { reject: true })]),
+                completion('Both attempts failed; I continue observing.', [])
+            ] });
+        const result = await runtime.runChatCompletionWithToolLoop({ requestOptions: { messages: [{ role: 'user', content: 'Try both techniques.' }], tools: getChatToolDefinitions({ allowTechniqueExecution: true }) }, metadataLabel: 'player_action', techniqueSession: session });
+        session.assertComplete();
+        const rejected = result.toolInvocations.filter(invocation => invocation.metadata?.rejected);
+        assert.deepEqual(rejected.map(invocation => invocation.metadata.techniqueId), [first.id, second.id]);
+        assert.ok(rejected.every(invocation => /dead/i.test(invocation.metadata.reason) && !invocation.metadata.techniqueReceipt));
+        assert.equal(TechniqueService.getReceiptsForTurn('native-reject-turn').length, 0);
+        assert.equal(player.health, health);
+        assert.equal(target.health, 0);
+        assert.equal(JSON.stringify(player.techniques), known);
     });
 });

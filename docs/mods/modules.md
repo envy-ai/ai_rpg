@@ -10,23 +10,23 @@
 - Runtime module labels and slot types read the live setting through the inherited `scope.currentSetting` accessor and `SettingInfo.getModSetting(...)`, avoiding full world-profile snapshots. An explicit `context.setting` still takes precedence and may be a live setting or a serialized prompt snapshot. Reads are uncached, so setting changes apply immediately to descriptions and validation.
 
 ## Thing Fields And Validation
-- `moduleSlots`: array of slot entries on equippable base items. Each entry requires `{ "type": "configured-slot-type" }`; an optional string `label` is display-only. When no label is present, display code uses the configured slot-type label or the raw type id.
+- `moduleSlots`: array of entries on equippable base items, one per slot. When exactly one slot type is configured, omit each entry's `type`; native parsing/storage fills its canonical ID. With multiple configured types, specify an exact configured ID. An optional string `label` is display-only.
 - `moduleType`: configured slot type for installable module items. Blank strings, `N/A`, `none`, and `null` are treated as not-a-module values.
 - `installedModuleIds`: non-empty unique installed module Thing ids on a base item.
 - `moduleInstalledOnItemId`: backlink from an installed module item to its base item.
 
-These fields are registered first-class Thing extension fields, serialize at top level, and are available through `Thing.getExtensionField(...)` / `Thing.setExtensionField(...)`. They are exposed to item XML prompts/parsing, `createThing`, `updateObjectFields`, and the item editor. Prompt/tool descriptions list the active configured slot types. `moduleSlots` supplies a structured `createThing` schema requiring only the `type` key and uses nested XML exclusively:
+These fields are registered first-class Thing extension fields, serialize at top level, and are available through `Thing.getExtensionField(...)` / `Thing.setExtensionField(...)`. They are exposed to item XML prompts/parsing, `createThing`, `updateObjectFields`, and the item editor. Prompt/tool descriptions list active configured IDs and distinguish the one/multiple-type rules. With one type, two slots may be requested as:
 
 ```xml
 <moduleSlots>
-  <moduleSlot>
-    <type>module</type>
-    <label>Optional display label</label>
-  </moduleSlot>
+  <moduleSlot/>
+  <moduleSlot><label>Optional display label</label></moduleSlot>
 </moduleSlots>
 ```
 
-`<type>` is required, `<label>` is optional, and an empty `<moduleSlots>` means `[]`. Text containing JSON or any unexpected child structure fails ordinary XML structural validation; there is no legacy JSON-text compatibility branch.
+An empty slot object/element means one slot, while empty `<moduleSlots/>` means zero slots. Omitted, self-closing, empty and whitespace-only `<type>` values infer the sole configured ID and persist explicitly. With multiple configured types, each slot must include `<type>exact_id</type>`. Populated unknown strings, display labels and nonstring values remain errors with the field/index and valid alternatives. The XML schema keeps type structurally optional for the one-type branch; semantic validation enforces the multiple-type branch. `moduleType` remains a separate explicit marker; ordinary items never become modules implicitly. Text containing JSON or unexpected collection structure still fails.
+
+The registered `normalizeValue` hook fills only the sole known type in object entries before candidate persistence. It preserves populated legacy IDs, malformed entries and ambiguous missing types during hydration for the existing read-only audit, while parsed and whole-Thing validation reject invalid new candidates. Existing populated labels and IDs are retained; no settings or save files are rewritten by this change.
 
 Validation rejects module slots on non-item or non-equippable Things, unknown slot types, malformed slot entries, malformed installed-id arrays, duplicate installed ids, and module items that also define module slots. Install/remove operations reject missing owners, missing stable ids, self-installation, equipped module items, already-installed modules, wrong requested slot types, full slots, missing inventory/location ownership, stale installed-module references, and legacy stacked base items that already carry installed-module links.
 
@@ -43,6 +43,7 @@ The mod also registers `ItemModuleSystem.validateItemModuleFields(...)` as a who
 - XML events `<moduleInstalled>` and `<moduleRemoved>` perform the same inventory-backed operations during event checks. Their raw payloads are parsed as JSON-shaped registered XML event payloads.
 - Thing context actions `modules:install-module` and `modules:remove-module` run through `POST /api/mod-thing-context-actions/:actionId`. Action payloads use `baseItemId`, `moduleItemId`, `slotType`, `baseItemSource`, and `moduleItemSource` to resolve player inventory, NPC inventory, and loose current-location items. The response returns the updated actor (serialized with its fresh inventory), and the client re-renders the open inventory modal in place for that actor — player or NPC — via `refreshAfterModThingContextAction()`, so an installed or removed module is reflected without a manual inventory refresh. (The player inventory view reuses the NPC inventory modal, so both cases share the same re-render path.) A successful direct install also returns a durable `module-install` assistant entry such as `Avery installs Smartlink into Pulse Rifle.`; the browser refreshes both Adventure chat and Story Tools, and the entry remains eligible for base-context history. Chat-tool and XML-event installs intentionally do not create this direct-UI entry.
 - The base-context contributor exposes the active module labels and slot types under `modContext`. The actor-status contributor exposes installed-module summaries in actor prompt/client status sections.
+- Module base context is escaped nested `<moduleSystem>` XML, including configured slot IDs, rather than a JavaScript object string. Family-v3 authoring reuses the native registered-field renderer, so its variants receive the same module vocabulary and single-type omission rule as ordinary item generation. Generator descriptors omit the known type child only for prompts; parser/schema descriptors still accept explicit typed entries. Fixed-name family authoring continues to omit world-wide module-count balancing instructions.
 - A Thing-prompt contributor (`scope.registerThingPromptContributor`) makes every item that is output in full in base context also list the modules installed in it. `ItemModuleSystem.getInstalledModulesPromptXml(baseItem, { resolveThing })` resolves the item's `installedModuleIds` to their module items (by id, so it works in any inventory or location) and returns an `<installedModules>` XML block that `mapItemContext()` embeds as `item.modPromptXml` inside the full `<item>` output. Installed module items remain hidden from standalone inventory listings; they appear only nested inside their base item.
 
 ## UI

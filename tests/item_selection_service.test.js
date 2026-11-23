@@ -36,3 +36,21 @@ test('explicit legacy allowance selects ranked records first and preflights the 
     assert.throws(() => resolve({ items, name: 'Café Lamp', quantity: 4, allowUnrankedLegacy: true }), /only 3/i);
     assert.deepEqual(items, before);
 });
+
+test('reference selects exact instance first or matching family with tier ordering and constraints', () => {
+    const items = [
+        make('low', 'common', 2, 2, { metadata: { itemFamilyId: 'itemfamily_1' } }),
+        make('high', 'rare', 3, 3, { metadata: { itemFamilyId: 'itemfamily_1' } }),
+        make('other', 'common', 1, 5, { metadata: { itemFamilyId: 'itemfamily_2' } }),
+        make('itemfamily_1', 'rare', 5, 1, { metadata: { itemFamilyId: 'itemfamily_2' } })
+    ];
+    assert.deepEqual(resolve({ items, reference: 'itemfamily_1', quantity: 1 }), [{ thingId: 'itemfamily_1', count: 1 }]);
+    const noCollision = items.filter(item => item.id !== 'itemfamily_1');
+    assert.deepEqual(resolve({ items: noCollision, reference: 'itemfamily_1', quantity: 4 }), [
+        { thingId: 'low', count: 2 }, { thingId: 'high', count: 2 }
+    ]);
+    assert.deepEqual(resolve({ items: noCollision, reference: 'itemfamily_1', rarity: 'rare', level: 3, quantity: 2 }), [{ thingId: 'high', count: 2 }]);
+    assert.deepEqual(resolve({ items: noCollision, reference: 'high', quantity: 1 }), [{ thingId: 'high', count: 1 }]);
+    assert.throws(() => resolve({ items: noCollision, reference: 'itemfamily_1', rarity: 'common', quantity: 3 }), /only 2/i);
+    assert.deepEqual(resolve({ items: noCollision, reference: 'Café Lamp', quantity: 1 }), [{ thingId: 'other', count: 1 }]);
+});

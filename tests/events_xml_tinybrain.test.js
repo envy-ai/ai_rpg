@@ -1658,12 +1658,16 @@ test('combined TinyBrain events retain one transcript through need-bar correctio
             return eventCalls === 1 ? '<events><currency><amount>7</amount></currency></events>' : '<done/>';
         };
         Events.initialize({ promptEnv: createEventsPromptEnv(), parseXMLTemplate,
-            prepareBasePromptContext: async () => ({ ...buildBaseRenderContext({}), needBarDefinitions: [{ id: 'stamina', name: 'Stamina', description: 'Energy.', increases: { small: [], medium: [], large: [], fill: [] }, decreases: { small: ['exertion'], medium: [], large: [], empty: [] } }], npcs: [], party: [], currentLocation: { name: 'Test Location' }, regionContext: { name: 'Test Region' }, characterName: 'Wanderer', experiencePointValues: [], config: Globals.config }),
+            prepareBasePromptContext: async () => ({ ...buildBaseRenderContext({}), techniqueSummaries: { char_deleted_rats: [] }, needBarDefinitions: [{ id: 'stamina', name: 'Stamina', description: 'Energy.', increases: { small: [], medium: [], large: [], fill: [] }, decreases: { small: ['exertion'], medium: [], large: [], empty: [] } }], npcs: [], party: [], currentLocation: { name: 'Test Location' }, regionContext: { name: 'Test Region' }, characterName: 'Wanderer', experiencePointValues: [], config: Globals.config }),
             Location: { get: () => null }, findRegionByLocationId: () => null, findActorByName: name => name === player.name ? player : null, getCurrentPlayer: () => player, getConfig: () => Globals.config });
         const result = await Events.runEventChecks({ textToCheck: 'Wanderer finds seven coins and exerts himself.', suppressHousekeeping: true });
         const needRequests = requests.filter(request => request.label === 'need_bar_event_checks');
         assert.equal(needRequests.length, 3, 'planning plus one rejected and one corrected characters response');
         assert.equal(charactersCalls, 2);
+        const planningPrompt = needRequests[0].messages.at(-1).content;
+        assert.match(planningPrompt, /Markdown outline[\s\S]*\* Character name[\s\S]*\* Need bar:/);
+        assert.match(planningPrompt, /If no need bars change, write exactly N\/A/);
+        assert.match(needRequests[1].messages.at(-1).content, /Output only one `<characters>/);
         const conversation = needRequests[1].messages;
         assert.ok(conversation.some(message => /<currency><amount>7<\/amount><\/currency>/.test(message.content)), 'accepted event is retained in the need-bar conversation');
         assert.ok(conversation.some(message => message.content === answers[0]), 'accepted need-bar planning is retained');

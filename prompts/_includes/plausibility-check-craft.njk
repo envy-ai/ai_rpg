@@ -90,6 +90,9 @@ Step 2: If the action is plausible, make a list of any player abilities that are
 
 Step 3: If the action is plausible, determine the outputted item(s) for a normal (non-critical) success. Use the following XML structure for each item, filling in all fields appropriately:
 
+{% if canonicalItemFamiliesV3 and itemFamilySimilarityV4 and craftTargetType != 'scenery' %}{% include "_includes/item-proposal-novelty-guidance.njk" %}
+{% endif %}
+
 <craftingResults>
   <result>
     <level>success</level>
@@ -113,7 +116,7 @@ Step 3: If the action is plausible, determine the outputted item(s) for a normal
     </itemsConsumed>
     <itemsCrafted>
     <!-- XML describing the physical crafted item. A success would produce an item the same quality/rarity/level as the highest level ingredient and be just fine for its intended use. If two or more items are the same level, the resulting item should be the highest quality/rarity among them. -->
-    {% if canonicalItemFamiliesV3 and craftTargetType != 'scenery' %}{% include "_includes/craft-portable-output-v3.njk" %}{% else %}{% include "_includes/item.njk" %}{% endif %}
+    {% if canonicalItemFamiliesV3 and craftTargetType != 'scenery' %}{% if itemFamilySimilarityV4 %}{% include "_includes/craft-portable-output-v4.njk" %}{% else %}{% include "_includes/craft-portable-output-v3.njk" %}{% endif %}{% else %}{% include "_includes/item.njk" %}{% endif %}
     <item> ... additional item XML, if applicable ... </item>
     </itemsCrafted>
     <timeTaken><!-- Estimate how long the crafting attempt takes. Use one of: HH:MM (duration), integer minutes (e.g., 15), or explicit units like "2 hours", "2.5 hours", "45 minutes", "1 day, 2 hours". If no time has passed, answer 0. --></timeTaken>

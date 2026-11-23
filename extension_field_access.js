@@ -54,7 +54,7 @@ function createExtensionFieldAccess({ entityType, label }) {
         return JSON.parse(JSON.stringify(value));
     }
 
-    function normalizeValue(field, value) {
+    function normalizeTypeValue(field, value) {
         if (value === undefined || value === null) {
             return value;
         }
@@ -93,6 +93,14 @@ function createExtensionFieldAccess({ entityType, label }) {
             default:
                 throw new Error(`${label} extension field "${field.fieldName}" has unsupported type "${field.type}".`);
         }
+    }
+
+    function normalizeValue(field, value) {
+        const normalized = normalizeTypeValue(field, value);
+        if (normalized === undefined || normalized === null || typeof field.normalizeValue !== 'function') return normalized;
+        const result = field.normalizeValue(cloneValue(normalized), { entityType, fieldName: field.fieldName });
+        if (result && typeof result.then === 'function') throw new TypeError(`${label} extension field "${field.fieldName}" normalizer must be synchronous.`);
+        return cloneValue(normalizeTypeValue(field, result));
     }
 
     function shouldStoreValue(value) {

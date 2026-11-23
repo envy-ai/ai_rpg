@@ -75,3 +75,18 @@ drafts, checks and tool outcomes are not replayed when this decision retries.
 Shared field errors distinguish missing, duplicate, empty and unexpected fields and give the specific repair. See the [18-family validation audit](../superpowers/plans/2026-11-01-tinybrain-validation-guidance.md) for the reviewed checkpoint and final-parser boundaries.
 
 Staged WYWA and scheduled-interruption invariant failures also identify the differing XML path and ask the model to restore the accepted field/block. The comparison and accepted-value rules are unchanged; locating the difference only improves rejected-response feedback.
+
+`parsePlayerActionVehicleDestination` anchors canonical fixed-route location
+identity after exact name/ID identification. A rejected region spelling can be
+corrected for that same stop; changing to another stop remains rejected. Without
+interactive recovery, an unrecognized off-route request retains its separate
+intent anchor. Ambiguous route identity still requires correction; no fuzzy
+matching or alternate-stop substitution is added.
+
+`parseContainerPermanentlyOpened(response, check)` parses the current yes/no
+judgment against the server-supplied `check.metadata.actionResolution.success`.
+A failed check cannot accept yes, and missing authoritative result metadata is
+a fatal host error. The checked-container template omits this question entirely
+when the known check failed, deriving false without rerolling. Successful attempts
+retain a local permanence judgment; terminal assembly retains its defensive
+consistency check.

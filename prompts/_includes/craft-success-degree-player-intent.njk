@@ -1,0 +1,7 @@
+{% if craftingNotes and craftingNotes | trim %}
+Player's original notes: "{{ craftingNotes | xmlText }}"
+{% endif %}
+Keep the player's original goal and constraints when adjusting the outcome for this degree, including on failures.
+{% if mode == 'craft' %}
+Tools, containers, and other inputs the player explicitly wants to keep must remain unconsumed, even if selected. Omit them from &lt;itemsConsumed&gt; and preserve them in any additional effects. Instructions to consume all materials refer only to selected inputs intended to be used up.
+{% endif %}

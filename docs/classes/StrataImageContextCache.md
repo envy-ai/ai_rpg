@@ -43,6 +43,26 @@ render/GPU/runtime errors. Cache persistence errors are visible recoverable diag
 Restoration neither reacquires the gate nor starts a model. A manually
 switched-off model retains the existing render-only path.
 
+`LLMClient` waits for that same native lifecycle admission before checking held
+Strata provenance. An independent request queued while another protected owner
+is restoring its snapshot must observe the restored canonical session, rather
+than mistake the owner's temporary side conversation for lost cache state.
+Shared-to-exclusive admission rereads the session after waiting. A protected
+workflow that began without a canonical session can save one established by a
+later child before displacing it. Snapshot validation, runtime ownership checks
+and genuine cache diagnostics remain unchanged; no live instrumentation or
+additional polling is required.
+
+Validated native continuations may resume their own partial canonical or no-base
+request under that same protected owner. Live branch and XML-repetition
+corrections, clean token batches, explicit streaming-capability switches and
+bounded local response corrections retain their existing validation and retry
+budgets. The continuation receipt requires unchanged world runtime, endpoint,
+model and system/tool/template compatibility and is replaced at the next
+dispatch. Genuine failed transports and unrelated requests retain their
+provenance diagnostics. This permission never marks a partial session as
+canonical or changes an outer workflow's verified SAVE/RESTORE receipt.
+
 The client uses root `POST /slots/0?action=save|restore` with `{filename}` and the
 captured effective headers. Reverse-proxy prefixes are preserved. Before each
 operation it verifies managed owner/instance/host/API start identity and the

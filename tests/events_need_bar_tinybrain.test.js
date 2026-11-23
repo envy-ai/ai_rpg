@@ -94,6 +94,8 @@ test('need-bar TinyBrain retries semantic parser failures only at characters pha
         const charactersPrompt = requests[1].at(-1).content;
         assert.match(planningPrompt, /Planning phase:/);
         assert.match(planningPrompt, /Do not write XML yet/);
+        assert.match(planningPrompt, /Markdown outline[\s\S]*\* Character name[\s\S]*\* Need bar:/);
+        assert.match(planningPrompt, /If no need bars change, write exactly N\/A/);
         assert.doesNotMatch(planningPrompt, /Characters phase:/);
         assert.match(charactersPrompt, /Characters phase:/);
         assert.match(charactersPrompt, /Output only one `<characters>/);

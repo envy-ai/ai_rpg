@@ -30,14 +30,15 @@ async function inspectWithPromptAwareDeadline(inspect, { hasActivePrompts, timeo
 }
 
 class ManagedLocalLlmController {
-    constructor({ resolveConfiguration, inspect, start, stop, withExclusiveModelLifecycle, isPresent = () => false, desiredOn = true }) {
+    constructor({ resolveConfiguration, inspect, start, stop, withExclusiveModelLifecycle, isPresent = () => false, desiredOn = true, observeWhileOff = false }) {
         for (const callback of [resolveConfiguration, inspect, start, stop, withExclusiveModelLifecycle]) {
             if (typeof callback !== 'function') throw new TypeError('Managed local LLM controller requires lifecycle callbacks.');
         }
         Object.assign(this, { resolveConfiguration, inspect, start, stop, withExclusiveModelLifecycle, isPresent });
         if (typeof desiredOn !== 'boolean') throw new TypeError('Managed local LLM initial desiredOn must be a boolean.');
         this.desiredOn = desiredOn;
-        this.confirmedOff = !desiredOn;
+        this.observeWhileOff = observeWhileOff;
+        this.confirmedOff = !desiredOn && !observeWhileOff;
         this.phase = null;
         // Explicit transition failures require explicit successful recovery.
         this.error = null;
@@ -53,10 +54,10 @@ class ManagedLocalLlmController {
     snapshot(state = null) {
         const configuration = this.resolveConfiguration();
         const inspectionApplies = configuration && !this.phase && !this.activityActive
-            && !(this.confirmedOff && !this.desiredOn);
+            && !this.#skipOffInspection();
         const error = this.error || (inspectionApplies ? this.inspectionError : null);
         const resolvedState = state || this.phase || (error ? 'error' : 'off');
-        const nextEnabled = resolvedState === 'error'
+        const nextEnabled = resolvedState === 'error' && (this.error || this.desiredOn)
             ? this.desiredOn && !this.isPresent()
             : !this.desiredOn;
         return { configured: Boolean(configuration), kind: configuration?.kind || null, desiredOn: this.desiredOn,
@@ -74,7 +75,7 @@ class ManagedLocalLlmController {
     async getStatus() {
         if (!this.isConfigured() || this.phase) return this.snapshot();
         if (this.error) return this.snapshot('error');
-        if (this.confirmedOff && !this.desiredOn) return this.snapshot('off');
+        if (this.#skipOffInspection()) return this.snapshot('off');
         if (this.activityActive) return this.snapshot('waiting');
         if (this.statusInspection?.revision === this.revision) return this.statusInspection.promise;
         const inspection = { revision: this.revision, promise: null };
@@ -84,11 +85,18 @@ class ManagedLocalLlmController {
         });
         return inspection.promise;
     }
+    #skipOffInspection() { return this.confirmedOff && !this.desiredOn && !this.observeWhileOff; }
     async #inspectStatus(observedRevision) {
         try {
             const running = await this.inspect();
             if (observedRevision !== this.revision) return this.getStatus();
             if (this.phase || this.activityActive) return this.snapshot(this.phase || 'waiting');
+            if (running === 'waiting') {
+                this.confirmedOff = false;
+                this.inspectionError = null;
+                return this.snapshot('waiting');
+            }
+            if (this.observeWhileOff) this.confirmedOff = !running;
             if (!running && this.desiredOn) throw new Error('The managed local LLM exited or is unavailable. Turn it on to restart it.');
             this.inspectionError = null;
             return this.snapshot(running ? 'running' : 'off');

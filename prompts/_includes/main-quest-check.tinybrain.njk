@@ -45,6 +45,8 @@ Return XML only:
 {% endif %}
 
 Step 4. Optionally update the opposition's pressure. Leave fields empty for no change.
+{% if mainQuestPressureEnabled %}For a new deadline, give a positive duration, describe the event, and use the exact name or ID of an existing location and its region from the world outline. Leave all four deadline fields empty to keep the current schedule.
+{% endif %}
 Return XML only:
 <mainQuestPressure>
   <playerFacingText></playerFacingText>

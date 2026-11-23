@@ -4,7 +4,7 @@ const { createBaseContextProjection } = require('../BaseContextProjection.js');
 const TurnPromptContext = require('../TurnPromptContext.js');
 const { createPromptEnv, buildBaseRenderContext } = require('./helpers/baseContextFixtures.js');
 
-function fixture() {
+function fixture(projectionOptions = {}) {
     const actor = { id: 'npc_1', name: 'Ada', description: 'A scout.', class: 'Ranger', race: 'Human',
         personality: { type: 'Calm', traits: 'Alert', goals: [], notes: '' }, isDead: false, inventory: [],
         statusEffects: [], skills: [], abilities: [], needs: [], relationships: [], selectedImportantMemories: [] };
@@ -15,7 +15,7 @@ function fixture() {
     const env = createPromptEnv();
     require('../nunjucks_filters.js').addItemContextFilter(env);
     const projection = createBaseContextProjection({ promptEnv: env, context, resolveTaskScope: () => { throw new Error('Unexpected task-scope resolution'); },
-        resolveTarget: ({ projection: kind, id }) => targets.get(`${kind}:${id}`) });
+        resolveTarget: ({ projection: kind, id }) => targets.get(`${kind}:${id}`), ...projectionOptions });
     return { actor, context, env, projection, targets };
 }
 
@@ -67,17 +67,22 @@ test('mod status entry edit emits changed fields without sibling or unchanged de
     assert.match(update, /remove/);
 });
 
-test('actor status duration change emits only its native identity and changed duration', () => {
+test('actor status journal ignores duration and emits only added and removed compact rows', () => {
     const { actor, projection } = fixture();
     actor.statusEffects = [{ name: 'Blessed', description: 'A durable blessing.', duration: 5 }, { name: 'Hidden', description: 'Other effect.', duration: 3 }];
     const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
     owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    const change = operationId => owner.append({ runtimeGeneration: 'world_1', operationId, operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'statusEffects', value: [] }] }] });
     actor.statusEffects[0].duration = 4;
-    owner.append({ runtimeGeneration: 'world_1', operationId: 'status-duration', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'statusEffects', value: [] }] }] });
+    assert.equal(change('status-duration').disposition, 'unchanged');
+    actor.statusEffects = [actor.statusEffects[0], { name: 'Haste', description: 'Moves swiftly.', duration: 8 }];
+    change('status-replace');
     const update = owner.compose().generationPrefix;
-    assert.match(update, /Blessed/);
-    assert.match(update, /<duration>4<\/duration>/);
-    assert.doesNotMatch(update, /A durable blessing|Other effect|Hidden/);
+    assert.match(update, /Haste/);
+    assert.match(update, /Moves swiftly\./);
+    assert.match(update, /Hidden/);
+    assert.match(update, /remove/i);
+    assert.doesNotMatch(update, /Blessed|A durable blessing|Other effect|<duration>/);
 });
 
 test('quest objective flag edit emits only the changed native objective row', () => {
@@ -239,6 +244,24 @@ test('compact container child count change omits unchanged sibling contents', ()
     const update = owner.compose().generationPrefix;
     assert.match(update, /child_1|Key/);
     assert.doesNotMatch(update, /child_2|Gem/);
+});
+
+test('compact container child status update does not repeat sibling statuses', () => {
+    const { context, env, projection, targets } = fixture();
+    env.addGlobal('canonicalItemFamiliesV3', true);
+    const player = context.currentPlayer; player.id = 'player_1';
+    const child = (id, name, status) => ({ id, name, count: 1, value: 1, rarity: 'Common', level: 1,
+        description: `${name} detail.`, shortDescription: `${name} summary.`, statusEffects: [{ name: status, description: `${status} description.`, duration: 4 }] });
+    const first = child('child_1', 'Key', 'Glowing'), second = child('child_2', 'Gem', 'Cursed');
+    const container = { ...child('chest_1', 'Chest', 'Locked'), isContainer: true, containerContents: [first, second] };
+    player.inventory = [container]; targets.set('actor:player_1', { id: 'player_1', scope: 'player', dto: player });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    first.statusEffects = [{ name: 'Burning', description: 'Hot to touch.', duration: 3 }];
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'container-status', operationVersion: '1', changes: [{ type: 'entity', projection: 'actor', id: 'player_1', set: [{ path: 'inventory', value: [] }] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /Burning/); assert.match(update, /Hot to touch/); assert.match(update, /Glowing/);
+    assert.doesNotMatch(update, /Cursed|Locked|Gem/);
 });
 
 test('compact item module change emits only changed module identity', () => {
@@ -648,6 +671,36 @@ test('default task refresh acquires current native player and conditions while r
     assert.equal(refreshed.sharedLocationScope, shared);
     assert.equal(refreshed.nativeHistoryProjection, history);
     assert.equal(context.currentPlayer.name, 'Tester');
+});
+
+test('frozen task refresh suppresses the live scene override but retains remote and historical scenes', () => {
+    const { context, env } = fixture();
+    const origin = context.currentLocation;
+    const destination = { id: 'location_2', name: 'Market', description: 'Busy stalls.', statusEffects: [], exits: [], items: [] };
+    const locations = new Map([[origin.id, origin], [destination.id, destination]]);
+    context.sharedLocationScope = { regionContext: context.currentRegion, currentLocation: origin, npcs: context.npcs, itemsInScene: [] };
+    context.frozenBaseContext = { systemPrompt: 'Frozen system.', generationPrefix:
+        'Frozen shared.\n<contextUpdate><status>Lantern lit.</status></contextUpdate>\n[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]' };
+    const projection = createBaseContextProjection({ promptEnv: env, context,
+        resolveTarget: ({ projection: kind }) => ({ dto: kind === 'actor' ? context.currentPlayer : kind === 'world' ? context.worldTime : { properties: [] } }),
+        resolveTaskScope: override => ({ regionContext: context.currentRegion,
+            locationContext: locations.get((override || context.Globals.location).id), npcs: [], itemsInScene: [], techniqueSummaries: {} }) });
+    const renderTask = override => env.render('base-context.xml.njk', projection.refreshTaskContext(context,
+        override ? { locationOverride: override } : {}));
+    const marker = '[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]';
+    const assertNoTaskLocation = output => {
+        assert.match(output, /<contextUpdate><status>Lantern lit\.<\/status><\/contextUpdate>/);
+        assert.doesNotMatch(output.slice(output.indexOf(marker)), /<taskLocation>/);
+    };
+
+    origin.statusEffects = [{ name: 'Illuminated', description: 'Lantern lit.' }];
+    assertNoTaskLocation(renderTask());
+    assertNoTaskLocation(renderTask({ id: origin.id }));
+    assert.match(renderTask({ id: destination.id }).split(marker)[1], /<taskLocation>[\s\S]*Market[\s\S]*Busy stalls\./);
+
+    context.Globals.location = { id: destination.id };
+    assertNoTaskLocation(renderTask({ id: destination.id }));
+    assert.match(renderTask({ id: origin.id }).split(marker)[1], /<taskLocation>[\s\S]*Docks[\s\S]*Lantern lit\./);
 });
 
 test('full v3 item count delta retains its native XML component without replaying unrelated description', () => {
@@ -1124,4 +1177,154 @@ test('item update followed by parent inventory refresh does not repeat known qua
     assert.match(delta, /Equipped to hand/);
     assert.doesNotMatch(delta, /Points north/);
     assert.equal((delta.match(/quantity 2/g) || []).length, 1);
+});
+
+for (const saveVersion of [0, 1]) {
+    test(`item active status journal uses concise changes and ignores duration in mode ${saveVersion}`, () => {
+        const { context, env, projection, targets } = fixture();
+        env.addGlobal('canonicalItemFamiliesV3', true);
+        context.Globals.saveFileSaveVersion = saveVersion;
+        const item = { id: 'status_item', name: 'Lamp', count: 1, value: 3, rarity: 'Common', level: 1,
+            description: 'A lamp.', shortDescription: 'Lamp.', statusEffects: [
+                { name: 'Lit', description: 'Glows warmly.', duration: 4 },
+                { name: 'Wet', description: 'Damp.', duration: 2 }
+            ] };
+        context.currentPlayer.inventory.push(item);
+        targets.set('item:status_item', { id: item.id, scope: 'holder:player_1', dto: item });
+        const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+        owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+        const change = operationId => owner.append({ runtimeGeneration: 'world_1', operationId, operationVersion: '1', changes: [{
+            type: 'entity', projection: 'item', id: item.id, set: [{ path: 'statusEffects', value: [] }]
+        }] });
+        item.statusEffects[0].duration = 3;
+        assert.equal(change('item-status-duration').disposition, 'unchanged');
+        item.statusEffects = [item.statusEffects[0], { name: 'Cursed', description: 'Hums ominously.', duration: 9 }];
+        change('item-status-replace');
+        const update = owner.compose().generationPrefix;
+        assert.match(update, /Cursed/); assert.match(update, /Hums ominously\./);
+        assert.match(update, /Wet/); assert.match(update, /remove/i);
+        assert.doesNotMatch(update, /Lit|Glows warmly|Damp\.|<duration>/);
+    });
+}
+
+test('frozen family summary publishes selected exact holder details once in journal', () => {
+    const { context, env, projection } = fixture();
+    context.itemFamilySummaryOnly = true;
+    context.Globals.saveFileSaveVersion = 1;
+    env.addGlobal('canonicalItemFamiliesV3', true);
+    context.currentPlayer.inventory = [
+        { id: 'lamp_1', name: 'Lamp', itemFamilyId: 'itemfamily_1', count: 2, rarity: 'common', level: 2, shortDescription: 'Light.', statusEffects: [] },
+        { id: 'other_1', name: 'Key', itemFamilyId: 'itemfamily_2', count: 1, rarity: 'common', level: 1, shortDescription: 'Opens.', statusEffects: [] }
+    ];
+    const frozen = env.render('base-context.xml.njk', context);
+    assert.match(frozen, /itemfamily_1/); assert.doesNotMatch(frozen, /lamp_1/);
+    assert.deepEqual(projection.prepareActionItemSelection('Find a lamp').familyIds, ['itemfamily_1', 'itemfamily_2']);
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    const change = { runtimeGeneration: 'world_1', operationId: 'item-lookup', operationVersion: '1', changes: [{ type: 'item-details', familyIds: ['itemfamily_1'] }] };
+    assert.equal(owner.append(change).disposition, 'appended');
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /lamp_1/); assert.match(update, /Tester&#39;s inventory|Tester&apos;s inventory|Tester.s inventory/);
+    assert.doesNotMatch(update, /other_1|itemfamily_2/);
+    assert.equal(owner.append(change).disposition, 'duplicate');
+});
+
+
+test('remote-only action family can be selected and expanded in the frozen journal', async () => {
+    const remoteItem = { id: 'remote_key', name: 'Key', itemFamilyId: 'itemfamily_remote', count: 1, rarity: 'common', level: 1, shortDescription: 'A brass key.', statusEffects: [] };
+    const { context, env, projection } = fixture({ findRemoteActionItemFamilies: () => [
+        { locationId: 'house', locationName: "Bob's house", holder: 'Shelf', item: remoteItem }
+    ] });
+    context.itemFamilySummaryOnly = true; context.Globals.saveFileSaveVersion = 1;
+    env.addGlobal('canonicalItemFamiliesV3', true);
+    const result = await projection.prepareActionItemSelection('Find the brass key');
+    assert.ok(result.familyIds.includes('itemfamily_remote'));
+    assert.match(result.remoteLines, /itemfamily_remote/); assert.match(result.remoteLines, /Location: Bob/);
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.' }, baselineCoverage: projection.captureBaseline() });
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'remote-lookup', operationVersion: '1', changes: [{ type: 'item-details', familyIds: ['itemfamily_remote'] }] });
+    const update = owner.compose().generationPrefix;
+    assert.match(update, /remote_key/); assert.match(update, /Location: Bob/); assert.match(update, /A brass key/);
+});
+
+test('placed generated Thing publishes without a turn epoch and leaves no pending retry', async () => {
+    const ContextEntityReadiness = require('../ContextEntityReadiness.js');
+    const { context, projection, targets } = fixture();
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    const dispositions = [];
+    const readiness = new ContextEntityReadiness({ getOwner: () => owner, isEnabled: () => true,
+        resolveScope: (kind, id) => projection.resolveReadyScope(kind, id),
+        append: input => { const result = owner.append(input); dispositions.push(result.disposition); return result; } });
+    const thing = { id: 'new_crafted', name: 'Crafted Key', count: 1, rarity: 'Common', level: 1,
+        shortDescription: 'A key.', description: 'A brass key.', statusEffects: [] };
+    await readiness.run(async () => {
+        context.currentPlayer.inventory.push(thing);
+        targets.set('item:new_crafted', { id: thing.id, scope: 'holder:player_1', dto: thing });
+        readiness.register('thing', thing);
+    });
+    assert.deepEqual(dispositions, ['included-in-next-base']);
+    assert.equal(readiness.isPending('thing', thing.id), false);
+    assert.doesNotThrow(() => readiness.retryPending());
+    assert.deepEqual(dispositions, ['included-in-next-base']);
+    assert.ok([...projection.captureBaseline().keys()].some(key => key.includes('new_crafted')));
+});
+
+test('without an epoch existing entity edits still require precommit capture', () => {
+    const { actor, projection } = fixture();
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    const change = { runtimeGeneration: 'world_1', operationId: 'no-epoch-edit', operationVersion: '1', changes: [
+        { type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'description', value: 'Changed.' }] }
+    ] };
+    actor.description = 'Changed.';
+    assert.throws(() => owner.append(change), /precommit|before/i);
+});
+
+test('direct publication of an already installed Thing does not claim it is a new birth', () => {
+    const ContextEntityReadiness = require('../ContextEntityReadiness.js');
+    const { context, projection, targets } = fixture();
+    const thing = { id: 'existing_thing', name: 'Existing Key', count: 1, rarity: 'Common', level: 1,
+        shortDescription: 'A key.', description: 'A key.', statusEffects: [] };
+    context.currentPlayer.inventory.push(thing);
+    targets.set('item:existing_thing', { id: thing.id, scope: 'holder:player_1', dto: thing });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    const readiness = new ContextEntityReadiness({ getOwner: () => owner, isEnabled: () => true,
+        resolveScope: (kind, id) => projection.resolveReadyScope(kind, id), append: input => owner.append(input) });
+    assert.throws(() => readiness.publish('thing', thing, { operationId: 'existing-ready', operationVersion: '1' }), /before.capture|precommit/i);
+});
+
+test('generated Thing no-epoch cohort preserves related existing-actor before capture', async () => {
+    const ContextEntityReadiness = require('../ContextEntityReadiness.js');
+    const { actor, context, projection, targets } = fixture();
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    const dispositions = [];
+    const readiness = new ContextEntityReadiness({ getOwner: () => owner, isEnabled: () => true,
+        resolveScope: (kind, id) => projection.resolveReadyScope(kind, id),
+        append: input => { const result = owner.append(input); dispositions.push(result.disposition); return result; } });
+    readiness.setRelatedCaptureHooks({ captureBefore: input => { projection.captureBefore(input); return input; },
+        releaseBefore: input => projection.releaseBefore(input) });
+    const thing = { id: 'crafted_related', name: 'Crafted Token', count: 1, rarity: 'Common', level: 1,
+        shortDescription: 'A token.', description: 'A token.', statusEffects: [] };
+    await readiness.run(async () => {
+        const related = readiness.captureRelatedChanges('thing', thing.id, null, [
+            { type: 'entity', projection: 'actor', id: actor.id, set: [{ path: 'description', value: 'A veteran scout.' }] }
+        ]);
+        actor.description = 'A veteran scout.';
+        context.currentPlayer.inventory.push(thing);
+        targets.set('item:crafted_related', { id: thing.id, scope: 'holder:player_1', dto: thing });
+        readiness.register('thing', thing);
+        readiness.publish('thing', thing, { relatedChanges: related });
+    });
+    assert.deepEqual(dispositions, ['included-in-next-base']);
+    assert.doesNotThrow(() => readiness.retryPending());
+});
+
+test('existing entity registered in a cohort still needs before capture without an epoch', async () => {
+    const ContextEntityReadiness = require('../ContextEntityReadiness.js');
+    const { context, projection, targets } = fixture();
+    const item = { id: 'preserved_thing', name: 'Preserved', count: 1, rarity: 'Common', level: 1, shortDescription: 'A token.', description: 'A token.', statusEffects: [] };
+    context.currentPlayer.inventory.push(item); targets.set('item:preserved_thing', { id: item.id, scope: 'holder:player_1', dto: item });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    const readiness = new ContextEntityReadiness({ getOwner: () => owner, isEnabled: () => true,
+        resolveScope: (kind, id) => projection.resolveReadyScope(kind, id), append: input => owner.append(input) });
+    await assert.rejects(readiness.run(async () => readiness.register('thing', item, { existing: true })), /before.capture|precommit/i);
 });

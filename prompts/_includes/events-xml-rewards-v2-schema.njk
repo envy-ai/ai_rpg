@@ -323,6 +323,8 @@ Use this when an item is handed, traded, or given from one actor to another. Use
 </transferItem>
 ```
 
+{% include "_includes/events-equip-item-schema.njk" %}
+
 ### `consume_item`
 
 Use this when an item or scenery object is completely used up, destroyed, eaten, drunk, spent, aggregated, or assembled into something else. Do not use this for harvesting or gathering alone, and use `alterItem` instead when only a meaningful portion or state of the source changes.

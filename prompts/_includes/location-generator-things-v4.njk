@@ -1,0 +1,91 @@
+{% set normalizedLocationName = location.name | default('', true) | trim | lower %}
+{% set isExterior = normalizedLocationName.endsWith('exterior') %}
+
+<context>
+{% if not locationThingsPlanningOnly %}
+Here is a list of all character attributes:
+{% for attrName, attrDef in attributeDefinitions %}- {{ attrName }}: {{ attrDef.description }}
+{% endfor %}
+{% endif %}
+
+Item/Scenery rarity levels:{% for rarity in rarityDefinitions %}
+  {{ rarity.label }}: {{ rarity.description }}
+{% endfor %}
+
+{% if not locationThingsPlanningOnly %}
+Equipment slots:
+{% for slot in equipmentSlots %}{{ slot }}, {% endfor %}
+{% endif %}
+
+<setting>
+{{ settingDescription }}
+</setting>
+<region>
+<name>{{ region.regionName }}</name>
+<description>{{ region.regionDescription }}</description>
+</region>
+<location>
+<name>{{ location.name }}</name>
+<description>{{ location.description }}</description>
+</location>
+</context>
+
+{% if lorebookEntries and lorebookEntries.length > 0 %}
+<worldLore>
+{% for entry in lorebookEntries %}
+<loreEntry>{{ entry.content }}</loreEntry>
+{% endfor %}
+</worldLore>
+{% endif %}
+
+{% if locationThingsExpansion %}Generate only unknown full scenery fields for exactly the unresolved approved roster above, in its listed order. Omit known name, kind, rarity, count and relativeLevel: the server binds them. Portable items have already been resolved through their canonical families; do not regenerate them or add entries.{% else %}I'd like you to generate a set of items and scenery that would be found in the above location in the above setting. The items should be appropriate for the setting.{% endif %}{% if lorebookEntries and lorebookEntries.length > 0 %} Incorporate relevant elements from the world lore provided above.{% endif %} Generate only items that are not currently inside anyone's inventory or otherwise on anyone's person. Output them in the format below:
+
+{% include "_includes/generation-prompt-instructions.njk" %}
+
+{% if locationThingsPlanningOnly %}
+First plan a compact roster. Return exactly one <thingsPlan> root containing one <item> per planned portable item or scenery entry. Supply a canonical name, itemOrScenery kind, configured rarity, stack count and relative level; omit count for one and relativeLevel for zero. For each newly proposed portable item include a brief &lt;designIntent&gt; describing its form, purpose or distinguishing feature, without full mechanics. Propose suitable varied designs independently; the server later searches bounded candidates and may retain new designs. Do not generate portable-item descriptions or mechanics: the server resolves their canonical families after freezing absolute levels. Scenery may include a brief description hint. Portable family names may recur at different rarities or levels; use distinct scenery names so they cannot be confused with portable items.
+
+{% include "_includes/item-proposal-novelty-guidance.njk" %}
+<thingsPlan>
+  <item><name>Canonical name</name><itemOrScenery>item</itemOrScenery><rarity>Configured rarity</rarity><designIntent>Brief intended form, use or distinguishing feature</designIntent><count>1</count><relativeLevel>0</relativeLevel></item>
+</thingsPlan>
+{% else %}
+<things>
+{% include "_includes/location-thing-unknown-v3.njk" %}
+{% if locationThingsExpansion %}[... one full item element for every approved entry ...]{% else %}[... more items and scenery as appropriate ...]{% endif %}
+</things>
+{% endif %}
+
+{% if not locationThingsExpansion %}
+
+Here is a list of recently created items and scenery:
+{% for thing in recentThings %}- {{ thing.name }} ({{ thing.rarity }})
+{% endfor %}
+Use the above list as a guide to avoid unnecessary duplicate scenery and unique items. Choose suitable varied portable designs without assuming a familiar name requires an existing design.
+{% endif %}
+{% if isExterior %}
+IMPORTANT: THIS IS THE EXTERIOR OF A BUILDING, NOT THE INTERIOR! Do NOT rename it to be the interior or otherwise treat it as if it were the interior. The interior is a separate region or location that is connected to this location. Do NOT put items or scenery that you would expect to find INSIDE the building here unless there's an exceptional reason for them to be here. Instead, consider generating items and scenery that would be found *outside* the building.
+{% endif %}
+{% if not locationThingsExpansion %}You should generate a mix of items and scenery at the number and rarity levels according to these lists:
+
+Items:
+{% set itemRarities = rarityList and rarityList.items or {} %}{% if itemRarities %}{% for rarity, count in itemRarities | dictsort %}  {{ rarity }}: {{ count }}
+{% endfor %}{% else %}  (none){% endif %}
+
+Scenery:
+{% set sceneryRarities = rarityList and rarityList.scenery or {} %}{% if sceneryRarities %}{% for rarity, count in sceneryRarities | dictsort %}  {{ rarity }}: {{ count }}
+{% endfor %}{% else %}  (none){% endif %}
+{% endif %}
+
+If this is a location where one might expect containers, crafting stations, processing stations, harvestable resources, or similar interactive elements, be sure to include them in the generated items and scenery.
+
+Hidden content should be occasional, physically present, and discoverable. Do not hide required crafting stations, all scenery, every portable item, or anything necessary to use the location. Omitted hiddenFromPlayer defaults to false. Visible entries may omit discoveryDifficulty or leave it blank. Every hidden entry requires hiddenFromPlayer true and a valid discoveryDifficulty label.
+
+{% if locationThingsExpansion %}Return exactly one complete <things>...</things> block with each approved roster entry once. Keep approved row order. Omit the already supplied name, itemOrScenery, rarity, count and relativeLevel fields; the server binds their fixed values. Do not add portable-family rows. Inner counts are stack quantities and do not add roster entries. Close </things> after the last entry; output XML only.{% else %}
+Return at least {{ itemCount }} top-level <item> {% if itemCount == 1 %}entry{% else %}entries{% endif %} whose <itemOrScenery> is item and at least {{ sceneryCount }} top-level <item> {% if sceneryCount == 1 %}entry{% else %}entries{% endif %} whose <itemOrScenery> is scenery. Each rarity count above is the minimum number of top-level entries of that kind and rarity. {% if locationThingsPlanningOnly %}Aim for the requested counts and a compact roster. Add extra entries only for distinct necessary location features; avoid filler.{% else %}You may add more setting-appropriate items or scenery after meeting those minimums.{% endif %} An entry's inner <count> is only that entry's stack quantity; it does not replace or add top-level entries. {% if locationThingsPlanningOnly %}Close </thingsPlan> after all planned entries.{% else %}Close </things> after all entries.{% endif %} Do not add commentary.
+{% endif %}
+
+{% if setting.locationItemGenerationNotes | default('', true) | trim %}
+Additional instructions:
+{{ setting.locationItemGenerationNotes | xmlText }}
+{% endif %}

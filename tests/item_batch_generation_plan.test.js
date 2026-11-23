@@ -67,3 +67,45 @@ test('logged conduit roster identifies unknown seed rarities and accepts a corre
     ]);
     assert.equal(plan.length, 5);
 });
+
+test('unknown design requires compact intent, while supplied guidance binds without another question', () => {
+    const options = { rarityDefinitions: rarities, requireDesignIntent: true };
+    const row = intent => `<itemsPlan><item><name>Repair Foam</name><rarity>${rarities[0].key}</rarity>${intent}</item></itemsPlan>`;
+    for (const omitted of ['', '<designIntent/>', '<designIntent></designIntent>', '<designIntent>  </designIntent>']) {
+        assert.throws(() => parseItemBatchPlan(row(omitted), options), /item\[1\]\.designIntent/i);
+    }
+    assert.equal(parseItemBatchPlan(row('<designIntent>Seals pressure leaks</designIntent>'), options)[0].designIntent, 'Seals pressure leaks');
+    const known = `<itemsPlan><item><rarity>${rarities[0].key}</rarity></item></itemsPlan>`;
+    const result = parseItemBatchPlan(known, { ...options, seeds: [{ name: 'Repair Foam', description: 'A pressure-sealing foam' }] });
+    assert.equal(result[0].name, 'Repair Foam');
+    assert.equal(parseItemBatchPlan(known, { ...options, seeds: [{ name: 'Repair Foam' }] })[0].name, 'Repair Foam');
+    const guided = parseItemBatchPlan(row(''), { ...options, seeds: [{ description: 'A pressure-sealing foam' }] });
+    assert.equal(guided[0].name, 'Repair Foam');
+});
+
+test('a free dagger proposal requires intent even when character background describes daggers', () => {
+    const options = { rarityDefinitions: rarities, requireDesignIntent: true };
+    const response = intent => `<itemsPlan><item><name>Void Dagger</name><rarity>common</rarity>${intent}</item></itemsPlan>`;
+    for (const blank of ['', '<designIntent/>', '<designIntent></designIntent>', '<designIntent> \n </designIntent>']) {
+        assert.throws(() => parseItemBatchPlan(response(blank), options), error =>
+            /item\[1\]\.designIntent/i.test(error.message) && /Void Dagger/i.test(error.message)
+            && /(?:form|use|purpose|feature)/i.test(error.message));
+    }
+    const plan = parseItemBatchPlan(response('<designIntent>Curved ritual blade for opening void portals</designIntent>'), options);
+    assert.equal(plan[0].designIntent, 'Curved ritual blade for opening void portals');
+});
+
+test('proposal prompts omit supplied catalogue references and preserve independent intent guidance', () => {
+    const { createPromptEnv } = require('./helpers/baseContextFixtures.js');
+    const env = createPromptEnv();
+    const fixture = { itemReuseFamilies: [{id: 'itemfamily_987', name: 'CATALOGUE_SENTINEL', rarities: ['common']}],
+        itemBatchRarityKeys: ['common'], itemBatchSeedRequirements: [], itemBatchAllowAdditionalEntries: false };
+    for (const template of ['_includes/item-batch-plan-v4.njk', '_includes/item-batch-plan-single-v4.njk']) {
+        const rendered = env.render(template, fixture);
+        assert.doesNotMatch(rendered, /CATALOGUE_SENTINEL|itemfamily_987/);
+        assert.match(rendered, /designIntent/i);
+        assert.match(rendered, /(?:character descriptions|world prose)[\s\S]*?context do not fix/i);
+        assert.match(rendered, /restate[\s\S]*?designIntent/i);
+        assert.match(rendered, /(?:exact requested row)[\s\S]*?(?:fixed name)[\s\S]*?(?:design guidance)/i);
+    }
+});

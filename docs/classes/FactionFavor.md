@@ -24,6 +24,14 @@ For `grant-item`, optional `effect.params.contentsSource: 'target'` requires `re
 
 ## API
 
+Grouped favor generation applies shared
+[item-proposal novelty guidance](ItemBatchGenerationPlan.md) only to freely
+chosen portable designs in `grant-item` effects: at least 25%, rounded up,
+should be new designs, and more may be new. Favor counts and non-item effect
+types do not count. The prompt preserves promised supplies and does not add
+item effects or invent a player's eventual target to meet the guidance.
+Definition/activation validation and later family matching are unchanged.
+
 - `normalizeFavor(raw, { tiers, factionName, index, register })`
 - `normalizeFavorList(value, { tiers, factionName, register })`: validates every favor and rejects duplicate ids or names.
 - `cloneFavor(favor)`: deep copy used by `Faction` getters.

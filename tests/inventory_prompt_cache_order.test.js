@@ -3,6 +3,9 @@ const assert = require('node:assert/strict');
 const nunjucks = require('nunjucks');
 
 const env = new nunjucks.Environment(new nunjucks.FileSystemLoader('prompts'), { autoescape: false });
+require('../nunjucks_filters.js').addXmlTextFilter(env);
+env.addGlobal('itemFamilySimilarityV4', true);
+const catalogueRow = '* itemfamily_clamp: Loose Conduit Clamp (common)';
 const context = name => ({
     itemBatchPlanningOnly: true,
     attributeDefinitions: { strength: { description: 'Power.' } },
@@ -12,25 +15,20 @@ const context = name => ({
     itemReuseFamilies: [{ id: 'itemfamily_clamp', name: 'Loose Conduit Clamp', rarities: ['common'] }]
 });
 
-test('inventory roster renders the shared family catalogue once, before the character, so NPCs share a cached prefix', () => {
-    const a = env.render('_includes/inventory-generator.njk', context('Ada'));
-    const b = env.render('_includes/inventory-generator.njk', context('Bo'));
-    assert.equal(a.split('<reusableFamilies>').length - 1, 1);
-    assert.equal(a.split('Configured rarities:').length - 1, 1);
-    assert.ok(a.indexOf('</reusableFamilies>') < a.indexOf('<character>'));
-    let shared = 0;
-    while (a[shared] === b[shared]) shared += 1;
-    assert.ok(shared > a.indexOf('</reusableFamilies>'), 'the prompts diverge only after the catalogue');
+test('inventory and container proposal prompts omit the saved family catalogue', () => {
+    for (const template of ['_includes/inventory-generator.njk', '_includes/thing-generator-contents.njk']) {
+        for (const name of ['Ada', 'Bo']) {
+            const output = env.render(template, context(name));
+            assert.doesNotMatch(output, /itemfamily_clamp|Loose Conduit Clamp/);
+        }
+    }
 });
 
-test('container contents planning still renders the catalogue', () => {
-    const output = env.render('_includes/thing-generator-contents.njk', context('Box'));
-    assert.equal(output.split('<reusableFamilies>').length - 1, 1);
-});
-
-test('roster shared task reference precedes mutable location and owner in full base wrapper', () => {
+test('inventory proposal retains its shared base prefix while omitting catalogue entries', () => {
     const { createPromptEnv, buildBaseRenderContext } = require('./helpers/baseContextFixtures.js');
-    const env = createPromptEnv();
+    const renderEnv = createPromptEnv();
+    renderEnv.addGlobal('itemFamilySimilarityV4', true);
+    require('../nunjucks_filters.js').addItemContextFilter(renderEnv);
     const marker = '[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]';
     const sharedLocation = { id: 'origin', name: 'Origin', description: 'Origin.', exits: [], items: [], statusEffects: [] };
     const sharedRegion = { name: 'Region', description: 'Region.', locations: [], connectedRegions: [] };
@@ -38,15 +36,15 @@ test('roster shared task reference precedes mutable location and owner in full b
         promptType: 'inventory-generator', gearSlots: ['head'], character: { name: owner, role: 'Merchant', description: `${owner} sells.`, class: 'Trader', level: 1, race: 'Human' },
         currentLocation: { ...sharedLocation, id: 'target', name: 'Target', description: scene }, regionContext: sharedRegion, npcs: [], itemsInScene: [],
         sharedLocationScope: { currentLocation: sharedLocation, regionContext: sharedRegion, npcs: [], itemsInScene: [] } });
-    const a = env.render('base-context.xml.njk', make('Ada', 'First scene.'));
-    const b = env.render('base-context.xml.njk', make('Bo', 'Changed scene.'));
-    const refStart = a.indexOf('<reusableFamilies>'), refEnd = a.indexOf('</reusableFamilies>') + '</reusableFamilies>'.length;
-    assert.ok(refStart > a.indexOf(marker));
-    assert.ok(refEnd < a.indexOf('<taskLocation>'));
-    assert.equal((a.match(/<reusableFamilies>/g) || []).length, 1);
-    assert.equal(a.slice(0, refEnd), b.slice(0, b.indexOf('</reusableFamilies>') + '</reusableFamilies>'.length));
-    assert.match(a.slice(refEnd), /First scene\.[\s\S]*Ada/);
-    assert.match(b.slice(refEnd), /Changed scene\.[\s\S]*Bo/);
+    for (const canonicalItemFamiliesV3 of [false, true]) {
+        const a = renderEnv.render('base-context.xml.njk', { ...make('Ada', 'First scene.'), canonicalItemFamiliesV3 });
+        const b = renderEnv.render('base-context.xml.njk', { ...make('Bo', 'Changed scene.'), canonicalItemFamiliesV3 });
+        assert.ok(a.includes(marker));
+        assert.equal(a.slice(0, a.indexOf(marker)), b.slice(0, b.indexOf(marker)));
+        assert.doesNotMatch(a, /itemfamily_clamp|Loose Conduit Clamp/);
+        assert.match(a.slice(a.indexOf(marker)), /First scene\.[\s\S]*Ada/);
+        assert.match(b.slice(b.indexOf(marker)), /Changed scene\.[\s\S]*Bo/);
+    }
 });
 
 test('container and inventory roster render explicit unknown rarity requirements for every seed', () => {
@@ -54,6 +52,7 @@ test('container and inventory roster render explicit unknown rarity requirements
     const { describeItemBatchSeedRequirements } = require('../ItemBatchGenerationPlan.js');
     const renderEnv = new nunjucks.Environment(new nunjucks.FileSystemLoader('prompts'), { autoescape: false });
     addXmlTextFilter(renderEnv);
+    renderEnv.addGlobal('itemFamilySimilarityV4', true);
     const seeds = [{ name: 'Purified Fiber-Optic Strand', count: 1 }, { name: 'Beta-Era Source Code Fragment', count: 1 }, { name: 'Intact Circuit Board', count: 1 },
         { name: 'Fixed Tier', count: 0, relativeLevel: 0, rarity: 'common' }];
     const requirements = describeItemBatchSeedRequirements(seeds);
@@ -74,10 +73,60 @@ test('single-item roster tells the model which name and rarity choices remain un
     const { addXmlTextFilter } = require('../nunjucks_filters.js');
     const { describeItemBatchSeedRequirements } = require('../ItemBatchGenerationPlan.js');
     const renderEnv = new nunjucks.Environment(new nunjucks.FileSystemLoader('prompts'), { autoescape: false }); addXmlTextFilter(renderEnv);
-    const render = seed => renderEnv.render('_includes/item-batch-plan-single-v3.njk', { ...context('Fixture'),
+    const render = seed => renderEnv.render('_includes/item-batch-plan-single-v4.njk', { ...context('Fixture'),
         itemBatchRequestXml: '<name>Known Name</name>', itemBatchSeedRequirements: describeItemBatchSeedRequirements([seed]) });
     assert.match(render({ name: 'Known Name', count: 0 }), /<requiredFields><field>rarity<\/field><\/requiredFields>/);
     assert.match(render({ name: 'Known Name', count: 0, rarity: 'common', relativeLevel: 0 }), /<requiredFields><\/requiredFields>/);
-    assert.match(render({ count: 1 }), /<requiredFields><field>name<\/field><field>rarity<\/field><\/requiredFields>/);
+    assert.match(render({ count: 1 }), /<requiredFields><field>name<\/field><field>rarity<\/field><field>designIntent<\/field><\/requiredFields>/);
     assert.match(render({ name: 'Known Name' }), /Only a rarity explicitly supplied by this exact request fixes rarity/i);
+});
+
+test('family reference rows preserve catalogue order, optional IDs and XML-safe text', () => {
+    const families = [
+        { id: 'itemfamily_1', name: 'Clamp & <Bracket>', rarities: ['junk', 'common', 'uncommon'] },
+        { name: 'New "Family"', rarities: ['rare'] },
+        { id: 'itemfamily_2', name: 'Final <family>', rarities: [] }
+    ];
+    for (const template of ['_includes/item-family-reference.njk']) {
+        const render = itemReuseFamilies => env.render(template, { ...context('Fixture'), itemReuseFamilies });
+        const output = render(families);
+        const rows = output.split(/\r?\n/).filter(line => line.startsWith('* '));
+        assert.deepEqual(rows, [
+            '* itemfamily_1: Clamp &amp; &lt;Bracket&gt; (junk, common, uncommon)',
+            '* New "Family" (rare)',
+            '* itemfamily_2: Final &lt;family&gt; ()'
+        ]);
+        assert.doesNotMatch(output, /<\/?(?:family|reusableFamilies|knownCanonicalFamilies)>/);
+        assert.doesNotMatch(render([]), /^\* /m);
+    }
+});
+
+test('single, container, inventory and location proposals omit catalogue rows and retain XML response instructions', () => {
+    const fixture = { ...context('Fixture'), canonicalItemFamiliesV3: true,
+        container: { name: 'Box', containerContents: [] }, equipmentSlots: [],
+        itemBatchRequestXml: '<name>Known</name>', itemBatchSeedRequirements: [],
+        location: { name: 'Room', description: 'A room.' }, region: { regionName: 'Town', regionDescription: 'A town.' },
+        setting: {}, settingDescription: 'A world.', recentThings: [], lorebookEntries: [],
+        rarityList: { items: {}, scenery: {} }, itemCount: 1, sceneryCount: 0 };
+    for (const tinybrain of [false, true]) {
+        for (const template of ['_includes/item-batch-plan-single-v4.njk', '_includes/thing-generator-contents.njk', '_includes/inventory-generator.njk']) {
+            const output = env.render(template, { ...fixture, tinybrain, canonicalItemFamiliesV3: template === '_includes/item-batch-plan-single-v4.njk' });
+            assert.equal(output.split(catalogueRow).length - 1, 0, `${template}, tinybrain=${tinybrain}`);
+            assert.doesNotMatch(output, /<\/?(?:family|reusableFamilies|knownCanonicalFamilies)>/);
+            assert.match(output, /itemsPlan/);
+            assert.match(output, /XML/);
+        }
+        for (const template of ['_includes/location-generator-things.njk', '_includes/location-generator-things-v3.njk']) {
+            const render = locationThingsExpansion => env.render(template, { ...fixture, tinybrain,
+                locationThingsPlanningOnly: !locationThingsExpansion, locationThingsExpansion });
+            const roster = render(false);
+            assert.equal(roster.split(catalogueRow).length - 1, 0, `${template}, tinybrain=${tinybrain}`);
+            assert.doesNotMatch(roster, /<\/?(?:family|reusableFamilies|canonicalFamilies)>/);
+            assert.match(roster, /<thingsPlan>/);
+            const expansion = render(true);
+            assert.equal(expansion.split(catalogueRow).length - 1, 0);
+            assert.match(expansion, /<things>/);
+            assert.match(expansion, /XML only/i);
+        }
+    }
 });

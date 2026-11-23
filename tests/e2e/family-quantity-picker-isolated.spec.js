@@ -73,3 +73,63 @@ test('mobile All, Escape, cancellation and stale validation preserve selection o
     await page.evaluate(() => window.AIRPG_FAMILY_QUANTITY_PICKER.cancel('fixture'));
     await expect.poll(() => page.evaluate(() => window.result)).toBeNull();
 });
+
+test('a single available unit resolves its original item without opening or changing focus', async ({ page }) => {
+    await fixture(page);
+    const results = await page.evaluate(async () => {
+        const picker = window.AIRPG_FAMILY_QUANTITY_PICKER;
+        document.querySelector('#origin').focus();
+        const output = [];
+        for (const count of [1, 0, undefined]) {
+            const item = { id: 'single', name: 'Ore', rarity: 'common', level: 2, marker: { preserved: true } };
+            if (count !== undefined) item.count = count;
+            const before = JSON.stringify(item);
+            let icons = 0, validations = 0;
+            const promise = picker.request({ items: [item], rarityDefinitions: window.rarityDefinitions,
+                validate() { validations++; }, renderIcon() { icons++; throw new Error('Unexpected icon'); } });
+            const isPromise = promise instanceof Promise;
+            const allocation = await promise;
+            output.push({ isPromise, same: allocation[0].thing === item, quantity: allocation[0].quantity,
+                length: allocation.length, unchanged: JSON.stringify(item) === before, icons, validations,
+                focused: document.activeElement.id, modalCount: document.querySelectorAll('.family-quantity-modal, .family-quantity-backdrop').length });
+        }
+        return output;
+    });
+    expect(results).toEqual(Array(3).fill({ isPromise: true, same: true, quantity: 1, length: 1,
+        unchanged: true, icons: 0, validations: 1, focused: 'origin', modalCount: 0 }));
+});
+
+test('multiple units require a dialog and an active dialog cannot be bypassed', async ({ page }) => {
+    await fixture(page);
+    for (const items of [
+        [{ id: 'stack', name: 'Ore', rarity: 'common', level: 2, count: 2 }],
+        [{ id: 'a', name: 'Ore', rarity: 'common', level: 2, count: 1 }, { id: 'b', name: 'Ore', rarity: 'rare', level: 2, count: 1 }]
+    ]) {
+        await page.evaluate(items => { window.AIRPG_FAMILY_QUANTITY_PICKER.request({ items, rarityDefinitions: window.rarityDefinitions, owner: 'fixture' }); }, items);
+        await expect(page.locator('.family-quantity-modal')).toBeVisible();
+        const error = await page.evaluate(() => {
+            try { window.AIRPG_FAMILY_QUANTITY_PICKER.request({ items: [{ id: 'one', rarity: 'common', level: 2, count: 1 }], rarityDefinitions: window.rarityDefinitions }); }
+            catch (failure) { return failure.message; }
+        });
+        expect(error).toContain('Finish or cancel');
+        await page.evaluate(() => window.AIRPG_FAMILY_QUANTITY_PICKER.cancel('fixture'));
+        await expect(page.locator('.family-quantity-modal')).toHaveCount(0);
+    }
+});
+
+test('single-unit shortcut rejects invalid counts and stale validation', async ({ page }) => {
+    await fixture(page);
+    const errors = await page.evaluate(() => {
+        const picker = window.AIRPG_FAMILY_QUANTITY_PICKER;
+        return [-1, 1.5, '1', null, 'stale'].map(count => {
+            try {
+                picker.request({ items: [{ id: 'single', rarity: 'common', level: 2, count: count === 'stale' ? 1 : count }],
+                    rarityDefinitions: window.rarityDefinitions, validate() { if (count === 'stale') throw new Error('Selection is stale'); } });
+                return 'unexpected success';
+            } catch (failure) { return failure.message; }
+        });
+    });
+    for (const error of errors.slice(0, 4)) expect(error).toContain('items.single.count');
+    expect(errors[4]).toBe('Selection is stale');
+    await expect(page.locator('.family-quantity-modal')).toHaveCount(0);
+});

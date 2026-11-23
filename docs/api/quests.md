@@ -6,6 +6,15 @@ Quest state lives on the current player. There is no standalone quest-list route
 
 Quest creation normally comes from the chat event pipeline. A newly generated quest is stored as a durable pending offer and appended to chat after the originating turn's event/status rows. While-you-were-away event passes append only the confirmation ids that pass returned and parent them to that arrival's visible entry. Every client renders the saved offer inline; it remains pending across disconnects and save/load until `/api/quests/confirm` accepts or declines it. Quest edits, manual completion, reward retry, and abandon actions use the routes below.
 
+Initial physical-reward selection uses shared
+[item-proposal novelty guidance](../classes/ItemBatchGenerationPlan.md): at least
+25% of freely chosen portable designs, rounded up, should be genuinely new, and
+more may be new. This includes freely authored item-supplying favor benefits,
+while established reward names/designs and promised supplies stay fixed.
+Physical rewards remain optional; non-item rewards and scenery do not count.
+This is prompt-only guidance, not reward validation or a guarantee of new
+families. Committed-prose extraction and reward application do not apply it.
+
 ## GET /api/quests/pending
 
 Returns `{ success: true, pendingQuestConfirmations }`, ordered oldest first. Each record contains a `confirmationId`, player/request/chat linkage, creation timestamp, and the client-safe quest preview. Private candidate data such as `secretNotes` is not returned.

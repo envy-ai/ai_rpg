@@ -7,6 +7,7 @@ const Globals = require('../Globals.js');
 const Utils = require('../Utils.js');
 const HiddenDiscovery = require('../HiddenDiscovery.js');
 const { assertNewLocationNameAvailable } = require('../LocationCreationNameGuard.js');
+const { applyMinimumNewRegionLevel } = require('../utils/minimum-new-region-level.js');
 
 function loadParseRegionStubLocations() {
     const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
@@ -66,6 +67,9 @@ function loadGenerateRegionExitStubs(options = {}) {
 
     const context = {
         runtimeGenerationId: 0,
+        config: { minimum_new_region_level: '1' },
+        currentPlayer: null,
+        applyMinimumNewRegionLevel,
         console: options.console || console,
         Globals: { registerContextGeneratedEntity() {}, markContextGenerationFailure() {} },
         commitCurrentRegionConnectionChange: (_id, callback) => callback(),

@@ -88,6 +88,8 @@ Follow these steps:
 
 1. Draft Response: Generate a preliminary {{ config.prose_length }} paragraph that continues the story based on the current context, strictly adhering to the attack outcome above (hit/miss, damage, defeat status). This is just a first attempt.{% if ((currentPlayer.currentQuests or []) | rejectattr('questLineId') | length) > config.soft_quest_limit %} Note that the current player's active quest count of {{ (currentPlayer.currentQuests or []) | rejectattr('questLineId') | length }} exceeds the soft quest limit of {{ config.soft_quest_limit }}, so if possible, refrain from giving the player additional tasks that could be interpreted as quests unless they specifically request them.{% endif %}
 
+{% include "_includes/player-action-dialogue.njk" %}
+
 2. Analysis and planning. Don't view these points of analysis as conflicting; understand that they're a balancing act, and sometimes you need to use the context of the story and the scene to decide which ones win out to maximize writing quality and depth. Do the following analysis on your draft response, in whatever format feels the most comfortable: 
 - **Repetitive patterns:** Identify specific words, phrases, concepts, or story beats from your **Draft Response** that are repetitive when compared to the recent story. Also, note any other repetitive patterns in the preceding text that should be avoided.
 - **Meaningless profundity:** Identify dialogue that's meaninglessly profound or just meant to sound "cool" or "deep" but doesn't mean anything or doesn't make sense. Things like "The earth remembers those who ask twice" are immersion-breaking because they're obvious fluff. You're intelligent enough to say truly profound things when the situation calls for it--I've seen you do it, and when you do, it's great. I'm not able to provide an example because true profundity derives from and ties into context, often as a realization that contradicts a character's (and perhaps the reader's) earlier belief. Plain language is better at achieving this than trying to sound all ancient and mysterious. Do this well but infrequently &gt; Don't do it at all &gt;&gt; Do it well, often &gt;&gt; do it poorly. It's not even desirable to do this all the time--the reader will find it exhausting because if every line stands out, none of them do. Be judicious and patient and understand that metaphors are detrimental to profundity.
@@ -102,13 +104,16 @@ Follow these steps:
 - **Repeating expressions:** Characters should not repeat the same metaphor type, observation pattern, or speech tic multiple times in a scene. Variety in how characters express themselves is essential.
 - **"Everybody checking in":** Identify any places where it feels like a bunch of characters are checking in in sequence. Pick 1, 2, or at most 3 (and only if having a third adds something meaningful) characters who would be most invested in what's going on to respond or act, and don't mention the rest. If three characters are talking, make sure it feels like a real conversation and not just a list of what everybody's doing this turn. Don't use throw-away statements just to make a character talk; if someone has relevant feelings, knowledge, or experience, their voice will be more interesting. If someone would make a throwaway statement, skip it, or perhaps have them change the subject, be humorous, or add a new element to the discussion, as appropriate. This rule is about ensuring conversation flows naturally, not about excluding characters who would reasonably be involved.
 - **Attack outcome adherence:** Check that the prose strictly adheres to the attack outcome provided (hit/miss, damage severity, defeat state), and do not invent retaliation.
+- {% include "_includes/player-action-dialogue-audit.njk" %}
 - **Remaining guidelines:** Check the text against the remaining guidelines.
 
 3. Write a second draft based on the above. 
+{% include "_includes/player-action-dialogue.njk" %}
 
 4. Analyze the second draft and make sure everything in it makes sense and is continuous with the story so far (the second draft should not reference things that were removed from the first draft, as important context will be missing, so make sure that context is present in the second draft itself!). Identify any issues to fix in the final prose. Don't add any additional things to the final prose beyond what was in the second draft.
 
 Write your final, refined prose inside the <turnResult><prose>...</prose></turnResult> tags below, using what you determined above.
+{% include "_includes/player-action-dialogue.njk" %}
 
 Use this format: 
 1. ...
@@ -119,6 +124,8 @@ Use this format:
   <prose>story prose here</prose>
   <hidden>any hidden notes here; omit if none. Must be inside turnResult tags.</hidden>
 </turnResult>
+{% else %}
+{% include "_includes/player-action-dialogue.njk" %}
 {% endif %}
 {% else %}
 {#
@@ -192,6 +199,8 @@ Follow these steps:
 {% else %}2b. Draft Response: Generate a preliminary but full draft that continues the story based on the current context{#, strictly adhering to this degree of success/failure: "{{ success_or_failure }}" regardless of how hard the action is#}. This is just a first attempt. Use no more than {{ config.prose_length }}. Apply the authoritative check-outcome contract above to every result. The player's meaningful uncertain non-attack actions should already have been resolved in step 1b or 1f; do not reroll them. If a character is attacking another character, call the resolveAttack tool during your draft and then strictly adhere to the results in your writing, taking care to describe the attack according to the degree of damage and whether the defender is defeated. You may call this only during your first draft. If the attack is a miss, it's not necessary to describe the attack in detail, but you should still acknowledge that the attack occurred. Whenever the draft introduces a meaningful non-attack action that isn't trivially easy and was not already resolved, call the resolveSkillCheck or resolveOpposedSkillCheck tool (depending on whether the action is opposed by another character) before deciding or narrating its concrete outcome, then strictly adhere to the result. You must call the tool for every attack or unresolved check you write about in this draft, not just the ones specifically called for in the playerAction block. It's okay to interrupt your draft to call tools, as you will be given a chance to refine it later and you can fix any formatting issues that result from doing so. Examples of skill checks include: climbing a wall, searching for hidden exits, moving a large rock, etc. Examples of opposed skill checks include: arm wrestling, being stealthy or noticing someone being stealthy, haggling with a merchant, etc. The user may signal their intent to use a particular skill or ability by including it in [square brackets] in their playerAction text; if they don't, use your best judgement. You may also override it with something else if it makes no sense. Do not reference the same object, detail, or plot element in consecutive turns unless something about it has changed. If a detail was established in a previous turn, do not have characters reflect on it again unless new information emerges or a character is actively interacting with it.Characters must not repeat the same metaphor type, observation pattern, or speech tic multiple times in a scene. Variety in how characters express themselves is essential.
 {% endif %}
 
+{% include "_includes/player-action-dialogue.njk" %}
+
 {% if config.repetition_buster_mode == "glm" %}
 3. Editing and pruning:
   3a. Railroading. This is a collaborative storytelling effort. They player needs a chance to act. If the draft portrays a significant plot development or a major change in the story state without player input, there's a good chance it's railroading. If you're doing this, you may need to aggressively pare off some of the end and get it to a reasonable length, even if it's really good. While railroading correlates with length, length isn't the determining factor. Use your judgement to determine whether the draft is giving the player enough of a chance to respond and act, and if not, cut it down until it does. The ideal length will depend on the situation. On the other hand, trust the player. If they made a decision and succeeded, narrate through the decision that they committed to. Doing that isn't railroading. 
@@ -225,6 +234,8 @@ Follow these steps:
 
   3m. Does each character have a unique voice? A quirk is not a voice. Having a character that talks like a "generic smart person" or a "generic lawyer" is so overdone that it actually makes them less unique than if they'd just spoken plainly. Clipped, idiomatic dialogue is also considered a generic voice quirk. List each piece of dialogue in markdown along with whether you used generic voice quirks, clipped dialogue, and/or idiomatic dialogue, and, if so, a fixed version of that piece of dialogue that doesn't have any of those issues.
 
+  {% include "_includes/player-action-dialogue-audit.njk" %}
+
   3n. List each character physically acting in the scene, along with whether the game state lists them as present in the scene. If they're depicted as acting but they aren't there, cut it or rework it to include their arrival (if that makes sense in the context of the story). Skip this for characters who are being communicated with remotely.
 
   {% for step in modPlayerActionPromptSteps('3o') %}
@@ -233,6 +244,7 @@ Follow these steps:
   {% endfor %}
 {% else %}
 3. Analysis and planning. Don't view these points of analysis as conflicting; understand that they're a balancing act, and sometimes you need to use the context of the story and the scene to decide which ones win out to maximize writing quality and depth. Do the following analysis on your draft response, in whatever format feels the most comfortable: 
+- {% include "_includes/player-action-dialogue-audit.njk" %}
 - **Railroading:** This is a collaborative storytelling effort. If you've got more than a total of about 2-4 paragraphs (use your judgement here based on paragraph size), there's a good chance you're pushing the plot too far without player input. If you're doing this, pare off some of the end and get it to a reasonable length.
 - **Repetitive patterns:** Identify specific words, phrases, concepts, or story beats from your **Draft Response** that are repetitive when compared to the recent story. Also, note any other repetitive patterns in the preceding text that should be avoided.
 - **Meaningless profundity:** Identify dialogue that's meaninglessly profound or just meant to sound "cool" or "deep" but doesn't mean anything or doesn't make sense. Things like "The earth remembers those who ask twice" are immersion-breaking because they're obvious fluff. You're intelligent enough to say truly profound things when the situation calls for it--I've seen you do it, and when you do, it's great. I'm not able to provide an example because true profundity derives from and ties into context, often as a realization that contradicts a character's (and perhaps the reader's) earlier belief. Plain language is better at achieving this than trying to sound all ancient and mysterious. Do this well but infrequently &gt; Don't do it at all &gt;&gt; Do it well, often &gt;&gt; do it poorly. It's not even desirable to do this all the time--the reader will find it exhausting because if every line stands out, none of them do. Be judicious and patient and understand that metaphors are detrimental to profundity.
@@ -256,6 +268,8 @@ Follow these steps:
 4. Write a second draft based on the above, using no more than {{ config.prose_length }}. Adhere to any skill-check, opposed skill-check, and attack outcomes you received, applying the authoritative check-outcome contract above. If you omitted any necessary unresolved skill checks, make them here before deciding their concrete outcomes and adjust your prose to account for the results. Don't call any checks again that you already made. Fix any formatting issues. Use <hidden>...</hidden> tags to make any notes to save to your context for later without revealing them to the reader. Hidden tags do not count toward the length limit. In <hidden>...</hidden> notes, only track items/plot details/etc that are NEW or have CHANGED since the previous turn. Do not include things that are already visible to you (the LLM) in the prompt context. Do not copy forward unchanged states (even if unchanged states have been copied forward in the past). If an item hasn't changed since last turn, omit it entirely from the hidden notes. The existing hidden note will still be visible in the context.
 {% endif %}
 
+{% include "_includes/player-action-dialogue.njk" %}
+
 5. Analyze the second draft and make sure everything in it makes sense and is continuous with the story so far (the second draft should not reference things that were removed from the first draft, as important context will be missing, so make sure that context is present in the second draft itself!). Identify any issues to fix in the final prose. Don't add unrelated events beyond the second draft; completing requested travel under the travel-intent contract is a required correction when the draft stopped short without a supported blockage. Finally, determine movement from the original playerAction, established route facts, and authoritative outcomes rather than treating the second draft as authority to cancel travel. If the player is traveling to a new scene, region, or location, which parts of the prose happen before, during, or after travel? NOTE: When thinking about XML tags outside of your final response, use %lt; and %gt; instead of angle brackets to avoid confusing the XML parser. You should retain any Use <hidden>...</hidden> text inside the turnResult or moveTurnResult tags so they remain in your context for later.
 
 {#6. Consider whether any new trackers, scheduled events, or non-player character relationship labels should be added that would be relevant, make things more interesting, add to tension, or help the player keep track of important information. If so, use the tool calls `addTracker` for new trackers, `scheduleEvent` for new timed events, and `setRelationship` for short NPC-to-NPC relationship labels. If adding multiple trackers or relationships, prefer one `items` batch call for that tool. Do not use `setRelationship` when either character is the player. Don't attempt to update or remove any existing trackers or scheduled events.
@@ -265,6 +279,8 @@ Write your final, refined prose inside the turnResult or moveTurnResult tags bel
 {% else %}
 Write your final, refined prose inside the turnResult or moveTurnResult tags below, using what you determined above, using no more than {{ config.prose_length }}. Adhere to every skill-check, opposed skill-check, and attack outcome you received, applying the authoritative check-outcome contract above. Don't call them again.
 {% endif %}
+
+{% include "_includes/player-action-dialogue.njk" %}
 
 Use this format: 
 1a. ...
@@ -301,6 +317,7 @@ OR, if the player travels to a place that would constitute a different location 
 
 {% include "_includes/travel-prose.njk" %}
 {% else %}
+{% include "_includes/player-action-dialogue.njk" %}
 The character attempted the above action. Provide a {{ config.prose_length }} response, strictly adhering to the degree of success listed in actionStatus, regardless of how hard the action is. Under NO circumestances should you repeat any previous response. In interactions between the player and NPCs, adhere to the NPC's personality and their disposition toward the player. Pay attention to what it makes sense for NPCs to know based on their awareness and what they may have observed or been told. They are not clairvoyant. 
 {% endif %}
 {% endif %}

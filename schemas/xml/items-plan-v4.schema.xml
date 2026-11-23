@@ -1,0 +1,9 @@
+<itemsPlan>
+  <item optional="true" multiple="true">
+    <name optional="true">Unknown portable item canonical name; omit when supplied by the request</name>
+    <rarity optional="true">Configured rarity key or label. Required for each row unless that exact requested row already supplies rarity; a known name or catalogue example does not fix rarity.</rarity>
+    <count optional="true">Nonnegative integer stack quantity; omit to retain the supplied request quantity, or default to one when none was supplied</count>
+    <designIntent optional="true">Nonblank brief intended form, use or distinguishing feature for a newly proposed portable design. Omit only when that exact requested row already supplies a fixed name or explicit designIntent, shortDescription or description. Character or world prose elsewhere does not fix this field; briefly restating its relevant design cue here is allowed.</designIntent>
+    <relativeLevel optional="true">Integer level offset; omit to retain the supplied request offset, or default to zero when none was supplied</relativeLevel>
+  </item>
+</itemsPlan>

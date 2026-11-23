@@ -1,5 +1,6 @@
 const LlamaCppRouterClient = require('./LlamaCppRouterClient.js');
 const StrataVramClient = require('./StrataVramClient.js');
+const AdamantVramClient = require('./AdamantVramClient.js');
 const StrataImageContextCache = require('./StrataImageContextCache.js');
 const LLMClient = require('./LLMClient.js');
 const { throwIfAborted } = require('./image_client_utils.js');
@@ -15,6 +16,8 @@ class ImageGenerationModelLifecycle {
         resolveStrataTarget = null,
         createStrataClient = options => new StrataVramClient(options),
         createStrataContextCache = options => new StrataImageContextCache(options),
+        resolveAdamantTarget = null,
+        createAdamantClient = options => new AdamantVramClient(options),
         onComfyCacheMonitorFallback = async () => {},
         logger = console
     } = {}) {
@@ -42,6 +45,12 @@ class ImageGenerationModelLifecycle {
         if (typeof createStrataContextCache !== 'function') {
             throw new Error('ImageGenerationModelLifecycle createStrataContextCache must be a function.');
         }
+        if (resolveAdamantTarget !== null && typeof resolveAdamantTarget !== 'function') {
+            throw new Error('ImageGenerationModelLifecycle resolveAdamantTarget must be a function.');
+        }
+        if (typeof createAdamantClient !== 'function') {
+            throw new Error('ImageGenerationModelLifecycle createAdamantClient must be a function.');
+        }
         if (typeof onComfyCacheMonitorFallback !== 'function') {
             throw new Error('ImageGenerationModelLifecycle onComfyCacheMonitorFallback must be a function.');
         }
@@ -55,13 +64,15 @@ class ImageGenerationModelLifecycle {
         this.resolveStrataTarget = resolveStrataTarget;
         this.createStrataClient = createStrataClient;
         this.createStrataContextCache = createStrataContextCache;
+        this.resolveAdamantTarget = resolveAdamantTarget;
+        this.createAdamantClient = createAdamantClient;
         this.onComfyCacheMonitorFallback = onComfyCacheMonitorFallback;
         this.logger = logger;
     }
 
     async run({ mode = 'none', renderBatch, signal = null } = {}) {
-        if (!['none', 'unload', 'terminate', 'strata_vram', 'strata_ram_standby'].includes(mode)) {
-            throw new Error('Image model lifecycle mode must be one of: none, unload, terminate, strata_vram, strata_ram_standby.');
+        if (!['none', 'unload', 'terminate', 'strata_vram', 'strata_ram_standby', 'adamant_vram'].includes(mode)) {
+            throw new Error('Image model lifecycle mode must be one of: none, unload, terminate, strata_vram, strata_ram_standby, adamant_vram.');
         }
         if (typeof renderBatch !== 'function') {
             throw new Error('Image model lifecycle requires renderBatch().');
@@ -72,7 +83,10 @@ class ImageGenerationModelLifecycle {
         return this.withExclusiveModelLifecycle(async () => {
             const execute = async () => {
                 if (mode === 'none' || (managed && controller.confirmedOff)) return renderBatch();
-                if (mode === 'strata_vram') return this.runWithStrataVram(renderBatch, signal);
+                if (mode === 'strata_vram' || mode === 'adamant_vram') {
+                    const provider = mode === 'strata_vram' ? 'Strata' : 'Adamant';
+                    return this.runWithElasticVram(provider, renderBatch, signal);
+                }
                 if (mode === 'strata_ram_standby') return this.runWithStrataRamStandby(renderBatch, signal);
                 if (mode === 'terminate') return this.runWithTerminatedLocalServer(renderBatch);
                 return this.runWithUnloadedRouterModel(renderBatch);
@@ -99,14 +113,17 @@ class ImageGenerationModelLifecycle {
         }
     }
 
-    async runWithStrataVram(renderBatch, signal) {
+    async runWithElasticVram(provider, renderBatch, signal) {
         throwIfAborted(signal, 'Image model lifecycle cancelled.');
-        if (!this.resolveStrataTarget) throw new Error('Strata image handoff requires resolveStrataTarget().');
+        const isStrata = provider === 'Strata';
+        const resolveTarget = isStrata ? this.resolveStrataTarget : this.resolveAdamantTarget;
+        const createClient = isStrata ? this.createStrataClient : this.createAdamantClient;
+        if (!resolveTarget) throw new Error(`${provider} image handoff requires resolve${provider}Target().`);
         // Resolve exactly once: a configuration reload must not change the recovery target.
-        const target = await this.resolveStrataTarget();
-        const strata = this.createStrataClient({ ...target, signal });
+        const target = await resolveTarget.call(this);
+        const client = createClient.call(this, { ...target, signal });
         let contextCache = null;
-        if (target.contextCacheDirectory && !LLMClient.hasProtectedStrataSnapshot()) {
+        if (isStrata && target.contextCacheDirectory && !LLMClient.hasProtectedStrataSnapshot()) {
             contextCache = this.createStrataContextCache({
                 ...target, filename: StrataImageContextCache.installationFilename, signal
             });
@@ -127,21 +144,27 @@ class ImageGenerationModelLifecycle {
                 }
                 throwIfAborted(signal, 'Image model lifecycle cancelled after context save.');
             }
-            const released = await strata.releaseForImages();
+            const released = await client.releaseForImages();
             releaseStarted = true;
-            this.logger.log(`🧠 Strata made ${released.vram_free_mib} MiB total VRAM available for image rendering while keeping its engine and RAM arena loaded.`);
+            const retained = isStrata ? 'its engine and RAM arena' : 'its model';
+            this.logger.log(`🧠 ${provider} made ${released.vram_free_mib} MiB total VRAM available for image rendering while keeping ${retained} loaded.`);
             throwIfAborted(signal, 'Image model lifecycle cancelled before rendering.');
             result = await renderBatch();
         } catch (error) {
             errors.push(error);
-            releaseStarted ||= error?.releaseMayHaveStarted === true || strata.releaseMayHaveStarted === true;
+            releaseStarted ||= error?.releaseMayHaveStarted === true || client.releaseMayHaveStarted === true;
         }
         if (releaseStarted) {
             // Both operations must run even after cancellation or an ambiguous shrink timeout.
             try { await this.releaseComfyVram(); } catch (error) { errors.push(error); }
             try {
-                await strata.restore();
-                this.logger.log('🧠 Restored Strata\'s startup VRAM reserve without reloading its model.');
+                const restored = await client.restore();
+                if (!isStrata && restored.previousExpertSlots > 0
+                    && (restored.previousExpertSlots - restored.expert_slots) / restored.previousExpertSlots >= 0.15) {
+                    this.logger.warn(`Adamant restored its startup VRAM reserve with ${restored.expert_slots} of ${restored.previousExpertSlots} pre-render expert slots.`);
+                } else {
+                    this.logger.log(`🧠 Restored ${provider}'s startup VRAM reserve without reloading its model.`);
+                }
             } catch (error) { errors.push(error); }
         }
         if (contextCache?.hasSavedSnapshot) {
@@ -156,7 +179,7 @@ class ImageGenerationModelLifecycle {
                 } else errors.push(error);
             }
         }
-        if (errors.length > 1) throw new AggregateError(errors, 'Strata image handoff failed; rendering and recovery errors are preserved.');
+        if (errors.length > 1) throw new AggregateError(errors, `${provider} image handoff failed; rendering and recovery errors are preserved.`);
         if (errors.length === 1) throw errors[0];
         return result;
     }

@@ -959,3 +959,28 @@ test('JSON prime leaves a fresh stream start timeout for the main request', { co
         assert.equal(posts, 2);
     } finally { axios.post = old.post; Globals.baseDir = old.base; Globals.config = old.config; Globals.realtimeHub = old.hub; LLMClient.resetSharedPrefixPrimeStateForTests(); }
 });
+
+test('Adamant slot progress keeps a delayed response alive before HTTP headers arrive', { concurrency: false }, async () => {
+    const old = { post: axios.post, get: axios.get, base: Globals.baseDir, config: Globals.config, hub: Globals.realtimeHub };
+    installPromptProgressConfig(makeTempBaseDir('adamant-delayed-headers'));
+    Object.assign(Globals.config.ai, { endpoint: 'http://localhost:8080/v1/chat/completions', local_llm_provider: 'adamant', stream_start_timeout: 1 });
+    const entries = [], requests = [];
+    Globals.realtimeHub = { emit(_room, type, payload) { if (type === 'prompt_progress') entries.push(...(payload.entries || [])); } };
+    axios.get = async url => {
+        requests.push(url);
+        return { data: requests.length === 1 ? [{ is_processing: false }] : [{ is_processing: true, model: 'test-model', api: 'openai', state: 'prefill', prompt_tokens: 100, prefill_done: requests.length * 20 }] };
+    };
+    axios.post = async () => {
+        await new Promise(resolve => setTimeout(resolve, 1600));
+        return { status: 200, statusText: 'OK', data: Readable.from(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n']) };
+    };
+    try {
+        assert.equal(await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'Fixture.' }], metadataLabel: 'adamant_delayed_headers', validateXML: false, retryAttempts: 0, output: 'stdout' }), 'ok');
+        assert.ok(requests.length >= 3);
+        assert.ok(requests.every(url => url === 'http://localhost:8080/slots'));
+        assert.ok(entries.some(entry => entry.progressPhase === 'context' && entry.contextProgress?.processed > 0));
+    } finally {
+        axios.post = old.post; axios.get = old.get; Globals.baseDir = old.base; Globals.config = old.config; Globals.realtimeHub = old.hub;
+        LLMClient.resetPromptOutputCharacterStatsForTests();
+    }
+});

@@ -71,7 +71,9 @@ mechanics/reference validation remain enforced. Access records have generation
 provenance and commit atomically with learned entries. Baseline rank-1 skills
 alone still do not grant later specialist access; magic is not globally public.
 Costs, checks, effects, resource directions and canonical formula variables are
-validated before acquisition. Learning pays
+validated before acquisition. Weapon damage validates `toughnessAttribute` on
+the effect's own check when present and otherwise on the revision's attack check.
+This includes weapon damage produced by a mixed recipe. Learning pays
 no cast costs, applies no effects, advances no time and consumes no NPC action.
 Other memberships of that shared technique do not automatically grant actor access.
 Equipment grants remain separate from learned knowledge.
@@ -149,3 +151,11 @@ Standard output uses `starting-techniques.schema.xml`. TinyBrain roster and per-
 The custom TinyBrain parsers also declare their output contracts as `startingTechniquePlan` and `technique`. The runner therefore retains the same response root through checkpoint scope and retries, including when an injected completion adapter relies on scope instead of selecting its own file schema.
 
 The final response parser aggregates independent actor records, candidate entries and missing-actor coverage through [ResponseValidation](ResponseValidation.md), up to ten distinct issues for the complete rejected response. Standard batches and TinyBrain expansion checkpoints share this parser and retain contextual causes. A readable known actor ID counts toward coverage even when its mechanics fail, avoiding a second misleading missing-actor error. The compact TinyBrain roster planner and actor-aware learning-batch preparation keep their existing dependency ordering. No partial response is accepted or committed.
+
+Before accepting a TinyBrain roster, technique names use the shared automatic
+authoring placeholder validator. Newly proposed discipline access requirements
+are checked through `TechniqueService.validateDisciplineRequirementReferences`
+after the complete parent roster is staged, against those staged parents and
+the prepared catalogue definitions. This permits valid same-roster parent
+references while rejecting nonexistent prerequisite IDs before parent metadata
+is fixed. It does not add actor qualification gates to starting acquisition.

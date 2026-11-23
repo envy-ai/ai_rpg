@@ -43,8 +43,14 @@ constructing the Region or instantiating child locations; the layout XML's
 placeholder region-level `relativeLevel` is not the authoritative average.
 Starting-world callers explicitly supply `averageLevel: 1`; an origin-free
 generator likewise starts at `1`. Explicit positive-integer `averageLevel`
-remains available to native callers. Location and NPC relative levels remain
-separate offsets from their regional/location bases.
+remains available to native callers. These new absolute levels, including
+provisional doorway levels, are then floored by root
+[`minimum_new_region_level`](../config.md#minimum-new-region-level), default
+`"1"`, using the current player's level (native level-1 context without a player).
+Pending expansion applies that floor anew at expansion time after adding the
+saved offset once; it does not replace or raise the saved source anchor. Existing
+regions, loading and editing are unaffected. Location and NPC relative levels
+remain separate offsets from their regional/location bases.
 
 Native direct-generator callers may also supply an integer `relativeLevel`
 with a recorded `originLocation`/current source region; explicit `0` bypasses

@@ -85,6 +85,15 @@ levels. Generated connected-region definitions must supply an integer offset;
 omission or malformed values enter the existing layout correction loop instead
 of silently becoming zero.
 
+After computing a new region's absolute level, the server applies the root
+[`minimum_new_region_level`](../config.md#minimum-new-region-level) formula
+(default `"1"`). Its `level` variable is the current player's level, using the
+native level-1 context when no player exists. Direct generation, explicit
+absolute averages, and provisional entry stubs use this floor. Pending expansion
+re-evaluates it at the player's then-current level after adding the saved offset
+to its original source anchor once. Existing regions, load hydration and manual
+level edits are unaffected. Location/NPC offsets remain separate.
+
 `locationBlueprints` are generated-region plans that server generation turns into location stubs. Each blueprint normalizes to:
 
 - `name`: required non-empty string.
@@ -122,7 +131,8 @@ records; transport/cancellation failures keep their existing behavior.
 - `<relativeLevel>` into parser data `averageLevel` using whole-number minimum `1`.
   Server generation replaces this layout placeholder with its authoritative
   source average plus a selected offset before construction/instantiation.
-  Starting-world generation explicitly uses average `1`.
+  Starting-world generation explicitly supplies average `1` before the configured
+  minimum-new-region-level floor is applied.
 - `<numImportantNPCs>`.
 - `<locations><location>` direct children only. Nested `<location>` tags inside other structures, such as vehicle destination tags, are ignored for region-blueprint parsing.
 - Location blueprint fields: `<name>`, `<description>`, `<shortDescription>`, `<relativeLevel>`, `<numNpcs>`, `<numHostiles>`, `<hasWeather>`, `<controllingFaction>`, and `<exits><exit>`.

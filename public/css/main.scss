@@ -3663,10 +3663,12 @@ p:not(:last-child) {
 
 .exit-item:hover .exit-edit-button,
 .exit-item:hover .exit-delete-button,
+.exit-item:focus-within .exit-edit-button,
+.exit-item:focus-within .exit-delete-button,
 .exit-edit-button:focus,
 .exit-delete-button:focus {
   opacity: 1;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .exit-button:hover {
@@ -11826,6 +11828,11 @@ body.dark .thing-toggle-hint {
     opacity 0.15s ease,
     transform 0.15s ease;
   z-index: 80;
+
+  // Unopened card menus must not extend the list's scrollable area.
+  &:not(.is-open) {
+    display: none;
+  }
 }
 
 .entity-context-menu.entity-context-menu--floating {

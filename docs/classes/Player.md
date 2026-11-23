@@ -159,6 +159,12 @@ membership, then restores only native Set order and its raw prior timestamp.
 It does not run equip, mod, transfer or stack-merge hooks.
   - Gear: `getGear()`, `getGearSlotsByType()`, `getEquippedSlotForThing(...)`, `hasEquippedThing(...)`, `getEquippedItemIdForType(slotType)`.
   - Equip flows: `equipItem(...)`, `equipItemInSlot(...)`, `unequipItemId(...)`, `unequipSlot(...)`.
+  - `queueNpcEquipmentCheck(thing)` schedules a check for a living NPC that can
+    wear the transferred item's slot type. `flushNpcEquipmentCheck()` drains
+    pending work once after an event pass. Explicit equipment events reserve
+    the affected slots and items against automated changes from that pass and
+    stale in-flight selections. Native equipment changes publish the visible
+    inventory and derived status changes through the turn context.
   - `dropAllInventoryItems()`.
 - Currency:
   - `getCurrency()`, `setCurrency(value)`, `adjustCurrency(delta)`.

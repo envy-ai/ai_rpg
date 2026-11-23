@@ -36,7 +36,7 @@ function loadGenerateItemsByNames({ responses, retryAttempts = 2, parseThingsXml
         TypeError,
         Utils, ItemCatalogue: require('../ItemCatalogue.js'), PromptFailureReporter: require('../PromptFailureReporter.js'),
         runtimeGenerationId: 1, players: new Map(), bindCommittedItemFamilyReferences() {},
-        createItemReuseSession: () => ({ getPromptFamilies: () => [], resolve: async () => null, assertCurrent() {}, commit() { return []; } }),
+        createItemReuseSession: () => ({ getPromptFamilies: () => [], resolve: async () => null, resolveBatch: async entries => entries.map(() => null), assertCurrent() {}, commit() { return []; } }),
         markItemReuseProvenance: () => {},
         getThingGenerationSchemaExtensions: () => [],
         config: { ai: { retryAttempts } },
@@ -44,7 +44,7 @@ function loadGenerateItemsByNames({ responses, retryAttempts = 2, parseThingsXml
         Things: new Map(),
         Location: { get: id => { throw new Error(`Unexpected location lookup: ${id}`); } },
         Thing: { getRarityDefinition: () => null, getById: id => context.things.get(id) || null },
-        LLMClient: { logPrompt: entry => { promptLogs.push(entry); return '/test/logs/single-thing.log'; } },
+        LLMClient: { logPrompt: entry => { promptLogs.push(entry); return '/test/logs/single-thing.log'; }, withPromptQueueReservation: callback => callback({}), withPromptQueueReservationNested: (_reservation, callback) => callback() },
         promptEnv: {
             render: () => '<template><systemPrompt>system</systemPrompt><generationPrompt>Generate one thing.</generationPrompt></template>'
         },

@@ -1,0 +1,37 @@
+{% macro interludeContext(location, interlude) -%}
+<task>Describe how other characters here pursued their own wants and needs while the crafter was occupied.</task>
+
+Location: {{ location.name | xmlText }}
+Crafter: {{ interlude.actorName | xmlText }}
+Activity: {{ interlude.mode | xmlText }}
+Time available: {{ interlude.elapsedMinutes }} in-game minutes
+Resolved crafting outcome (for continuity only): {{ interlude.summary | xmlText }}
+
+Characters who were already here and could act (name, exact actor ID):
+{% for participant in interlude.participants -%}
+- {{ participant.name | xmlText }} ({{ participant.id | xmlText }})
+{% endfor %}
+
+Keep all activity at this location with the listed cast and within the time already spent. The crafter is occupied. Preserve the resolved outcome, used materials, and outputs. Leave out reactions to what the crafter made, recovered, or changed. Do not make a choice for the player, interrupt or undo the craft, introduce arrivals or departures, or add elapsed time.
+{%- endmacro %}
+
+{% macro interludeMotives() -%}
+Review every eligible character's established emotional state, immediate wants, and any longer-term desire that matters here. Use ordinary immediate wants where they fit. Do not invent a motive, secret, problem, or plot goal. Check every character's current needs in the supplied location and party context before choosing whom to write about. Treat severe needs as a priority and notice needs they can address before those become desperate. Keep only motives and unmet needs relevant to this interval.
+{%- endmacro %}
+
+{% macro interludeInitiatives() -%}
+Choose actions that follow from the characters' own motives and needs and that they can take while the crafter works. Give a character with a pressing need a feasible way to address it when possible. Use only resources already established and available to that character. If direct relief is blocked, they may take a feasible workaround or ask another listed character for help without assuming a response. Do not invent supplies or assume the need is satisfied. Continue any established rest or other self-care only if it produces a new development worth narrating.
+
+Give other relevant wants room to shape practical actions and conversation. A motive does not require a new plot beat or a separate activity for every character. Include only concrete developments the player can observe or learn about here. A development may involve another listed character, but count it only once.
+{%- endmacro %}
+
+{% macro interludeResult() -%}
+Return exactly one XML document. Use one <activity> per character whose actions you describe, with their exact <actorId> from above and a brief player-facing <prose> paragraph as plain text or CDATA. Identify the acting character by name in each paragraph. When someone actually eats, drinks, rests, or completes other self-care, describe what they did concretely. Describe attempts or requests without turning them into successes. Omit inactive characters. When the scene has no meaningful developments, return <craftingInterlude/>.
+
+<craftingInterlude>
+  <activity>
+    <actorId>exact eligible character ID</actorId>
+    <prose>what the player observed during the activity</prose>
+  </activity>
+</craftingInterlude>
+{%- endmacro %}

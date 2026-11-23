@@ -1227,3 +1227,25 @@ test('updateObjectFields rejects a real legacy item intrinsic edit before mutati
         assert.equal(Thing.getById(thing.id), thing);
     } finally { Thing.clear(); }
 });
+
+test('updateObjectFields persists a singleton family edit and retains its canonical identity', async () => {
+    const ItemCatalogue = require('../ItemCatalogue.js');
+    const Canonical = require('../CanonicalItemFamilyService.js');
+    Thing.clear(); ItemCatalogue.clear();
+    const rarity = Thing.getAllRarityDefinitions()[0].key;
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Tool Lantern', minimumRarity: rarity, maximumRarity: rarity, rarities: [rarity],
+        variants: [{ name: 'Tool Lantern', rarity, itemOrScenery: 'item', description: 'A lamp.', unscaledAttributeBonuses: [] }] }]);
+    const data = Canonical.materialize({ family, rarity, absoluteLevel: 1, instance: { id: 'tool_singleton', count: 1, metadata: {} }, scaleBonuses: bonuses => bonuses });
+    const thing = Thing.fromJSON(data);
+    try {
+        const runtime = makeRuntime({ ThingModel: Thing, things: [thing], firstResponse: toolResponse({ objectType: 'thing', object: thing.id,
+            fields: { level: 2, isHarvestable: true } }, 'updateObjectFields') });
+        const result = await runtime.runChatCompletionWithToolLoop({ requestOptions: { messages: [{ role: 'user', content: '@Update the lamp.' }] }, metadataLabel: 'test_singleton_item_edit' });
+        assert.equal(result.toolInvocations[0].metadata.error, undefined, result.toolInvocations[0].metadata.message);
+        assert.equal(thing.level, 2); assert.equal(thing.isHarvestable, true);
+        assert.equal(thing.id, 'tool_singleton'); assert.equal(thing.metadata.itemFamilyId, family.id);
+        const updated = ItemCatalogue.getFamilyById(family.id);
+        const fresh = Canonical.materialize({ family: updated, rarity, absoluteLevel: 2, instance: { id: 'future_tool', count: 1, metadata: {} }, scaleBonuses: bonuses => bonuses });
+        assert.equal(fresh.isHarvestable, true);
+    } finally { Thing.clear(); ItemCatalogue.clear(); }
+});

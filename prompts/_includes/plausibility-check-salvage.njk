@@ -61,13 +61,16 @@ Step 2: If the action is plausible, make a list of any player abilities that are
 
 Step 3: If the action is plausible, determine the components/materials recovered for a normal (non-critical) success. {% if canonicalItemFamiliesV3 %}Use only the compact portable output roster fields below; the server resolves family descriptions and mechanics before consuming the source.{% else %}Use the following XML structure for each item, filling in all fields appropriately (including <shortDescription>):{% endif %}
 
+{% if canonicalItemFamiliesV3 and itemFamilySimilarityV4 %}{% include "_includes/item-proposal-novelty-guidance.njk" %}
+{% endif %}
+
 <salvageResults>
   <result>
     <level>success</level>
     {% if selectedSalvageBatch %}<itemsConsumed/>{% else %}<itemsConsumed>...</itemsConsumed>{% endif %}
     <itemsRecovered>
       <!-- A success fully recovers sensible components/materials matching the source item's quality. -->
-      {% if canonicalItemFamiliesV3 %}{% include "_includes/craft-portable-output-v3.njk" %}{% else %}{% include "_includes/item.njk" %}{% endif %}
+      {% if canonicalItemFamiliesV3 %}{% if itemFamilySimilarityV4 %}{% include "_includes/craft-portable-output-v4.njk" %}{% else %}{% include "_includes/craft-portable-output-v3.njk" %}{% endif %}{% else %}{% include "_includes/item.njk" %}{% endif %}
       ... more recovered items ...
     </itemsRecovered>
     <timeTaken><!-- Estimate how long the salvage attempt takes. Use one of: HH:MM (duration), integer minutes (e.g., 15), or explicit units like "2 hours", "2.5 hours", "45 minutes", "1 day, 2 hours". If no time has passed, answer 0. --></timeTaken>

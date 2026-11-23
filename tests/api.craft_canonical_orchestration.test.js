@@ -38,7 +38,7 @@ for (const { mode, failure } of ['craft', 'process', 'salvage', 'harvest'].map(m
         const things = new Map([[input.id, input]]); Thing.registerRuntimeRegistry(things);
         const mutation = new ThingMutationService();
         let resume, reached; const gate = new Promise(resolve => { resume = resolve; }); const waiting = new Promise(resolve => { reached = resolve; });
-        const session = { assertCurrent() {}, commit() {}, async resolve(entry) { reached(); await gate; return failure === 'family' ? null : { ...entry, description: 'Forged metal.', unscaledAttributeBonuses: [] }; } };
+        const session = { async resolveBatch(entries) { return Promise.all(entries.map(entry => this.resolve(entry))); }, assertCurrent() {}, commit() {}, async resolve(entry) { reached(); await gate; return failure === 'family' ? null : { ...entry, description: 'Forged metal.', unscaledAttributeBonuses: [] }; } };
         const rarity = Thing.getAllRarityDefinitions()[0].key;
         const context = { currentPlayer: player, craftingActor: player, craftEpoch: 1, requestCraftActor: player, requestCraftEpoch: 1, getRuntimeGenerationId: () => 1,
             slotItems: [{ thing: input, quantity: 1 }], consumedThings: [input], consumedItems: [{ thingId: input.id, quantity: 1 }], consumedQuantities: new Map([[input.id, 1]]),

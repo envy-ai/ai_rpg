@@ -152,12 +152,12 @@ test('first actual use of an unanchored saved tier commits its observed level fo
         }]);
         const service = new ItemReuseService({ rarityDefinitions: rarities, authorFamily: async () => { throw new Error('unexpected authoring'); } });
         const first = service.createSession();
-        await first.resolve({ name: 'Old Lamp', rarity: tiers[1], absoluteLevel: 5 });
+        await first.resolve({ name: 'Old Lamp', rarity: tiers[1], identityBound: true, absoluteLevel: 5 });
         first.commit();
         assert.equal(ItemCatalogue.getFamilyById(family.id).valueAnchors[tiers[1]].baseLevel, 5);
         assert.equal(ItemCatalogue.getFamilyById(family.id).valueAnchors[tiers[1]].basePrice, 200);
         const second = service.createSession();
-        await second.resolve({ name: 'Old Lamp', rarity: tiers[1], absoluteLevel: 10 });
+        await second.resolve({ name: 'Old Lamp', rarity: tiers[1], identityBound: true, absoluteLevel: 10 });
         second.commit();
         assert.equal(ItemCatalogue.getFamilyById(family.id).valueAnchors[tiers[1]].baseLevel, 5);
         const { materialize } = require('../CanonicalItemFamilyService.js');
@@ -186,7 +186,7 @@ test('new family values are authored at the already known requested level', asyn
         const [family] = session.commit();
         assert.deepEqual(family.valueAnchors[rarity], { basePrice: 100, baseLevel: 5 });
         const later = service.createSession();
-        const item = await later.resolve({ name: 'New Lamp', rarity, absoluteLevel: 10 });
+        const item = await later.resolve({ name: 'New Lamp', rarity, identityBound: true, absoluteLevel: 10 });
         assert.equal(item.metadata.value, 150);
     } finally { Globals.config = oldConfig; Thing.clear(); }
 });

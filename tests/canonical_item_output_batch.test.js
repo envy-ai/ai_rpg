@@ -16,7 +16,7 @@ test('craft output preparation freezes all levels, scales once, shares art, expa
     let release, reached; const gate = new Promise(resolve => { release = resolve; });
     const waiting = new Promise(resolve => { reached = resolve; });
     let referenceLevel = 4, commits = 0, scaleCalls = 0;
-    const session = { assertCurrent() {}, commit() { commits++; }, async resolve(entry) { reached(); await gate; return { ...family.variants[0], ...entry, itemFamilyId: family.id, itemReuseFamilyName: family.name }; } };
+    const session = { async resolveBatch(entries) { return Promise.all(entries.map(entry => this.resolve(entry))); }, assertCurrent() {}, commit() { commits++; }, async resolve(entry) { reached(); await gate; return { ...entry, ...family.variants[0], itemFamilyId: family.id, itemReuseFamilyName: family.name }; } };
     const entries = [{ name: 'Arc Cell', rarity, count: 2, relativeLevel: 0 }, { name: 'Stone Bench', itemOrScenery: 'scenery', rarity, count: 1, description: 'A bench.' }];
     const before = ItemCatalogue.toJSON();
     const promise = Output.prepare(entries, { session, mutationService: new ThingMutationService(), resolveLevel: () => referenceLevel,
@@ -35,7 +35,7 @@ test('craft output preparation freezes all levels, scales once, shares art, expa
 
 test('failed sibling never allocates live outputs or commits catalogue', async () => {
     Thing.clear(); ItemCatalogue.clear(); const before = ItemCatalogue.toJSON();
-    const session = { assertCurrent() {}, async resolve(entry) { return entry.name === 'Second' ? null : { ...entry, description: 'Valid.', unscaledAttributeBonuses: [] }; } };
+    const session = { async resolveBatch(entries) { return Promise.all(entries.map(entry => this.resolve(entry))); }, assertCurrent() {}, async resolve(entry) { return entry.name === 'Second' ? null : { ...entry, description: 'Valid.', unscaledAttributeBonuses: [] }; } };
     await assert.rejects(Output.prepare([{ name: 'First', rarity }, { name: 'Second', rarity }], { session, mutationService: new ThingMutationService(), resolveLevel: () => 1, scaleBonuses: values => values }), /Second.*canonical/i);
     assert.equal(Thing.getAll().length, 0); assert.deepEqual(ItemCatalogue.toJSON(), before);
 });

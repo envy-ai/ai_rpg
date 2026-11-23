@@ -15,3 +15,13 @@ New mutations save accepted native commands through [RewardToolOperations](Rewar
 Standard regular prose declares the new tools through ChatToolPolicy. TinyBrain retains its native lookup-only narrowing, including the three new read lookups, while parsed ownership/favor events reach the same domain services. Generation/tool-disabled/restricted prompts receive no extra mutation permission. Direct server-owned executor calls need an exact tool ID/source round, actual source text when no canonical user row exists, and shared admitted gameplay context.
 
 Known seed targets are preflighted through the native ownership precondition validator before graph mutation. A region seed never treats a matching ordinary Location as ownership of its containing Region; mismatched kind/name bindings reject explicitly. Location-stub placement can use a canonical pending region without expansion, preserving the separate child stub's direct ownership. Final commit rechecks the exact resolved entity and living recipient under the shared gate.
+
+## Technique rejection in player action correction
+
+`useTechnique` still requires `actor`, `intent` and a nonempty `targetIds` list
+for an ordinary operation. In a main player action, a correction can offer
+`useTechnique({reject:true})` as a separate shape for a recorded living/dead
+target mismatch. Its sole flag settles that pending attempt from engine-owned
+data and returns blocked feedback without a mutation receipt. Other tool
+contexts reject an explicit rejection request.
+

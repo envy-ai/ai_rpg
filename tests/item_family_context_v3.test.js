@@ -20,7 +20,8 @@ test('projects one holder into escaped groups with exact IDs, distinct variant s
     const groups = Array.from(doc.documentElement.childNodes).filter(node => node.nodeType === 1 && node.tagName === 'itemGroup');
     assert.equal(groups.length, 1);
     assert.match(xml, /Lamp &amp; Lens/);
-    assert.match(xml, /common L\.2 x2, rare L\.4 x1/);
+    assert.doesNotMatch(xml, /<summary>/);
+    assert.match(xml, /<id>one<\/id><count>2<\/count>/);
     assert.match(xml, /<id>one<\/id><count>2<\/count>/);
     assert.match(xml, /<amount>0<\/amount>/);
     assert.match(xml, /<id>two<\/id>/);
@@ -45,7 +46,7 @@ test('native base-context renders v3 holder groups with registered filter and th
     assert.match(rendered, /<itemGroup>/);
     for (const id of ['player_a', 'player_b', 'ground']) assert.match(rendered, new RegExp(`<id>${id}</id>`));
     assert.match(rendered, /Lamp &amp; Lens/);
-    assert.match(rendered, /common L\.2 x1, rare L\.4 x1/);
+    assert.doesNotMatch(rendered, /<summary>/);
 });
 
 test('native base-context preserves unranked legacy items without inventing rarity or level', () => {
@@ -92,7 +93,7 @@ test('compact empty XML preserves the complete item infoset including nested con
         children: Array.from(node.childNodes || []).filter(value => value.nodeType === 1 || (value.nodeType === 3 && value.nodeValue.length))
             .map(value => value.nodeType === 1 ? infoset(value) : value.nodeValue) });
     assert.deepEqual(infoset(Utils.parseXmlDocumentStrict(compact).documentElement), infoset(Utils.parseXmlDocumentStrict(expanded).documentElement));
-    assert.match(compact, /<statusEffects\/>/); assert.match(compact, /<attributeBonuses\/>/); assert.match(compact, /<details\/>/);
+    assert.doesNotMatch(compact, /<statusEffects/); assert.match(compact, /<attributeBonuses\/>/); assert.match(compact, /<details\/>/);
     assert.match(compact, /<containerContents\/>/); assert.match(compact, /<amount>0<\/amount>/); assert.match(compact, /<enabled>false<\/enabled>/);
     assert.match(compact, /<hiddenFromPlayer>false<\/hiddenFromPlayer>/); assert.match(compact, /<modState><empty><\/empty><value>0<\/value><\/modState>/);
     assert.deepEqual(records, before);
@@ -107,7 +108,10 @@ test('short mode emits grouped Markdown with exact variant identities and compac
         item('short_legacy', null, null, { name: 'Old Device' })];
     const before = structuredClone(records);
     const output = ItemContextProjection.render(records, { rarityDefinitions, useShortDescriptions: true });
-    assert.match(output, /\* Lamp &amp; Lens[^\n]*common[^\n]*L\.?2[^\n]*2[^\n]*rare[^\n]*L\.?4[^\n]*3/i);
+    assert.match(output, /\* Lamp &amp; Lens(?:\s|$)/);
+    assert.doesNotMatch(output, /\* Lamp &amp; Lens[^\n]*common/);
+    assert.match(output, /common L\.2 x2:.*short_a x2/);
+    assert.match(output, /rare L\.4 x3:.*short_b x3/);
     for (const id of ['short_a', 'short_b', 'short_child', 'short_hidden', 'short_scenery', 'short_legacy']) assert.ok(output.includes(id), id);
     assert.ok(!output.includes('short_installed'));
     assert.match(output, /Short &amp; bright/); assert.match(output, /Rare lamp/); assert.match(output, /hand/i);
@@ -144,10 +148,13 @@ test('compact item value distinguishes unrecorded amounts from explicit zero', (
 
 test('hidden compact container retains hidden count and nested child identity', () => {
     const hidden = item('hidden_parent', 'common', 1, { hiddenFromPlayer: true, count: 3, isContainer: true,
-        containerContents: [item('hidden_child', 'rare', 2, { count: 2 })] });
+        containerContents: [item('hidden_child', 'rare', 2, { count: 2 })],
+        statusEffects: [{ name: 'Enchanted', shortDescription: 'Faint glow.', duration: 4 }] });
     const output = ItemContextProjection.render([hidden], { rarityDefinitions, useShortDescriptions: true });
     assert.match(output, /<hiddenThing>[\s\S]*<count>3<\/count>/);
     assert.match(output, /hidden_child/); assert.match(output, /x2/);
+    assert.match(output, /<hiddenThing>[\s\S]*\* Enchanted: Faint glow\./);
+    assert.doesNotMatch(output, /<duration>4<\/duration>/);
 });
 
 test('native short base context keeps every holder item list compact and preserves exact selection details', () => {
@@ -177,12 +184,14 @@ test('native short base context keeps every holder item list compact and preserv
             const matching = sections.filter(section => section.includes(id));
             assert.equal(matching.length, 1, `${id} must appear only in its own holder section`);
             const section = matching[0];
-            assert.ok(section.includes(`* ${name} (${rarity} L.${level} x${count})`));
+            assert.ok(section.includes(`* ${name}`));
+            assert.match(section, new RegExp(`${rarity} L\\.${level} x${count}:`));
             assert.ok(section.includes(`${id} x${count}`)); assert.ok(section.includes(`${name} summary`));
             assert.doesNotMatch(section, /<\/?(?:itemGroup|variants|variant|item|attributeBonuses|statusEffects)(?:\s|>|\/)/);
         }
         const player = sections.find(section => section.includes('player_markdown'));
-        assert.match(player, /\* Nested Token \(rare L\.5 x3\)/);
+        assert.match(player, /\* Nested Token/);
+        assert.match(player, /rare L\.5 x3:/);
         assert.match(player, /nested_markdown x3/); assert.match(player, /Nested Token summary/);
     }
     assertCompact(render());
@@ -190,4 +199,37 @@ test('native short base context keeps every holder item list compact and preserv
     env.addFilter('itemContextXml', items => new nunjucks.runtime.SafeString(ItemContextProjection.render(items, { rarityDefinitions, useShortDescriptions: false })));
     assert.throws(() => assertCompact(render()), /must appear only|false == true|itemGroup|The expression evaluated/i,
         'the regression check must fail when the actual filter is forced to verbose XML');
+});
+
+test('full item context keeps use and equip effect mechanics distinct from concise applied statuses', () => {
+    const record = item('active_item', 'common', 1, {
+        statusEffects: [{ name: 'Active', shortDescription: 'Already active.', duration: 7, attributes: [{ attribute: 'strength', modifier: 3 }] }],
+        causeStatusEffectsOnTarget: [{ name: 'On use', duration: 12 }],
+        causeStatusEffectsOnEquipper: [{ name: 'On equip', duration: 20 }]
+    });
+    const full = ItemContextProjection.render([record], { rarityDefinitions, useShortDescriptions: false });
+    assert.match(full, /<statusEffects>\n\* Active: Already active\.\n<\/statusEffects>/);
+    assert.doesNotMatch(full, /<duration>7<\/duration>|<modifier>3<\/modifier>/);
+    assert.match(full, /<causeStatusEffectsOnTarget>[\s\S]*<name>On use<\/name>[\s\S]*<duration>12<\/duration>/);
+    assert.match(full, /<causeStatusEffectsOnEquipper>[\s\S]*<name>On equip<\/name>[\s\S]*<duration>20<\/duration>/);
+});
+
+test('family summary groups exact bound families by holder and tiers, while keeping unbound and hidden identities', () => {
+    const records = [
+        item('bound_a', 'common', 2, { itemFamilyId: 'itemfamily_1', count: 2 }),
+        item('bound_b', 'common', 2, { itemFamilyId: 'itemfamily_1', count: 3 }),
+        item('bound_c', 'rare', 5, { itemFamilyId: 'itemfamily_1', count: 4 }),
+        item('other_family', 'common', 2, { itemFamilyId: 'itemfamily_2', count: 1 }),
+        item('unbound', 'common', 2, { count: 6 }),
+        item('legacy_unranked', null, null, { itemFamilyId: 'itemfamily_3' }),
+        item('hidden_bound', 'common', 2, { itemFamilyId: 'itemfamily_1', hiddenFromPlayer: true })
+    ];
+    const output = ItemContextProjection.render(records, { rarityDefinitions, useShortDescriptions: true, itemFamilySummaryOnly: true });
+    assert.match(output, /\* Lamp &amp; Lens \[itemfamily_1\] \(common L\.2 x5, rare L\.5 x4\)/);
+    assert.match(output, /\* Lamp &amp; Lens \[itemfamily_2\] \(common L\.2 x1\)/);
+    assert.doesNotMatch(output, /bound_a|bound_b|bound_c|other_family/);
+    assert.match(output, /unbound/); assert.match(output, /legacy_unranked/);
+    assert.match(output, /<hiddenThing>[\s\S]*hidden_bound/);
+    const exact = ItemContextProjection.render(records, { rarityDefinitions, useShortDescriptions: true });
+    for (const id of ['bound_a', 'bound_b', 'bound_c', 'other_family']) assert.match(exact, new RegExp(id));
 });

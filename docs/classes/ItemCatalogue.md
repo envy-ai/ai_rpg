@@ -48,7 +48,31 @@ Extending an existing family that had no artwork map keeps that field absent
 until an image is actually assigned; an empty map is not inserted merely by
 committing an otherwise unchanged variant.
 
+An explicit singleton-family edit can revise the existing rarity variant
+under the same family ID. The commit verifies the saved family fingerprint
+and the sole live unit, then updates the catalogue's revision and search index.
+The native caller commits the edited item with the family so future copies use
+the revised variant. The existing price anchor is preserved unless the edit
+explicitly changes the tier's price.
+
 Loading validates family ranges against the configured rarity order, including every intermediate tier. Unknown or missing variants reject before world reset. Historical observed snapshots still preserve their recorded rarity keys. Live observations never overwrite family templates. `generation` increments on clear/hydration so asynchronous sessions cannot commit into a replacement game.
+
+`getFamiliesByName` uses a direct normalized-name index and clones only matching
+families. `searchFamilies(query, { limit = 8, stagedFamilies = [] })` owns the
+incremental [ItemFamilySearchIndex](ItemFamilySearchIndex.md), searching weighted
+name/short/full text with the required local
+[ItemFamilySynonyms](ItemFamilySynonyms.md) resource. `familyCount` exposes saved
+family count without copying records. Queries return only a bounded detached
+shortlist; staging overlays remain operation-local.
+
+`familyRevision` is a monotonic process-local mutation counter independent of
+world `generation`. Successful family commits, rollback, transactional restore,
+clear/hydration and value-anchor publication advance it. Name and search postings
+update at the same text-mutation boundaries. Artwork-only updates do not advance
+it or reindex text. Search results resolve saved IDs back to current families so
+fresh anchors and artwork remain visible without text reindexing. Neither
+revision nor any derived index is serialized; hydration reconstructs indices
+from validated saved families and preserves all existing IDs.
 
 See [ItemReuseService](ItemReuseService.md) for all-item family authoring, reuse and
 contiguous extension. There is no standard/nonstandard decision in model output.

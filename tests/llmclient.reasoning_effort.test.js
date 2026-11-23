@@ -168,3 +168,16 @@ test('LLMClient configuration rejects non-string reasoning_effort', () => {
 
     assert.match(errors.join('\n'), /reasoning_effort must be a string/i);
 });
+
+test('Adamant reasoning false uses chat template kwargs while preserving other template options', { concurrency: false }, async () => {
+    const payload = await captureChatCompletionPayload({
+        aiConfig: buildAiConfig({
+            endpoint: 'http://localhost:8080/v1/chat/completions',
+            local_llm_provider: 'adamant',
+            reasoning: false,
+            custom_args: { chat_template_kwargs: { custom_option: 'kept', enable_thinking: true } }
+        })
+    });
+    assert.deepEqual(payload.chat_template_kwargs, { custom_option: 'kept', enable_thinking: false });
+    assert.equal(Object.hasOwn(payload, 'reasoning'), false);
+});

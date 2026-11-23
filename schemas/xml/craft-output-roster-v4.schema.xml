@@ -1,0 +1,8 @@
+<item>
+  <name>Canonical portable output name</name>
+  <designIntent optional="true">Brief intended form, use or distinguishing feature of the new portable output</designIntent>
+  <rarity>Configured rarity key</rarity>
+  <count optional="true">Positive integer quantity; omitted for one</count>
+  <relativeLevel optional="true">Integer level offset; omitted for zero</relativeLevel>
+  <itemOrScenery optional="true">Optional item echo; portable kind is already known</itemOrScenery>
+</item>

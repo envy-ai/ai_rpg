@@ -160,3 +160,22 @@ test('excluding the current input leaves stored scene coverage and older history
     assert.match(full.fullGameHistory, /A current action/);
     assert.equal(history.at(-1).id, 'current');
 });
+
+test('compressed scene stays unchanged while each uncovered same-location turn gets a location label', () => {
+    const chatHistory = createHistory();
+    chatHistory[4].locationId = 'room';
+    chatHistory.push(
+        { id: 'user-4', role: 'user', content: 'Inspect the table.', locationId: 'room' },
+        { id: 'story-4', role: 'assistant', type: 'player-action', parentId: 'user-4', content: 'A key rests there.', locationId: 'room' }
+    );
+    const config = { recent_history_turns: 1, recent_history_batch_interval: 1,
+        summaries: { max_unsummarized_log_entries: 10, max_summarized_log_entries: 100 } };
+    const gameLocations = new Map([['room', { id: 'room', name: 'Workshop' }]]);
+    const result = loadBuildBasePromptContext({ chatHistory, config, sceneSummaries: createSceneSummaryStore(),
+        saveMetadata: { summaryStyle: 'scene' }, sandbox: { gameLocations } })();
+    assert.match(result.gameHistory, /The stable summarized scene\./);
+    assert.doesNotMatch(result.gameHistory, /First old prose|Second old prose/);
+    assert.match(result.gameHistory, /\[location: Workshop\][\s\S]*Inspect the table\./);
+    assert.match(result.recentGameHistory, /^\[location: Workshop\][\s\S]*A key rests there\./);
+    assert.match(result.fullGameHistory, /Inspect the table\.[\s\S]*A key rests there\./);
+});

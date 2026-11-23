@@ -1,0 +1,2 @@
+{% for family in itemReuseFamilies %}* {% if family.id %}{{ family.id | xmlText }}: {% endif %}{{ family.name | xmlText }} ({% for rarity in family.rarities %}{{ rarity | xmlText }}{% if not loop.last %}, {% endif %}{% endfor %})
+{% endfor %}

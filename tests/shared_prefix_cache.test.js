@@ -485,3 +485,32 @@ test('Strata cache guard defaults off and rejects non-boolean configuration with
         assert.ok(LLMClient.getConfigurationErrors(buildAiConfig({ strata_cache_guard: value })).some(error => /strata_cache_guard.*boolean/i.test(error)));
     }
 });
+
+test('Adamant prefix capability is endpoint-bound, opt-in, and never primes separately', () => {
+    const adamant = buildAiConfig({ local_llm_provider: 'adamant', shared_prefix_cache: { provider: 'adamant', endpoint } });
+    assert.deepEqual(LLMClient.resolveSharedPrefixCacheConfiguration(adamant), { provider: 'adamant', endpoint, primeBaseContext: false });
+    assert.equal(LLMClient.resolveSharedPrefixCacheConfiguration({ ...adamant, shared_prefix_cache: { provider: 'adamant', endpoint, prime_base_context: true } }).primeBaseContext, false);
+    assert.equal(LLMClient.resolveSharedPrefixCacheConfiguration({ ...adamant, shared_prefix_cache: null }), null);
+    assert.equal(LLMClient.resolveSharedPrefixCacheConfiguration({ ...adamant, shared_prefix_cache: { provider: 'strata', endpoint: 'http://other.test/v1' } }), null);
+    assert.throws(() => LLMClient.resolveSharedPrefixCacheConfiguration({ ...adamant, shared_prefix_cache: { provider: 'adamant', endpoint: 'http://other.test/v1' } }), /endpoint.*match/i);
+});
+
+test('Adamant sends one request with the native Unicode journal pin and preserves legacy boundary behavior', { concurrency: false }, async () => {
+    const aiConfig = buildAiConfig({ local_llm_provider: 'adamant', shared_prefix_cache: { provider: 'adamant', endpoint } });
+    const marker = LLMClient.getBaseContextEndMarker();
+    const baseContext = { runtimeGeneration: 'adamant-runtime', turnToken: 'turn_1', revision: 1,
+        generationPrefix: `World 🐉.\n<contextUpdate>Lantern shines.\n</contextUpdate>\n${marker}` };
+    await runWithTransport(() => ({ prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 }), async posts => {
+        Globals.config = { ai: aiConfig, chat_tools: { request_user_input_enabled: true }, use_legacy_prompt_checks: false };
+        await LLMClient.chatCompletion({ messages: [{ role: 'user', content: `${baseContext.generationPrefix}Task.` }], baseContext,
+            metadataLabel: 'player_action', validateXML: false, output: 'silent', retryAttempts: 0 });
+        assert.equal(posts.length, 1);
+        const { message, chars } = posts[0].strata_prefix;
+        const text = posts[0].messages[message].content;
+        assert.equal(chars, Array.from(text.slice(0, text.indexOf('</contextUpdate>'))).length);
+        assert.equal(Array.from(text)[chars], '<');
+        await send(basePrompt('Scene.', 'Legacy task.'), aiConfig);
+        assert.equal(posts.length, 2);
+        assert.equal(typeof posts[1].strata_prefix.messages, 'number');
+    });
+});

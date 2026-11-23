@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`ImageGenerationModelLifecycle.js` provides the transactional ordering around a batch of ComfyUI render jobs for llama.cpp router unloading, managed-process termination, or Strata elastic/RAM standby handoff.
+`ImageGenerationModelLifecycle.js` coordinates ComfyUI render batches with llama.cpp router unloading, managed-process termination, Adamant or Strata elastic VRAM handoff, and Strata RAM standby.
 
 Router-unload mode (`mode: "unload"`) runs this order:
 
@@ -27,6 +27,16 @@ Managed-process mode (`mode: "terminate"`) instead:
 If rendering and local restart both fail, the lifecycle raises an `AggregateError` containing both failures. A termination failure prevents rendering from starting. `mode: "none"` calls the render callback directly without acquiring exclusive access. The supported modes are mutually exclusive by configuration validation.
 
 ## Server Integration
+
+Adamant mode (`mode: "adamant_vram"`) captures the root `ai` target inside the
+exclusive gate. It uses [AdamantVramClient](AdamantVramClient.md) to verify the
+loaded model and measured free VRAM, drains the render batch, releases ComfyUI
+VRAM, and restores Adamant's startup reserve. Render failure, cancellation,
+and ambiguous shrink failure still trigger cleanup and restoration. Recovery
+holds the gate until both operations settle and preserves independent errors.
+Adamant's resident KV state stays with the running engine. A verified restore
+finishes the handoff with the available expert slots. A loss of at least 15%
+relative to the pre-render count logs both counts as a warning.
 
 Strata mode (`mode: "strata_vram"`) uses the same exclusive gate and render drain:
 
@@ -77,11 +87,10 @@ batch may reuse the already resident state without waking Strata. If a standby
 request has ambiguous outcome, the lifecycle still attempts ComfyUI cleanup;
 it preserves both errors if cleanup also fails.
 
-The constructor adds optional `resolveStrataTarget`, `createStrataClient`, and
-`createStrataContextCache`
-dependencies. `run({ mode, renderBatch, signal })` accepts an optional cancellation
-signal for Strata admission. Existing modes retain their contracts; `mode: "none"`
-still directly invokes the render callback. See [StrataVramClient](StrataVramClient.md).
+The provider dependencies are `resolveAdamantTarget`, `createAdamantClient`,
+`resolveStrataTarget`, `createStrataClient`, and `createStrataContextCache`.
+`run({ mode, renderBatch, signal })` accepts an optional cancellation signal for
+elastic and standby handoff. See [StrataVramClient](StrataVramClient.md).
 
 `server.js` waits for image-prompt generation to become idle before starting this lifecycle. The render callback drains queued jobs using `imagegen.maxConcurrentJobs` on the normal path. With ComfyUI `imagegen.batch_prompts`, it instead drains one prompt-list submission at a time, grouping jobs by effective workflow and exact resolution. Prompt-writing requests that arrive while the text server is paused remain queued until it is available again, then start the next image lifecycle.
 

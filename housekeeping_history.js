@@ -6,7 +6,8 @@ const HOUSEKEEPING_PROSE_ENTRY_TYPES = new Set([
     'npc-action',
     'quest-reward',
     'random-event',
-    'while-you-were-away-player'
+    'while-you-were-away-player',
+    'while-you-were-crafting'
 ]);
 
 const HOUSEKEEPING_EVENT_ENTRY_TYPES = new Set([

@@ -27,7 +27,7 @@ const rarityDefinitions = [
 function planXml(entries) {
     return `<thingsPlan>${entries.map(entry => (
         `<item><name>${entry.name}</name><itemOrScenery>${entry.kind}</itemOrScenery>`
-        + `<rarity>${entry.rarity}</rarity>${entry.kind === 'scenery' ? `<description>${entry.name} in one sentence.</description>` : ''}</item>`
+        + `<rarity>${entry.rarity}</rarity>${entry.kind === 'scenery' ? `<description>${entry.name} in one sentence.</description>` : `<designIntent>A useful ${entry.name}.</designIntent>`}</item>`
     )).join('')}</thingsPlan>`;
 }
 
@@ -127,9 +127,9 @@ function loadGeneratorHarness({ tinyBrain = false, responses = [], parsedRespons
         }),
         resolveItemBatchRoster: async (session, plan) => {
             const resolvedEntries = await Promise.all(plan.map(entry => session.resolve(entry)));
-            return { resolvedEntries, unresolvedPlan: plan.filter((entry, index) => !resolvedEntries[index]) };
+            return { resolvedEntries, canonicalPlan: plan.map((entry, index) => resolvedEntries[index] ? {...entry, name: resolvedEntries[index].name} : entry), unresolvedPlan: plan.filter((entry, index) => !resolvedEntries[index]) };
         },
-        combineItemBatchEntries,
+        combineItemBatchEntries, canonicalItemBatchPlan: require('../ItemBatchGenerationPlan.js').canonicalItemBatchPlan,
         formatItemBatchPlanXml,
         markItemReuseProvenance() {},
         formatGenerationPromptMessageForLog: message => `${message.role}: ${message.content}`,
@@ -272,7 +272,7 @@ for (const tinyBrain of [false, true]) {
         assert.deepEqual(Array.from(result, item => item.name), ['Copper Seal', 'Bench']);
         assert.deepEqual(harness.mutationsAtProviderCalls, [0, 0, 0]);
         const calls = tinyBrain ? harness.providerRequests : harness.completionRequests;
-        assert.deepEqual(calls.map(call => call.xmlSchema), ['things-plan-v3.schema.xml', 'location-things-v3.schema.xml', 'location-things-v3.schema.xml']);
+        assert.deepEqual(calls.map(call => call.xmlSchema), ['things-plan-v4.schema.xml', 'location-things-v3.schema.xml', 'location-things-v3.schema.xml']);
         assert.equal(calls[2].messages.at(-2).content, invalid);
         assert.match(calls[2].messages.at(-1).content, /unknown|schema/i);
         assert.equal(harness.registered.length, 2);

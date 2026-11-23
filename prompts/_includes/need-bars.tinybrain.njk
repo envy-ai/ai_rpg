@@ -4,7 +4,11 @@ Planning phase: Analyze every character's need bars now.
 
 {% include "_includes/need-bars-guidance.njk" %}
 
-Write only the plain-text planning analysis. Do not write XML yet.
+Write only a Markdown outline in this format:
+* Character name
+  * Need bar: One sentence about how and why it should change.
+
+Use one top-level bullet per character and one indented bullet per affected need bar. Omit unaffected need bars and characters with no changes. If no need bars change, write exactly N/A. Do not include headings, code fences, HTML, XML, or extra analysis. Do not write XML yet.
 
 {% if tinyBrainAppendNeedBarChecks %}
 {% llm_dummy_action as tinyBrainNeedBarPlan %}

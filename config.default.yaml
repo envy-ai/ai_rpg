@@ -18,6 +18,9 @@ prompt_audit:
 world_generation:
   max_tokens: 20000
 
+# Formula floor for newly calculated region levels; level is the current player's level.
+minimum_new_region_level: "1"
+
 # Optional positive integer cap across all simultaneous text-generation requests, regardless of model/backend key.
 max_concurrent_requests_all_models: null
 
@@ -86,6 +89,10 @@ ai:
   # - kimi_cli_bridge: run requests through the authenticated local Kimi Code CLI
   backend: openai_compatible
 
+  # Optional local OpenAI-compatible provider: strata or adamant.
+  # Null keeps the existing capability detection. Changes take effect on restart.
+  local_llm_provider: null
+
   # API endpoint URL (examples):
   # OpenAI - "https://api.openai.com/v1"
   # LocalAI - "http://localhost:8080/v1"
@@ -120,8 +127,8 @@ ai:
   # unload it through a llama.cpp router while ComfyUI renders, then reload it.
   unload_during_image_generation: false
 
-  # Optional Strata expert-cache handoff. Null keeps the legacy flags above/below.
-  # { provider: strata, min_free_vram_mib: 12288 } requires at least that much total free VRAM in MiB.
+  # Optional Strata or Adamant image handoff. Null keeps the legacy flags above/below.
+  # The selected provider must make min_free_vram_mib total MiB available before rendering.
   image_generation_handoff: null
   # Managed elastic Strata image handoffs snapshot here; null disables snapshots.
   # The native Strata run config's slot_save_path must match this directory.
@@ -131,7 +138,7 @@ ai:
   # Requires executable, saved profile, and resources (memory_max_mib, memlock_mib, shm_size_mib).
   strata_runtime: null
 
-  # Explicitly opt a Strata endpoint into shared-context checkpoint pinning.
+  # Explicitly opt a Strata or Adamant endpoint into shared-context checkpoint pinning.
   # { provider: strata, endpoint: http://127.0.0.1:8080/v1/chat/completions }
   # Clear or update this capability when an override changes the endpoint.
   shared_prefix_cache: null
@@ -245,6 +252,7 @@ ai:
     player_action_open_container: true
     scene_summarize: true
     while_you_were_away: true
+    while_you_were_crafting: true
     scheduled_event_resolution: true
     scheduled_event_interruption_rewrite: true
   # Rewinds token-chunked player-facing prose when the normal slop detector fires.
@@ -389,6 +397,7 @@ prompt_progress:
     thing_*: 5000
     tool_*: 5000
     while_you_were_away*: 5000
+    while_you_were_crafting*: 5000
     xml_fix: 5000
     housekeeping: 5000
     generate_seasonal_image_vision: 5000
@@ -854,6 +863,10 @@ mystery_threads:
 # Minimum in-game time since the destination was last visited, in minutes, before
 # the blocking while-you-were-away reunion prompt runs when the player returns.
 while_you_were_away_threshold_minutes: 30
+
+# Minimum in-game duration of a narrated crafting action before other characters
+# at the work site can act during that time. Zero permits any duration.
+while_you_were_crafting_threshold_minutes: 30
 
 base_context:
   # When true, omit inventory items from the base-context prompt.

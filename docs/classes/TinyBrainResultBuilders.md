@@ -23,3 +23,9 @@ While-away explicitly validates the builder's complete canonical XML and resolve
 The while-away builder requires explicit `templateContext.whileYouWereAwayNpcs` and `whileAwayArrivalCandidateNames` arrays. A nonempty additional roster produces one `allowed_character_selection` assignment named `whileAwayArrivalNames`, followed by one parsed `while_away_arrival_update` per selected name. With an empty roster, both selection and arrival-update stages are omitted locally. The builder checks that listed updates and selected arrival updates each cover their expected names exactly once and rejects unknown/duplicate/missing selections or updates. Empty selection contributes no additional updates. It consumes each parser's `{ xml, name }` value directly and never requests a final XML copy from the model.
 
 `TinyBrainPromptRunner` supplies each builder with immutable parsed assignments, ordered checkpoint/value records, the template context, and successful accumulated tool invocations. This lets a builder preserve an accepted draft or tool outcome without requiring an exact-copy model response.
+
+Checked-container failure derives `permanentlyOpened: false` without another
+model checkpoint. Successful checks use the dedicated
+`container_permanently_opened` parser, which validates the judgment locally
+against the authoritative check. The builder still verifies exactly one check
+receipt and rejects contradictory permanent-open state as a defensive boundary.

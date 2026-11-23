@@ -49,7 +49,8 @@ function createGeneratorHarness({ generatedItems, pendingSeeds, attachmentError 
     let commitCalls = 0;
     const llmClient = {
         resolveEffectiveAiConfiguration: () => ({ aiConfig: { retryAttempts: 1 } }),
-        logPrompt: () => null
+        logPrompt: () => null,
+        withPromptQueueReservation: callback => callback({}), withPromptQueueReservationNested: (_reservation, callback) => callback()
     };
     const thingMutationService = {
         prepareCreate(input) { return { ...input }; },
@@ -89,7 +90,7 @@ function createGeneratorHarness({ generatedItems, pendingSeeds, attachmentError 
             resolvedEntries: plan.map(item => ({ ...item, ...(reusable[item.name] || generatedItems.find(value => value.name === item.name)), rarity: item.rarity, relativeLevel: item.relativeLevel, itemOrScenery: 'item' })),
             unresolvedPlan: []
         }),
-        validateItemBatchExpansion, combineItemBatchEntries, formatItemBatchPlanXml,
+        validateItemBatchExpansion, combineItemBatchEntries, formatItemBatchPlanXml, canonicalItemBatchPlan: require('../ItemBatchGenerationPlan.js').canonicalItemBatchPlan,
         Globals: { location: null, region: null },
         currentPlayer: { level: 1 },
         config: { ai: { retryAttempts: 1 } },
@@ -164,7 +165,7 @@ test('container contents generator uses the dedicated contents prompt and clears
     assert.match(functionSource, /strictXml:\s*true/);
     assert.match(functionSource, /isInventory:\s*true/);
     assert.match(functionSource, /runPromptWithParseRetries\(\{/);
-    assert.match(functionSource, /validateGeneratedContainerContentsAgainstSeeds\(parsed, pendingContents/);
+    assert.match(functionSource, /validateGeneratedContainerContentsAgainstSeeds\(parsed\.map\(/);
     assert.match(functionSource, /resolveConfiguredPromptMaxAttempts\(LLMClient\.resolveEffectiveAiConfiguration\(contentsMetadataLabel, config\)\.aiConfig\)/);
     assert.match(functionSource, /kind: 'parse_retry'/);
     assert.match(functionSource, /commitCreateBatch\(preparedThingEntries/);
@@ -252,7 +253,7 @@ test('container generation attaches requested minimums plus valid generated extr
 test('native container orchestration accepts a higher seeded count and extra row, and rejects below minimum before commit', async () => {
     const generatedItems = [{ name: 'Copper Key', count: 3, description: 'A key.' }, { name: 'Map', count: 1, description: 'A map.' }];
     const seed = [{ name: 'Copper Key', count: 2 }];
-    const valid = createGeneratorHarness({ pendingSeeds: seed, generatedItems, planXml: '<itemsPlan><item><rarity>Common</rarity><count>3</count></item><item><name>Map</name><rarity>Common</rarity></item></itemsPlan>' });
+    const valid = createGeneratorHarness({ pendingSeeds: seed, generatedItems, planXml: '<itemsPlan><item><rarity>Common</rarity><count>3</count></item><item><name>Map</name><designIntent>A useful map</designIntent><rarity>Common</rarity></item></itemsPlan>' });
     const result = await valid.context.generateContainerContentsForThing({ container: valid.container });
     assert.deepEqual(Array.from(result, item => [item.name, item.count]), [['Copper Key', 3], ['Map', 1]]);
     const invalid = createGeneratorHarness({ pendingSeeds: seed, generatedItems, planXml: '<itemsPlan><item><rarity>Common</rarity><count>1</count></item></itemsPlan>' });
@@ -387,4 +388,16 @@ test('container location level changes during family resolution reject before an
     await assert.rejects(harness.context.generateContainerContentsForThing({ container: harness.container, location }), /level.*changed|restart/i);
     assert.equal(harness.commitCalls, 0);
     assert.deepEqual(harness.container.inventory, harness.initialInventory);
+});
+
+test('container maps an approved proposal to a canonical family while preserving its requested minimum', async () => {
+    const harness = createGeneratorHarness({ pendingSeeds: [{name: 'Foam Sealant', count: 2}],
+        generatedItems: [{name: 'Foam Sealant', count: 2, description: 'Seals gaps.'}],
+        reusable: {'Foam Sealant': {name: 'Sealant Foam', description: 'Canonical sealant.', itemReuseProposalName: 'Foam Sealant', itemReuseResolution: {proposedName: 'Foam Sealant', canonicalName: 'Sealant Foam'}}} });
+    const result = await harness.context.generateContainerContentsForThing({container: harness.container});
+    assert.equal(result.length, 1);
+    assert.equal(result[0].name, 'Sealant Foam');
+    assert.equal(result[0].count, 2);
+    assert.deepEqual(harness.container.containerContents, []);
+    assert.equal(harness.commitCalls, 1);
 });

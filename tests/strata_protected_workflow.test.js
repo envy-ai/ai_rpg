@@ -43,6 +43,83 @@ function runtimeReplacementFixture() {
     } };
 }
 
+test('concurrent protected workflows wait for restored canonical provenance before saving', { concurrency: false, timeout: 5000 }, async () => {
+    const fixture = runtimeReplacementFixture();
+    let release, entered;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    const transport = [];
+    let first, second;
+    axios.post = async (_url, payload) => {
+        transport.push(payload.messages.at(-1).content);
+        return fixture.response(payload);
+    };
+    try {
+        await fixture.canonical('runtime_1', 'first');
+        first = LLMClient.withProtectedStrataWorkflow(async () => {
+            await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'side A' }], metadataLabel: 'generic_prompt',
+                validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+            entered();
+            await gate;
+        });
+        await started;
+        second = fixture.side('side B');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(fixture.events, ['SAVE'], 'the second workflow must wait for the first restore');
+        assert.equal(fixture.notifications.length, 0, 'a protected temporary displacement is not a cache failure');
+        assert.deepEqual(transport.slice(1), ['side A']);
+        release();
+        await Promise.all([first, second]);
+        assert.deepEqual(fixture.events, ['SAVE', 'RESTORE', 'SAVE', 'RESTORE']);
+        assert.deepEqual(transport.slice(1), ['side A', 'side B']);
+        assert.equal(fixture.notifications.length, 0);
+    } finally { release(); await Promise.allSettled([first, second].filter(Boolean)); fixture.cleanup(); }
+});
+
+test('a canonical session first established inside a retained scope is saved before a later side request', { concurrency: false, timeout: 5000 }, async () => {
+    const fixture = runtimeReplacementFixture();
+    const transport = [];
+    axios.post = async (_url, payload) => { transport.push(payload.messages.at(-1).content); return fixture.response(payload); };
+    const side = text => LLMClient.chatCompletion({ messages: [{ role: 'user', content: text }], metadataLabel: 'generic_prompt',
+        validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+    try {
+        await LLMClient.withProtectedStrataWorkflow(async () => {
+            await side('cold side');
+            await fixture.canonical('runtime_1', 'canonical inside scope');
+            await side('later side');
+        });
+        await fixture.side('next workflow');
+        assert.deepEqual(fixture.events, ['SAVE', 'RESTORE', 'SAVE', 'RESTORE']);
+        assert.equal(transport.length, 4);
+        assert.equal(fixture.notifications.length, 0);
+    } finally { fixture.cleanup(); }
+});
+
+test('compatible canonical requests retain shared lifecycle concurrency', { concurrency: false, timeout: 5000 }, async () => {
+    const fixture = runtimeReplacementFixture();
+    Globals.config.ai.max_concurrent_requests = 2;
+    let release, bothEntered, entered = 0;
+    const gate = new Promise(resolve => { release = resolve; });
+    const both = new Promise(resolve => { bothEntered = resolve; });
+    axios.post = async (_url, payload) => {
+        if (++entered > 1) {
+            if (entered === 3) bothEntered();
+            await gate;
+        }
+        return fixture.response(payload);
+    };
+    let requests = [];
+    try {
+        await fixture.canonical('runtime_1', 'first');
+        requests = [fixture.canonical('runtime_1', 'parallel one'), fixture.canonical('runtime_1', 'parallel two')];
+        await Promise.race([both, new Promise((_, reject) => setTimeout(() => reject(new Error('compatible requests did not overlap')), 1500))]);
+        assert.deepEqual(fixture.events, []);
+        assert.equal(fixture.notifications.length, 0);
+        release();
+        assert.deepEqual(await Promise.all(requests), ['ok', 'ok']);
+    } finally { release(); await Promise.allSettled(requests); fixture.cleanup(); }
+});
+
 test('cancelled transport reports uncertain cache provenance and the original runtime proceeds', { concurrency: false, timeout: 5000 }, async () => {
     const fixture = runtimeReplacementFixture();
     let started;
@@ -429,3 +506,76 @@ for (const guard of [false, true]) {
         } finally { Globals.config = old.config; Globals.realtimeHub = old.realtimeHub; axios.post = old.post; LLMClient.resetModelSwitchTracking(); }
     });
 }
+
+test('noncanonical live XML and prose rewinds retain the protected snapshot without masking a later failed transport', { concurrency: false, timeout: 5000 }, async () => {
+    const { Readable } = require('node:stream');
+    const fixture = runtimeReplacementFixture();
+    Globals.config.ai.stream = true;
+    const payloads = [];
+    const chunk = (token, id, alternatives = [], finish = null) => ({ choices: [{ delta: { content: token }, finish_reason: finish,
+        logprobs: { content: [{ id, token, bytes: [...Buffer.from(token)], logprob: -0.1,
+            top_logprobs: [{ id, token, logprob: -0.1 }, ...alternatives] }] } }] });
+    const stream = chunks => { const body = new Readable({ read() {} }); process.nextTick(() => {
+        for (const value of chunks) { if (body.destroyed) break; body.push(`data: ${JSON.stringify(value)}\n\n`); }
+        if (!body.destroyed) { body.push('data: [DONE]\n\n'); body.push(null); }
+    }); return body; };
+    axios.post = async (_url, payload) => {
+        payloads.push(structuredClone(payload));
+        const index = payloads.length;
+        const chunks = index === 1 ? [chunk('<answer>', 2), chunk('Bad', 3, [{ id: 23, token: 'Good', logprob: -0.2 }]), chunk(' ', 4)]
+            : index === 2 ? [chunk('bad', 5, [{ id: 25, token: 'fine', logprob: -0.2 }]), chunk(' ', 6)]
+                : [chunk('</answer>', 7, [], 'stop')];
+        return { status: 200, statusText: 'OK', data: stream(chunks) };
+    };
+    try {
+        let corrections = 0;
+        const result = await LLMClient.withProtectedStrataWorkflow(() => LLMClient.chatCompletion({
+            messages: [{ role: 'user', content: 'Author a small XML response.' }], metadataLabel: 'generic_prompt',
+            validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true,
+            additionalPayload: { logprobs: true, top_logprobs: 20 },
+            onStreamToken: async ({ responseText, tokenRecords }) => {
+                if (corrections === 0 && responseText === '<answer>Bad ') {
+                    corrections++;
+                    const bad = tokenRecords.find(token => token.token === 'Bad');
+                    return { rewindOffset: bad.start, alternative: { id: 23, token: 'Good', logprob: -0.2, top_logprobs: bad.top_logprobs }, disableTools: false };
+                }
+                if (corrections === 1 && responseText === '<answer>Goodbad ') {
+                    corrections++;
+                    const bad = tokenRecords.find(token => token.token === 'bad');
+                    return { rewindOffset: bad.start, alternative: { id: 25, token: 'fine', logprob: -0.2, top_logprobs: bad.top_logprobs }, disableTools: false };
+                }
+                return null;
+            }
+        }));
+        assert.equal(result, '<answer>Goodfine</answer>');
+        assert.equal(corrections, 2);
+        assert.equal(fixture.notifications.length, 0);
+        await fixture.canonical('runtime_1', 'canonical');
+        await fixture.side('after canonical');
+        assert.deepEqual(fixture.events, ['SAVE', 'RESTORE']);
+        axios.post = async () => { throw new Error('real transport failure'); };
+        await LLMClient.withProtectedStrataWorkflow(async () => {
+            await assert.rejects(fixture.canonical('runtime_1', 'broken canonical'), /real transport failure/);
+            axios.post = async () => ({ status: 200, statusText: 'OK', data: stream([chunk('Recovered', 8, [], 'stop')]) });
+            await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'unrelated' }], metadataLabel: 'generic_prompt', validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true });
+        });
+        assert.ok(fixture.notifications.some(notification => /provenance is unknown/i.test(notification.message)));
+    } finally { fixture.cleanup(); }
+});
+
+test('noncanonical bounded nonstream continuation does not report a cache failure', { concurrency: false, timeout: 5000 }, async () => {
+    const fixture = runtimeReplacementFixture();
+    let calls = 0;
+    const completion = (content, token, finish) => ({ status: 200, data: { model: 'model', choices: [{ finish_reason: finish,
+        message: { role: 'assistant', content }, logprobs: { content: [{ token, bytes: [...Buffer.from(token)], logprob: -0.1, top_logprobs: [] }] } }] } });
+    axios.post = async () => ++calls === 1 ? completion('One', 'One', 'length') : completion('One two', ' two', 'stop');
+    try {
+        const result = await LLMClient.withProtectedStrataWorkflow(() => LLMClient.chatCompletion({
+            messages: [{ role: 'user', content: 'Continue.' }], metadataLabel: 'generic_prompt', stream: false,
+            validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true, maxTokens: 20,
+            nonStreamTokenChunkSize: 2, additionalPayload: { logprobs: true, top_logprobs: 2 }, onStreamToken: async () => null }));
+        assert.equal(result, 'One two');
+        assert.equal(calls, 2);
+        assert.equal(fixture.notifications.length, 0);
+    } finally { fixture.cleanup(); }
+});

@@ -148,6 +148,13 @@ The shared state is the turn's starting snapshot. Read the later contextUpdate e
   <itemRarityLevels>{% for rarity in rarityDefinitions %}
     {{ rarity.label }}: {{ rarity.description }}
 {% endfor %}  </itemRarityLevels>
+  {%- if canonicalItemFamiliesV3 and useShortDescriptions %}
+  {%- if itemFamilySummaryOnly %}
+  <itemVariantFormat>A family row shows its family ID in brackets and its rarity, absolute level, and total quantity for each variant in this holder. The expandedItemDetails update lists exact Thing IDs and details for action-relevant families. Exact rows use ID xcount.</itemVariantFormat>
+  {%- else %}
+  <itemVariantFormat>In Markdown item lists, rarity L.level xquantity gives the rarity, absolute level, and total quantity for a variant. Each ID xcount gives the exact Thing ID and its individual quantity.</itemVariantFormat>
+  {%- endif %}
+  {%- endif %}
   {% if gameHistory and gameHistory | trim and not effectiveOmitGameHistory %}
 {% if ignorePromptLevelOmissions %}[[[AI_RPG_INTERNAL_MESSAGE_BOUNDARY_BASE_CONTEXT_SECTION_V1]]]{% endif %}
   <olderStoryHistory>{{ gameHistory }}</olderStoryHistory>
@@ -195,9 +202,9 @@ This is a list of all characters in the story and a short description of each.
   {{ renderPlayer(currentPlayer) }}
 {% if ignorePromptLevelOmissions %}[[[AI_RPG_INTERNAL_MESSAGE_BOUNDARY_BASE_CONTEXT_SECTION_V1]]]{% endif %}
   <playerParty>
-    {% for member in party %}
+    {%- for member in party %}
     {{ renderPartyMember(member) }}
-    {% endfor %}
+    {%- endfor %}
   </playerParty>
 {% if ignorePromptLevelOmissions %}[[[AI_RPG_INTERNAL_MESSAGE_BOUNDARY_BASE_CONTEXT_SECTION_V1]]]{% endif %}
   <additionalLore>
@@ -253,9 +260,7 @@ This is a list of all characters in the story and a short description of each.
   {% endif %}
 {% if ignorePromptLevelOmissions %}[[[AI_RPG_INTERNAL_MESSAGE_BOUNDARY_RECENT_STORY_HISTORY_V1]]]{% endif %}  <recentStoryHistory>{{ recentGameHistory }}</recentStoryHistory>
 Recent status and level-up notices describe past changes. The current character state above is authoritative; never apply those gains or effects a second time.
-{% if techniqueExecutionFeedback and techniqueExecutionFeedback.length %}
-<techniqueExecutionFeedback>{% for attempt in techniqueExecutionFeedback %}<attempt>{{ attempt | xmlText }}</attempt>{% endfor %}</techniqueExecutionFeedback>
-{% endif %}
+
 {% if rewardSystemsV2 %}{% include "_includes/character-property-favors-v2.njk" %}{% endif %}
 {% if favorActivation %}
 {% if rewardSystemsV2 %}{% include "_includes/favor-activation-rewards-v2.njk" %}{% else %}{% include "_includes/favor-activation.njk" %}{% endif %}
@@ -282,29 +287,29 @@ This evaluation is current as of {{ tonalScaleEvaluationTurnsAgo | default(0, tr
   {{ renderWeather(worldTime) }}
   {{ renderVehicle(currentVehicle) }}
   <currentCharacterNeeds>
-    {% set listedPartyMemberIds = partyMemberIds | default([], true) %}
+    {%- set listedPartyMemberIds = partyMemberIds | default([], true) %}
     {#- Before the base-context end marker: list the player's scene, not a task location. #}
-    {% set needsSceneNpcs = (sharedLocationScope.npcs if sharedLocationScope else npcs) | default([], true) %}
-    {% for npc in needsSceneNpcs %}
-    {% if not (npc.isDead | default(false)) and (not npc.id or not (npc.id in listedPartyMemberIds)) and npc.needs and npc.needs | length %}
+    {%- set needsSceneNpcs = (sharedLocationScope.npcs if sharedLocationScope else npcs) | default([], true) %}
+    {%- for npc in needsSceneNpcs %}
+    {%- if not (npc.isDead | default(false)) and (not npc.id or not (npc.id in listedPartyMemberIds)) and npc.needs and npc.needs | length %}
     <character>
       <name>{{ npc.name }}</name>
       <needs>
 {% for sentence in npc.needs %}        - {{ sentence }}
 {% endfor %}      </needs>
     </character>
-    {% endif %}
-    {% endfor %}
-    {% for member in party %}
-    {% if not (member.isDead | default(false)) and member.needs and member.needs | length %}
+    {%- endif %}
+    {%- endfor %}
+    {%- for member in party %}
+    {%- if not (member.isDead | default(false)) and member.needs and member.needs | length %}
     <character>
       <name>{{ member.name }}</name>
       <needs>
 {% for sentence in member.needs %}        - {{ sentence }}
 {% endfor %}      </needs>
     </character>
-    {% endif %}
-    {% endfor %}
+    {%- endif %}
+    {%- endfor %}
   </currentCharacterNeeds>
 </currentConditions>
 <bannedTropes>
@@ -367,7 +372,11 @@ These additional stored entries are supplied for this task. Read them with the s
 </supplementalPromptHistory>
 {% endif %}
 {% if taskSettingDescription and taskSettingDescription | trim %}<taskSettingDescription>{{ taskSettingDescription | xmlText }}</taskSettingDescription>{% endif %}
-{% if tinyBrainProgramTemplate %}{{ __tinyBrainState.programStartMarker }}{% include tinyBrainProgramTemplate %}{% else %}{% include "_includes/" + promptType + ".njk" %}{% endif %}
+{% if techniqueExecutionFeedback and techniqueExecutionFeedback.length %}<techniqueExecutionFeedback>
+<instructions>These blocked outcomes are authoritative. Narrate the attempted action stopping without a roll, cost or effect. Preserve independent actions supported by the request. Do not repeat the technique or substitute another action for its effects.</instructions>
+{% for attempt in techniqueExecutionFeedback %}<attempt>{{ attempt | xmlText }}</attempt>{% endfor %}
+</techniqueExecutionFeedback>
+{% endif %}{% if tinyBrainProgramTemplate %}{{ __tinyBrainState.programStartMarker }}{% include tinyBrainProgramTemplate %}{% else %}{% include "_includes/" + promptType + ".njk" %}{% endif %}
 ]]></generationPrompt>
 
 </template>

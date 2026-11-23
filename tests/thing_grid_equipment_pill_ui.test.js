@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const { isEquippableThing } = require('../public/js/item-equipment.js');
 
 const rootDir = path.join(__dirname, '..');
 const viewSource = fs.readFileSync(path.join(rootDir, 'views', 'index.njk'), 'utf8');
@@ -34,7 +35,11 @@ test('grid equipment pills toggle equipment and show centered transient feedback
 test('inventory-style grid views append the equipment pill only where equipment actions already exist', () => {
     assert.match(viewSource, /if \(isThingGridEquipmentPillViewMode\(activeViewMode\)\) \{[\s\S]+appendThingEquipToggle\(\{[\s\S]+host:\s*controlsHost \|\| card,[\s\S]+actorId: currentNpcInventoryNpcId,[\s\S]+activeViewMode[\s\S]+\}\);[\s\S]+return;/);
     assert.match(viewSource, /if \(craftingSourceType !== 'location' && \(activeViewMode === 'table' \|\| isThingGridEquipmentPillViewMode\(activeViewMode\)\)\) \{[\s\S]+appendThingEquipToggle\(\{[\s\S]+host:\s*\(activeViewMode === 'table' && equipmentControlsHost\)[\s\S]+actorId: typeof window\.currentPlayerData\?\.id === 'string'/);
-    assert.match(viewSource, /const isEquippableThing = \(thing = \{\}\) => \{[\s\S]+thing\.metadata\?\.slot[\s\S]+return normalizedSlot !== 'n\/a' && normalizedSlot !== 'none';[\s\S]+\};/);
+    assert.match(viewSource, /const \{ isEquippableThing, [^}]+\} = window\.ItemEquipment;/);
+    assert.equal(isEquippableThing({ metadata: { slot: 'Head' } }), true);
+    assert.equal(isEquippableThing({ slot: ' N/A ' }), false);
+    assert.equal(isEquippableThing({ slot: 'none' }), false);
+    assert.equal(isEquippableThing({ implantSlot: 'Head' }), false);
     assert.doesNotMatch(viewSource, /implantSlot/);
 });
 

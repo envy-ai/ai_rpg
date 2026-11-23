@@ -21,16 +21,7 @@
 <type>{% if thingSeed.type %}{{ thingSeed.type }}{% else %}<!--Type of item (e.g., weapon, armor, consumable, tool, etc.)-->{% endif %}</type>
 <slot>{% if thingSeed.slot %}{{ thingSeed.slot }}{% else %}<!--Available gear slots: {% for slot in equipmentSlots %}{{ slot }}{% if not loop.last %}, {% endif %}{% endfor %}
     N/A if not equippable -->{% endif %}</slot>
-{% if thingGeneratorPromptFields %}{% for field in thingGeneratorPromptFields %}
-{% if field.xmlPrompt.collection %}<{{ field.xmlPrompt.tagName }}>{% if thingSeed[field.fieldName] is defined and thingSeed[field.fieldName] != null %}{% for entry in thingSeed[field.fieldName] %}
-  <{{ field.xmlPrompt.collection.itemTagName }}>{% for child in field.xmlPrompt.collection.fields %}{% if entry[child.fieldName] is defined and entry[child.fieldName] != null %}
-    <{{ child.tagName }}>{{ entry[child.fieldName] }}</{{ child.tagName }}>{% elif child.required %}
-    <{{ child.tagName }}><!--required {{ child.type }}--></{{ child.tagName }}>{% endif %}{% endfor %}
-  </{{ field.xmlPrompt.collection.itemTagName }}>{% endfor %}
-{% else %}
-  <!--{{ field.xmlPrompt.placeholder }} Expected child structure: <{{ field.xmlPrompt.collection.itemTagName }}>{% for child in field.xmlPrompt.collection.fields %}<{{ child.tagName }}>{{ child.type }}{% if child.required %}, required{% endif %}</{{ child.tagName }}>{% endfor %}</{{ field.xmlPrompt.collection.itemTagName }}>.-->
-{% endif %}</{{ field.xmlPrompt.tagName }}>{% else %}<{{ field.xmlPrompt.tagName }}>{% if thingSeed[field.fieldName] is defined and thingSeed[field.fieldName] != null and thingSeed[field.fieldName] != '' %}{% if field.type == 'array' or field.type == 'object' %}{{ thingSeed[field.fieldName] | dump }}{% else %}{{ thingSeed[field.fieldName] }}{% endif %}{% else %}<!--{{ field.xmlPrompt.placeholder }}-->{% endif %}</{{ field.xmlPrompt.tagName }}>{% endif %}
-{% endfor %}{% endif %}
+{% include "_includes/thing-generator-fields.njk" %}
 {% if not omitRosterOwnedItemFields %}<rarity>{% if thingSeed.rarity %}{{ thingSeed.rarity }}{% else %}<!--{%- for rarity in rarityDefinitions -%}{{ rarity.label or rarity.key }}{%- if not loop.last -%}, {% endif %}{%- endfor -%}
 -->{% endif %}</rarity>{% endif %}
 <value>{% if thingSeed.value is defined %}{{ thingSeed.value }}{% else %}<!--Monetary value of the item in currency units-->{% endif %}</value>
@@ -132,5 +123,5 @@
     {% if thingSeed.causeStatusEffectOnEquipper and thingSeed.causeStatusEffectOnEquipper.maxHealthPercent is defined %}<maxHealthPercent>{{ thingSeed.causeStatusEffectOnEquipper.maxHealthPercent }}</maxHealthPercent>{% else %}<!-- Optional finite signed maxHealthPercent changes maximum Health directly. -->{% endif %}
 </causeStatusEffectOnEquipper>
 <properties>{% if thingSeed.properties %}{{ thingSeed.properties }}{% else %}<!--Any special properties or effects of the item-->{% endif %}</properties>
-<shortDescription>{% if thingSeed.shortDescription %}{{ thingSeed.shortDescription }}{% else %}<!--5-10 word summary to reduce context vs full XML. Try to get the essence of the item across clearly and concisely. Don't mention any numbers, rarities, or specific values. Don't mention the item by name, as this wastes tokens.-->{% endif %}</shortDescription>
+<shortDescription>{% if thingSeed.shortDescription %}{{ thingSeed.shortDescription }}{% else %}<!--Required nonblank 5-10 word summary to reduce context vs full XML. Try to get the essence of the item across clearly and concisely. Don't mention any numbers, rarities, or specific values. Don't mention the item by name, as this wastes tokens.-->{% endif %}</shortDescription>
 </item>

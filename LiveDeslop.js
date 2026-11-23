@@ -14,6 +14,7 @@ const LIVE_DESLOP_PROSE_PROFILES = Object.freeze({
     location_modify_player_action: Object.freeze(['description', 'otherEffectDescription']),
     player_action_open_container: Object.freeze(['prose']),
     while_you_were_away: Object.freeze(['proseForPlayer']),
+    while_you_were_crafting: Object.freeze(['prose']),
     scheduled_event_resolution: Object.freeze(['proseForPlayer']),
     scheduled_event_interruption_rewrite: DEFAULT_PROSE_TAGS
 });

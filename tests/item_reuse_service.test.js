@@ -34,7 +34,7 @@ test('one authoring call saves all variants and reuses a rare variant after all 
     ItemCatalogue.clear();
     ItemCatalogue.hydrate(saved);
     const second = service.createSession();
-    const rare = await second.resolve({ name: 'Iron Sword', rarity: 'Rare', count: 1 });
+    const rare = await second.resolve({ name: 'Iron Sword', rarity: 'Rare', count: 1, identityBound: true });
     assert.equal(calls, 1);
     assert.equal(rare.rarity, 'rare');
     assert.equal(rare.description, 'rare Iron Sword');
@@ -57,19 +57,19 @@ test('rejects missing rarity variants and reversed bounds without archiving the 
 
 test('explicit incompatible seeds and missing authored families fail without noncanonical bypass', async () => {
     let calls = 0;
-    const service = makeService(async ({ name }) => { calls++; return name === 'Royal Sword' ? null : family(); });
+    const service = new ItemReuseService({ rarityDefinitions: rarities, authorFamily: async ({ name }) => { calls++; return name === 'Royal Sword' ? null : family(); }, matchFamilies: async ({requests}) => requests.map(() => ({familyReference: null})) });
     const first = service.createSession();
     await first.resolve({ name: 'Iron Sword', rarity: 'rare' });
     first.commit();
     const session = service.createSession();
-    await assert.rejects(session.resolve({ name: 'Iron Sword', rarity: 'rare', seed: { description: 'A royal heirloom.' } }), /description.*conflict/i);
+    await assert.rejects(session.resolve({ name: 'Iron Sword', rarity: 'rare', identityBound: true, seed: { weight: 99 } }), /weight.*conflict/i);
     await assert.rejects(session.resolve({ name: 'Royal Sword', rarity: 'rare' }), /family/i);
     assert.equal(calls, 2);
 });
 
 test('multiple new families in one batch stay distinct and are committed together', async () => {
     let calls = 0;
-    const service = makeService(async ({ name }) => { calls++; return family(name); });
+    const service = new ItemReuseService({ rarityDefinitions: rarities, authorFamily: async ({ name }) => { calls++; return family(name); }, matchFamilies: async ({requests}) => requests.map(() => ({familyReference: null})) });
     const session = service.createSession();
     const sword = await session.resolve({ name: 'Iron Sword', rarity: 'common' });
     const shield = await session.resolve({ name: 'Iron Shield', rarity: 'rare' });
@@ -202,7 +202,7 @@ test('nested prompt reservation is yielded for authoring but not a staged family
     const session = makeService(async () => { authors++; return family(); }).createSession();
     const withNestedPrompt = async callback => { yields++; return callback(); };
     await session.resolve({ name: 'Iron Sword', rarity: 'common', withNestedPrompt });
-    await session.resolve({ name: 'Iron Sword', rarity: 'rare', withNestedPrompt });
+    await session.resolve({ name: 'Iron Sword', rarity: 'rare', identityBound: true, withNestedPrompt });
     assert.equal(authors, 1);
     assert.equal(yields, 1);
 });
@@ -224,6 +224,7 @@ test('charged families require declared initial amount and fresh copies use it',
     const fresh = await session.resolve({ name: 'Arc Lamp', rarity: 'common' });
     assert.equal(fresh.chargePool.amount, 4);
     session.commit();
+    Thing.clear();
     const missing = family('Empty Lamp');
     for (const variant of missing.variants) variant.chargePool = { mode: 'continuous', amount: 1, capacity: 10, unit: 'energy' };
     await assert.rejects(makeService(async () => missing).createSession().resolve({ name: 'Empty Lamp', rarity: 'common' }), /initialAmount/);

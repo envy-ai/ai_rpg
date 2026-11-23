@@ -97,11 +97,13 @@ sources, targets, costs and current state before committing.
   when authoring is eligible, not one per category; legacy facts go only to the
   technique-change group. These selections concern completed learning,
   improvement or evidence and never re-resolve committed casts.
-- Event rosters come from the supplied base context, including its origin or
-  section location override. They do not switch silently to the player's later
-  destination. `requestTechniqueAuthoringDetails` uses the existing bounded parse
-  retries, event profile and `LLMClient.logPrompt` for every attempt. TinyBrain
-  selection questions, parser errors and injected facts use the native run log.
+- Event rosters use the player, party and NPCs in the refreshed task context for
+  the event's origin or section location override. Technique summaries retained
+  for the frozen prompt can contain actors removed from the task scene. Only the
+  task roster supplies eligible actors for a lookup. `requestTechniqueAuthoringDetails`
+  uses the existing bounded parse retries, event profile and `LLMClient.logPrompt`
+  for every attempt. TinyBrain selection questions, parser errors and injected
+  facts use the native run log.
 
 Starting repertoire generation and standalone NPC intent preparation retain their targeted self-contained authoring contexts. Ability attachments use the separate catalogue-only lookup below; they do not apply scene use/discover eligibility.
 No prompt count or output cap is introduced beyond the explicit selection phases;

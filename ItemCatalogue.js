@@ -1,6 +1,7 @@
 const IdGenerator = require('./IdGenerator.js');
 const ThingFieldRegistry = require('./ThingFieldRegistry.js');
 const ItemChargePool = require('./ItemChargePool.js');
+const ItemFamilySearchIndex = require('./ItemFamilySearchIndex.js');
 
 const clone = value => JSON.parse(JSON.stringify(value));
 const ordered = value => Array.isArray(value) ? value.map(ordered)
@@ -36,9 +37,46 @@ class ItemCatalogue {
   static #bindings = new Map();
   static #retained = new Set();
   static #families = new Map();
+  static #familyNames = new Map();
+  static #familySearch = new ItemFamilySearchIndex();
+  static #familyRevision = 0;
   static #migrationDraft = null;
   static #generation = 0;
   static get generation() { return this.#generation; }
+  static get familyRevision() { return this.#familyRevision; }
+  static get familyCount() { return this.#families.size; }
+
+  static #indexFamily(family) {
+    const normalized = normalizedFamilyName(family.name);
+    if (!this.#familyNames.has(normalized)) this.#familyNames.set(normalized, new Set());
+    this.#familyNames.get(normalized).add(family.id);
+    this.#familySearch.upsert(family);
+  }
+
+  static #unindexFamily(family) {
+    const normalized = normalizedFamilyName(family.name);
+    const ids = this.#familyNames.get(normalized);
+    if (ids) { ids.delete(family.id); if (!ids.size) this.#familyNames.delete(normalized); }
+    this.#familySearch.remove(family.id);
+  }
+
+  static #rebuildFamilyIndices() {
+    this.#familyNames.clear();
+    this.#familySearch.rebuild([...this.#families.values()]);
+    for (const family of this.#families.values()) {
+      const normalized = normalizedFamilyName(family.name);
+      if (!this.#familyNames.has(normalized)) this.#familyNames.set(normalized, new Set());
+      this.#familyNames.get(normalized).add(family.id);
+    }
+    this.#familyRevision += 1;
+  }
+
+  static searchFamilies(query, options = {}) {
+    const stagedNames = new Set((options.stagedFamilies || []).map(family => normalizedFamilyName(family.name)));
+    return this.#familySearch.search(query, options).map(result => ({ ...result,
+      family: stagedNames.has(normalizedFamilyName(result.family.name))
+        ? result.family : this.getFamilyById(result.family.id) }));
+  }
 
   static blueprintFrom(thing, { normalizeGroupedNumbers = true } = {}) {
     const data = typeof thing?.toJSON === 'function' ? thing.toJSON() : thing;
@@ -142,6 +180,7 @@ class ItemCatalogue {
     this.#bindings = new Map(snapshot.bindings);
     this.#retained = new Set(snapshot.retained);
     this.#migrationDraft = snapshot.migrationDraft ? clone(snapshot.migrationDraft) : null;
+    this.#rebuildFamilyIndices();
   }
   static setMigrationDraft(draft) {
     if (draft !== null && (!draft || draft.version !== 1 || typeof draft.sourceFingerprint !== 'string'
@@ -154,7 +193,7 @@ class ItemCatalogue {
   }
   static getFamiliesByName(name) {
     const normalized = normalizedFamilyName(name);
-    return this.getFamilies().filter(family => normalizedFamilyName(family.name) === normalized);
+    return [...(this.#familyNames.get(normalized) || [])].map(id => this.getFamilyById(id));
   }
   static getFamilyById(id) { const family = this.#families.get(id); return family ? clone(family) : null; }
   static familyFingerprint(family) {
@@ -277,8 +316,44 @@ class ItemCatalogue {
       if (!copy.id) copy.id = IdGenerator.next('itemFamily', copy.name);
       return copy;
     });
-    for (const family of prepared) this.#families.set(family.id, family);
+    for (const family of prepared) {
+      this.#families.set(family.id, family);
+      this.#indexFamily(family);
+    }
+    if (prepared.length) this.#familyRevision += 1;
     return prepared.map(clone);
+  }
+  static hasSoleLiveFamilyMember(thing) {
+    const Thing = require('./Thing.js');
+    const familyId = thing.metadata?.itemFamilyId;
+    if (!familyId || thing.count !== 1 || Thing.getById(thing.id) !== thing) return false;
+    for (const other of Thing.getAll()) {
+      if (other !== thing && other.metadata?.itemFamilyId === familyId) return false;
+    }
+    return true;
+  }
+  static commitSingletonVariantEdit(thing, { expectedFingerprint, variant, valueAnchor }) {
+    const familyId = thing.metadata?.itemFamilyId;
+    const before = this.getFamilyById(familyId);
+    if (!before || this.familyFingerprint(before) !== expectedFingerprint) {
+      throw new Error(`Item family ${familyId} changed before its permanent edit; reload the item and retry.`);
+    }
+    if (!this.hasSoleLiveFamilyMember(thing)) {
+      throw new Error(`Item family ${familyId} must have exactly one live item unit to revise it in place; author a distinct family for this change.`);
+    }
+    if (!before.rarities.includes(variant.rarity)) throw new Error(`Item family ${familyId} has no ${variant.rarity} tier to revise.`);
+    const family = { ...before, variants: before.variants.map(entry =>
+      entry.rarity === variant.rarity ? clone(variant) : entry) };
+    if (valueAnchor !== undefined) {
+      family.valueAnchors = { ...(before.valueAnchors || {}) };
+      if (valueAnchor === null) delete family.valueAnchors[variant.rarity];
+      else family.valueAnchors[variant.rarity] = clone(valueAnchor);
+    }
+    this.validateFamilyData(family);
+    this.#families.set(familyId, family);
+    this.#indexFamily(family);
+    this.#familyRevision += 1;
+    return { before, family: clone(family) };
   }
   static prepareValueAnchors(things, { config = require('./Globals.js').config } = {}) {
     const values = things instanceof Map ? [...things.values()] : [...things];
@@ -304,7 +379,12 @@ class ItemCatalogue {
     const generation = this.#generation;
     return { commit: () => {
       if (generation !== this.#generation) throw new Error('Item value initialization cannot commit after the game changed; prepare anchors for the current world.');
-      for (const family of preparedFamilies) this.#families.set(family.id, clone(family));
+      for (const family of preparedFamilies) {
+        const saved = clone(family);
+        this.#families.set(family.id, saved);
+        this.#indexFamily(saved);
+      }
+      if (preparedFamilies.length) this.#familyRevision += 1;
       for (const { thing, anchor } of updates) thing.setItemValueAnchor(anchor, config);
       return updates.length;
     } };
@@ -323,6 +403,7 @@ class ItemCatalogue {
     const next = { ...family, valueAnchors: { ...(family.valueAnchors || {}), [rarity]: normalized } };
     this.validateFamilyData(next);
     this.#families.set(familyId, next);
+    this.#familyRevision += 1;
   }
   static rollbackFamilyCommit(committed, previousFamilies = []) {
     if (!Array.isArray(committed) || !Array.isArray(previousFamilies)) throw new TypeError('Family rollback requires committed and previous family arrays.');
@@ -334,9 +415,14 @@ class ItemCatalogue {
       }
     }
     for (const family of committed) {
-      if (previous.has(family.id)) this.#families.set(family.id, clone(previous.get(family.id)));
-      else this.#families.delete(family.id);
+      this.#unindexFamily(family);
+      if (previous.has(family.id)) {
+        const restored = clone(previous.get(family.id));
+        this.#families.set(family.id, restored);
+        this.#indexFamily(restored);
+      } else this.#families.delete(family.id);
     }
+    if (committed.length) this.#familyRevision += 1;
   }
   static setFamilyImage(familyId, rarity, imageId, { expectedFingerprint, expectedImageId } = {}) {
     const family = this.#families.get(familyId);
@@ -438,6 +524,7 @@ class ItemCatalogue {
       this.#families.set(family.id, clone(family));
       IdGenerator.register('itemFamily', family.id);
     }
+    this.#rebuildFamilyIndices();
     this.#migrationDraft = payload?.migrationDraft ? clone(payload.migrationDraft) : null;
     for (const entry of payload?.definitions || []) {
       const copy = clone(entry);
@@ -449,6 +536,7 @@ class ItemCatalogue {
   }
   static clear() {
     this.#definitions.clear(); this.#byBlueprint.clear(); this.#bindings.clear(); this.#retained.clear(); this.#families.clear(); this.#migrationDraft = null; this.#generation += 1;
+    this.#familyNames.clear(); this.#familySearch.clear(); this.#familyRevision += 1;
   }
 }
 module.exports = ItemCatalogue;

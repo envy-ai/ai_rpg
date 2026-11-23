@@ -1,0 +1,23 @@
+<task>
+Repair only the disallowed names of detached item proposals. Preserve each item's intended form, use, distinctive design and supplied mechanics. Choose setting-appropriate replacements without any banned name words. Do not change quantity, rarity, levels, descriptions, properties or any other field. The host handles family matching and canonical identity separately; a name alone does not prove an existing family is interchangeable.
+</task>
+<itemsToRename>
+{% for item in itemNameRegen.items %}
+<item>
+  <id>{{ item.id | xmlText }}</id>
+  <disallowedName>{{ item.name | xmlText }}</disallowedName>
+  {% if item.description %}<descriptionHint>{{ item.description | xmlText }}</descriptionHint>{% endif %}
+  {% if item.nameRepairContextXml %}<immutableDesign>{{ item.nameRepairContextXml | safe }}</immutableDesign>{% endif %}
+</item>
+{% endfor %}
+</itemsToRename>
+<bannedNameWords>{% for word in itemNameRegen.bannedWords %}<word>{{ word | xmlText }}</word>{% endfor %}</bannedNameWords>
+
+Return one item row per supplied ID, with its exact ID and up to ten candidate names in preferred order. Return only this XML structure. Omit all other fields, including the known old name and description.
+<items>
+  <item>
+    <id>supplied item ID</id>
+    <name>replacement candidate</name>
+    <name>another candidate if useful</name>
+  </item>
+</items>

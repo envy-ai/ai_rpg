@@ -1,3 +1,6 @@
+{% if itemNameRegen.namesOnly %}
+{% include "_includes/item-name-repair.njk" %}
+{% else %}
 <task>
 Rename RPG items whose names are duplicated or use banned words.
 </task>
@@ -37,3 +40,4 @@ Return them in this format:
 </items>
 
 Only include XML described above—no commentary, bullet lists, or additional text.
+{% endif %}

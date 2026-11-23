@@ -1,1 +1,1 @@
-{{ itemContextItems | itemContextXml(useShortDescriptions, setting.currencyName, setting.currencyNamePlural) }}
+{{ itemContextItems | itemContextXml(useShortDescriptions, setting.currencyName, setting.currencyNamePlural, itemFamilySummaryOnly and not itemContextHolderHidden) }}

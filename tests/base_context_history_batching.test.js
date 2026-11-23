@@ -200,3 +200,37 @@ test('exact current user ID is excluded only from this projection and remains av
     assert.equal(JSON.stringify(chatHistory), before);
     assert.throws(() => build({ excludeHistoryEntryId: ' ' }), /excludeHistoryEntryId/);
 });
+
+test('uncompressed history labels each same-location turn once before the player action, in both history blocks', () => {
+    const chatHistory = [];
+    for (let turn = 1; turn <= 4; turn++) chatHistory.push(
+        { id: `u${turn}`, role: 'user', content: `Action ${turn}.`, locationId: 'room' },
+        { id: `p${turn}`, role: 'assistant', type: 'player-action', content: `Prose ${turn}.`, locationId: 'room' },
+        { id: `n${turn}`, role: 'assistant', type: 'status-summary', parentId: `p${turn}`, content: `Notice ${turn}.`, locationId: 'room' }
+    );
+    const config = { prompt_uses_caching: true, recent_history_turns: 2, recent_history_batch_interval: 1,
+        summaries: { max_unsummarized_log_entries: 100, max_summarized_log_entries: 0 } };
+    const build = loadBuildBasePromptContext({ chatHistory, config, sandbox: { gameLocations: new Map([['room', { id: 'room', name: 'Workshop' }]]) } });
+    const result = build();
+    assert.equal((result.gameHistory.match(/\[location: Workshop\]/g) || []).length, 3);
+    assert.equal((result.recentGameHistory.match(/\[location: Workshop\]/g) || []).length, 2);
+    assert.equal((result.fullGameHistory.match(/\[location: Workshop\]/g) || []).length, 4);
+    assert.match(result.gameHistory, /\[location: Workshop\][\s\S]*Action 1\.[\s\S]*Prose 1\.[\s\S]*\[location: Workshop\][\s\S]*Action 2\.[\s\S]*Prose 2\.[\s\S]*\[location: Workshop\][\s\S]*Action 3\./);
+    assert.match(result.recentGameHistory, /^\[location: Workshop\][\s\S]*Prose 3\.[\s\S]*Notice 3\.[\s\S]*\[location: Workshop\][\s\S]*Action 4\.[\s\S]*Prose 4\./);
+    assert.match(result.fullGameHistory, /Action 3\.[\s\S]*Prose 3\.[\s\S]*Notice 3\.[\s\S]*\[location: Workshop\][\s\S]*Action 4\./);
+});
+
+test('one turn retains intra-turn location changes without repeating linked same-location prose', () => {
+    const chatHistory = [
+        { id: 'u', role: 'user', content: 'Walk east.', locationId: 'room' },
+        { id: 'p1', role: 'assistant', type: 'player-action', parentId: 'u', content: 'You leave.', locationId: 'room' },
+        { id: 'p2', role: 'assistant', type: 'player-action', parentId: 'p1', content: 'You arrive.', locationId: 'garden' },
+        { id: 'p3', role: 'assistant', type: 'player-action', parentId: 'p2', content: 'You see flowers.', locationId: 'garden' }
+    ];
+    const config = { prompt_uses_caching: true, recent_history_turns: 10, summaries: { max_unsummarized_log_entries: 100, max_summarized_log_entries: 0 } };
+    const gameLocations = new Map([['room', { id: 'room', name: 'Workshop' }], ['garden', { id: 'garden', name: 'Garden' }]]);
+    const text = loadBuildBasePromptContext({ chatHistory, config, sandbox: { gameLocations } })().fullGameHistory;
+    assert.equal((text.match(/\[location: Workshop\]/g) || []).length, 1);
+    assert.equal((text.match(/\[location: Garden\]/g) || []).length, 1);
+    assert.match(text, /\[location: Workshop\][\s\S]*Walk east\.[\s\S]*You leave\.[\s\S]*\[location: Garden\][\s\S]*You arrive\.[\s\S]*You see flowers\./);
+});

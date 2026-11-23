@@ -17,14 +17,16 @@ function addXmlTextFilter(env) {
         throw new Error("addXmlTextFilter requires a Nunjucks environment.");
     }
     env.addFilter("xmlText", value => new runtime.SafeString(escapeXmlText(value)));
+    const { renderAppliedStatusMarkdown } = require('./applied_status_markdown.js');
+    env.addFilter('appliedStatusMarkdown', effects => new runtime.SafeString(renderAppliedStatusMarkdown(effects)));
 }
 
 function addItemContextFilter(env, { rarityDefinitions = () => [] } = {}) {
     if (!env || typeof env.addFilter !== 'function') throw new Error('addItemContextFilter requires a Nunjucks environment.');
     const ItemContextProjection = require('./ItemContextProjection.js');
-    env.addFilter('itemContextXml', (items, useShortDescriptions = true, currencyName = 'coin', currencyNamePlural = '') => new runtime.SafeString(
+    env.addFilter('itemContextXml', (items, useShortDescriptions = true, currencyName = 'coin', currencyNamePlural = '', itemFamilySummaryOnly = false) => new runtime.SafeString(
         ItemContextProjection.render(items || [], { useShortDescriptions,
-            currencyName, currencyNamePlural,
+            currencyName, currencyNamePlural, itemFamilySummaryOnly,
             rarityDefinitions: typeof rarityDefinitions === 'function' ? rarityDefinitions() : rarityDefinitions })));
 }
 

@@ -437,6 +437,21 @@ function parseBooleanText(text, fieldLabel) {
     throw new Error(`${fieldLabel} must be true/false or yes/no.`);
 }
 
+function parseContainerPermanentlyOpened(response, check) {
+    const success = check?.metadata?.actionResolution?.success;
+    if (typeof success !== 'boolean') {
+        const error = new Error('Container-open permanent-state decision requires the server check result actionResolution.success.');
+        error.fatalTinyBrainExecution = true;
+        throw error;
+    }
+    const value = parseBooleanText(normalizePlainResponse(response, 'container permanent-state decision'),
+        'Container permanent-state decision');
+    if (!success && value) {
+        throw new Error('A failed container-open check cannot permanently open the container. Answer no; do not reroll the check.');
+    }
+    return { value };
+}
+
 function normalizePlainResponse(response, label) {
     return requireResponseText(response, label)
         .replace(/^```(?:text)?\s*/i, '')
@@ -733,31 +748,8 @@ function parsePlayerActionVehicleDestination(response, currentVehicle = null, pa
     const normalizedRouteEntries = new Set(routeEntries.map(entry => String(entry)));
     const normalizedLocation = normalizeExactRouteText(parsed.value.location);
     const normalizedRegion = normalizeExactRouteText(parsed.value.region);
-    const parsedDestination = {
-        location: parsed.value.location,
-        region: parsed.value.region,
-        normalizedLocation,
-        normalizedRegion
-    };
-    if (retryState) {
-        const anchorKey = 'playerActionVehicleDestination';
-        const anchored = retryState[anchorKey];
-        if (!anchored) {
-            retryState[anchorKey] = Object.freeze(parsedDestination);
-        } else if (
-            anchored.normalizedLocation !== normalizedLocation
-            || anchored.normalizedRegion !== normalizedRegion
-        ) {
-            const initialLabel = [anchored.location, anchored.region].filter(Boolean).join(' — ');
-            const replacementLabel = [parsed.value.location, parsed.value.region].filter(Boolean).join(' — ');
-            throw new Error(
-                `Player-action vehicle-destination retry may not replace the initially extracted destination `
-                + `"${initialLabel}" with "${replacementLabel}". Preserve the same mechanical destination `
-                + `and correct only its representation.`
-            );
-        }
-    }
     const matches = [];
+    const identityMatches = [];
     for (const [index, candidate] of allowedDestinations.entries()) {
         if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
             throw new Error(`Player-action allowed vehicle destination ${index + 1} must be an object.`);
@@ -780,6 +772,7 @@ function parsePlayerActionVehicleDestination(response, currentVehicle = null, pa
             const locationMatches = normalizedLocation === candidateLocation
                 || normalizedLocation === candidateLocationId;
             const regionMatches = !normalizedRegion || normalizedRegion === candidateRegion;
+            if (locationMatches) identityMatches.push(candidate);
             if (locationMatches && regionMatches) {
                 matches.push(candidate);
             }
@@ -793,6 +786,7 @@ function parsePlayerActionVehicleDestination(response, currentVehicle = null, pa
             }
             if (normalizedRegion === candidateRegion) {
                 matches.push(candidate);
+                identityMatches.push(candidate);
             }
             continue;
         }
@@ -807,6 +801,32 @@ function parsePlayerActionVehicleDestination(response, currentVehicle = null, pa
             : candidate.regionName
     ));
     const requestedLabel = [parsed.value.location, parsed.value.region].filter(Boolean).join(' — ');
+    if (retryState) {
+        const identified = matches.length === 1 ? matches[0]
+            : identityMatches.length === 1 ? identityMatches[0] : null;
+        const identity = identified ? JSON.stringify(identified.kind === 'location'
+            ? ['location', identified.locationId]
+            : ['region', identified.routeEntry, normalizedLocation]) : null;
+        const anchored = retryState.playerActionVehicleDestination;
+        const offRoute = retryState.playerActionVehicleOffRouteDestination;
+        const changed = anchored ? identity !== anchored.identity
+            : offRoute && (offRoute.normalizedLocation !== normalizedLocation || offRoute.normalizedRegion !== normalizedRegion);
+        if (changed) {
+            throw new Error(`Player-action vehicle-destination retry may not replace the initially extracted destination "${(anchored || offRoute).label}" with "${requestedLabel}". Preserve the same mechanical destination and correct only its representation.`);
+        }
+        if (!anchored && !offRoute) {
+            if (identified) {
+                retryState.playerActionVehicleDestination = Object.freeze({ identity,
+                    label: identified.kind === 'location'
+                        ? [identified.locationName, identified.regionName].filter(Boolean).join(' — ')
+                        : requestedLabel });
+            } else if (!identityMatches.length && currentVehicle.routeRecoveryAvailable !== true) {
+                retryState.playerActionVehicleOffRouteDestination = Object.freeze({
+                    normalizedLocation, normalizedRegion, label: requestedLabel
+                });
+            }
+        }
+    }
     if (!matches.length) {
         if (currentVehicle.routeRecoveryAvailable === true) {
             // The mutation boundary asks whether to rerun, disembark/time-skip,
@@ -2394,7 +2414,7 @@ for (const parser of [
     parsePlayerActionAccompanyingCharacters, parsePlayerActionHiddenNotes, parsePlayerActionDestinationNameOrNa,
     parsePlayerActionMovement, parsePlayerActionOptionalProse, parsePlayerActionProseScope,
     parsePlayerActionRequiredProse, parsePlayerActionTimeReasoning, parsePlayerActionVehicleDecision,
-    parseScheduledEventToolExecution
+    parseScheduledEventToolExecution, parseContainerPermanentlyOpened
 ]) defineTinyBrainParserOutputContract(parser, { xmlOutput: false });
 
 module.exports = {
@@ -2404,6 +2424,7 @@ module.exports = {
     isNonMutatingScheduledEventToolName,
     parseAllowedCharacterSelection,
     parseContainerOpenCheckPlan,
+    parseContainerPermanentlyOpened,
     parseContainerOpenNarrativeResult,
     parseCraftNarrativeResult,
     parseExactXmlRoot,

@@ -69,17 +69,20 @@ test('tiny-brain exterior branch renders the resolved travel target name and des
     );
     promptEnv.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
     addPlayerActionDestinationGlobals(promptEnv);
-    promptEnv.addGlobal('getLocationInfo', (name, id) => {
-        assert.equal(name, 'Community Kitchen Exterior');
-        assert.equal(id, 'loc_community_kitchen_exterior');
-        return {
-            name,
-            description: 'A broad covered terrace outside the community kitchen.'
-        };
+    const previewCalls = [];
+    const destinationFixture = { id: 'loc_community_kitchen_exterior', name: 'Community Kitchen Exterior', regionId: 'region_ember',
+        description: 'A broad covered terrace outside the community kitchen.', exits: new Map(), visited: false };
+    const resolverOptions = { originLocationId: null, currentWorldMinutes: 0,
+        locations: [destinationFixture], regions: [{ id: 'region_ember', name: 'Ember Hollow' }], players: [], findTravelTimeMinutes: () => null };
+    promptEnv.addGlobal('resolvePlayerActionDestinationPreviewContext', destination => {
+        previewCalls.push(destination);
+        return resolvePlayerActionDestinationPreviewContext(destination, resolverOptions);
     });
+    promptEnv.addGlobal('resolvePlayerActionDestinationContext', destination => resolvePlayerActionDestinationContext(destination, resolverOptions));
 
+    const state = TinyBrainPromptRunner.createRenderState();
     const rendered = promptEnv.render('_includes/player-action.tinybrain.njk', {
-        __tinyBrainState: TinyBrainPromptRunner.createRenderState(),
+        __tinyBrainState: state,
         actionText: 'Walk to the Community Kitchen Exterior.',
         characterName: 'The player',
         config: {
@@ -108,14 +111,18 @@ test('tiny-brain exterior branch renders the resolved travel target name and des
         setting: {
             writingStyleNotes: 'Keep it concrete.'
         },
-        travelTargetLocationId: 'loc_community_kitchen_exterior',
-        travelTargetLocationName: 'Community Kitchen Exterior'
+        playerActionTravelDestination: { location: 'Community Kitchen Exterior', region: 'Ember Hollow', locationId: 'loc_community_kitchen_exterior', travelTimeMinutes: 8 },
+        playerActionTravelMovementKind: 'destination'
     });
 
-    assert.match(rendered, /Destination name: Community Kitchen Exterior/);
+    assert.equal(previewCalls.length, 1);
+    assert.ok(!state.checkpoints.some(checkpoint => checkpoint.parserName === 'player_action_destination_name_or_na'));
+    assert.ok(!state.checkpoints.some(checkpoint => checkpoint.parserName === 'player_action_movement'));
+    assert.equal(previewCalls[0].locationId, 'loc_community_kitchen_exterior');
+    assert.match(rendered, /Community Kitchen Exterior/);
     assert.match(
         rendered,
-        /Destination description: A broad covered terrace outside the community kitchen\./
+        /A broad covered terrace outside the community kitchen\./
     );
 });
 
@@ -186,10 +193,6 @@ test('tiny-brain player-action quest guidance renders only above the soft quest 
     );
     promptEnv.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
     addPlayerActionDestinationGlobals(promptEnv);
-    promptEnv.addGlobal('getLocationInfo', () => ({
-        name: 'Market Exterior',
-        description: 'An open market entrance.'
-    }));
 
     const renderPrompt = activeQuestCount => promptEnv.render('_includes/player-action.tinybrain.njk', {
         __tinyBrainState: TinyBrainPromptRunner.createRenderState(),
@@ -225,8 +228,6 @@ test('tiny-brain player-action quest guidance renders only above the soft quest 
         setting: {
             writingStyleNotes: 'Keep it concrete.'
         },
-        travelTargetLocationId: 'market-exterior',
-        travelTargetLocationName: 'Market Exterior'
     });
     const questGuidance = /active quest count of \d+ exceeds the soft quest limit/;
 
@@ -524,4 +525,30 @@ test('travel guidance renders once in both repetition modes without changing sta
             }
         }
     }
+});
+
+test('exterior nontravel action renders initially and after N/A preview without inventing a destination', () => {
+    const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts'), { noCache: true }), { autoescape: false });
+    env.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
+    addPlayerActionDestinationGlobals(env);
+    let previews = 0;
+    env.addGlobal('resolvePlayerActionDestinationPreviewContext', () => { previews++; throw new Error('N/A must not resolve a destination'); });
+    const state = TinyBrainPromptRunner.createRenderState();
+    const context = { actionText: 'Inspect the pump.', characterName: 'Tester', user: 'Tester',
+        config: { prose_instructions: 'Write clearly.', prose_length: 'three paragraphs', prose_prompt_suffix: '', repetition_buster: true, use_legacy_prompt_checks: false },
+        setting: { writingStyleNotes: '' }, currentLocationLastSeenNpcs: [], currentVehicle: null, isAttack: false, isExterior: true,
+        modPlayerActionPromptSteps: () => [], npcs: [], party: [], playerActionAccompanyingCharacters: [] };
+    const render = () => env.render('_includes/player-action.tinybrain.njk', { ...context, __tinyBrainState: state });
+    const initial = render();
+    assert.match(initial, /player starts outside a building/i);
+    const checkpoint = state.checkpoints.find(entry => entry.parserName === 'player_action_destination_name_or_na');
+    assert.ok(checkpoint);
+    assert.ok(state.checkpoints.some(entry => entry.parserName === 'player_action_movement'));
+    state.completedCheckpoints[checkpoint.index] = { value: null };
+    state.nextCheckpointIndex = 0; state.checkpoints = []; state.resultMarkers = [];
+    const rerendered = render();
+    assert.match(rerendered, /player starts outside a building/i);
+    assert.match(rerendered, /<playerAction>Inspect the pump\.<\/playerAction>/);
+    assert.ok(state.checkpoints.some(entry => entry.parserName === 'player_action_movement'));
+    assert.equal(previews, 0);
 });

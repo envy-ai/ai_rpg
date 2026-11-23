@@ -18,7 +18,7 @@ class BaseContextMaterializer {
 
     reset() { this.snapshot = null; }
 
-    beginTurn(turnToken) {
+    beginTurn(turnToken, { itemFamilySummaryOnly = false } = {}) {
         const owner = this.getOwner();
         if (!owner) throw new Error('Turn admission requires an installed prompt-context runtime.');
         if (owner.turnToken === turnToken) {
@@ -28,6 +28,7 @@ class BaseContextMaterializer {
             return owner.compose();
         }
         const context = this.buildContext({ locationOverride: null });
+        if (itemFamilySummaryOnly) context.itemFamilySummaryOnly = true;
         const selection = this.prepareSelection(context);
         // The native renderer supplies a private marker at the actual boundary,
         // allowing literal marker-like source text to remain ordinary text.

@@ -139,7 +139,7 @@ test('shared map fast travel asks for confirmation before gameplay travel side e
   );
   assert.match(
     helperSource,
-    /else if \(window\.AIRPG_CHAT && typeof window\.AIRPG_CHAT\.dispatchAutomatedMessage === 'function'\) \{[\s\S]*?dispatchAutomatedMessage\(`# \$\{playerName\} moved to \$\{destinationName\}\.`,\s*\{[\s\S]*?travel:\s*true,[\s\S]*?travelMetadata:\s*null,[\s\S]*?suppressTravelCompletionSound:\s*true[\s\S]*?\}\);[\s\S]*?\}/,
+    /else if \(window\.AIRPG_CHAT && typeof window\.AIRPG_CHAT\.dispatchAutomatedMessage === 'function'\) \{[\s\S]*?formatAutomaticPlayerMovementSummary\([\s\S]*?dispatchAutomatedMessage\(`# \$\{movementMessage\}`,\s*\{[\s\S]*?travel:\s*true,[\s\S]*?travelMetadata:\s*null,[\s\S]*?suppressTravelCompletionSound:\s*true[\s\S]*?\}\);[\s\S]*?\}/,
     'blank map fast travel should log only a comment-style travel entry before teleporting'
   );
   assert.match(
@@ -220,7 +220,7 @@ test('map fast travel confirmation starts blank and skips the prompt for blank a
   );
   assert.match(
     helperSource,
-    /dispatchAutomatedMessage\(`# \$\{playerName\} moved to \$\{destinationName\}\.`,\s*\{[\s\S]*?travelMetadata:\s*null/,
+    /formatAutomaticPlayerMovementSummary\([\s\S]*?dispatchAutomatedMessage\(`# \$\{movementMessage\}`,\s*\{[\s\S]*?travelMetadata:\s*null/,
     'blank map travel should log the same comment-style movement text used by direct exit travel'
   );
 });

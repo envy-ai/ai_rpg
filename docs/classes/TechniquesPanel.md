@@ -75,7 +75,10 @@ healing, damage, buff or debuff components with actual skill, attribute/status
 and profile choices from `balanceAuthoring`. Status components select fixed or
 percent modifiers; configured baseline strength and world-minute duration are
 shown by the generated preview. **Custom mechanics** remains an explicit
-alternative. Formula-preserving drafts are sent to `/api/techniques/preview`;
+alternative. Existing single and mixed recipe readers preserve an explicit saved
+damage-mode selection while rebuilding pending recipes. Changing a damage
+component to healing or status removes that selector. Formula-preserving drafts
+are sent to `/api/techniques/preview`;
 the calculated response is advisory and is never substituted into a saved
 revision. **Edit catalogue revision** appends a guarded shared revision and
 does not change existing source pins.

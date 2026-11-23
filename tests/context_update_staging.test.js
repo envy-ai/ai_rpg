@@ -197,3 +197,33 @@ test('migration absorbs retired source updates across its outer stage and preser
         assert.equal(batches[1][0].set[0].value, 'Parent');
     } finally { Globals.appendContextUpdate = oldAppend; }
 });
+
+test('rollback callbacks run once in reverse order and nested failure only undoes its own work', () => {
+    setup();
+    const events = [];
+    assert.equal(Globals.registerContextRollback(() => events.push('outside')), false);
+    assert.throws(() => Globals.withStagedContextUpdates(input('rollback_callbacks', []), () => {
+        Globals.registerContextRollback(() => events.push('outer first'));
+        assert.throws(() => Globals.withStagedContextUpdates(input('nested_rollback_callbacks', []), () => {
+            Globals.registerContextRollback(() => events.push('nested first'));
+            Globals.registerContextRollback(() => events.push('nested second'));
+            throw new Error('nested native failure');
+        }), /nested native failure/);
+        assert.deepEqual(events, ['nested second', 'nested first']);
+        Globals.registerContextRollback(() => events.push('outer second'));
+        throw new Error('outer native failure');
+    }), /outer native failure/);
+    assert.deepEqual(events, ['nested second', 'nested first', 'outer second', 'outer first']);
+    Globals.withStagedContextUpdates(input('successful_callbacks', []), () => Globals.registerContextRollback(() => events.push('committed')));
+    assert.equal(events.includes('committed'), false);
+});
+
+test('rollback callback failures retain both the native failure and undo cause', () => {
+    setup();
+    const native = new Error('native failure'), undo = new Error('undo failure');
+    assert.throws(() => Globals.withStagedContextUpdates(input('rollback_errors', []), () => {
+        Globals.registerContextRollback(() => { throw undo; });
+        throw native;
+    }), error => error instanceof AggregateError && error.cause === native
+        && error.errors.some(cause => cause === undo || (cause instanceof AggregateError && cause.errors.includes(undo))));
+});

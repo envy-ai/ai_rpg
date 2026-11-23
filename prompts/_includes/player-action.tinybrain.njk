@@ -80,7 +80,7 @@ Provide a response in prose, strictly adhering to the outcome of the attack. Use
 {% endif %}
 
 {% if isAttack %}
-{# Looks like vestigial logic. Audit for removal. #}
+{% include "_includes/player-action-dialogue.njk" %}
 {% else %}
 
 {% if currentVehicle.vehicleInfo.hasArrived -%}
@@ -151,16 +151,11 @@ Now, in markdown format, list each of the 1-3 NPCs (or more, if specifically add
 {% llm_dummy_action %}
 
 {% if isExterior %}
-The current location is an EXTERIOR of a building, structure, or similar (or they are MOVING to the exterior of a building). Is anything supposed to happen when the INTERIOR of that building is reached? If so, list in markdown format what things will be deferred until they enter the building, as opposed to happening this turn. Use no more than 8 words per item, and no more than 5 items. If nothing is deferred, respond with N/A.
+The player starts outside a building, structure, or similar location. List only events that depend on entering a structure the player does not enter this turn. If this action includes entering, allow interior events after entry. Use Markdown with no more than 5 items and 8 words per item. If nothing is deferred, respond with N/A.
 
-Defer the following things the player is in the INTERIOR (not this turn!):
 {% llm_dummy_action %}
+{% endif %}
 
-Here is the information about the location the player is arriving at this turn.
-{% set travelTargetLocation = getLocationInfo(travelTargetLocationName, travelTargetLocationId) %}
-Destination name: {{ travelTargetLocation.name }}
-Destination description: {{ travelTargetLocation.description }}
-{% else %}
 {% if playerActionTravelDestination %}
 {% set preDraftPlayerDestination = playerActionTravelDestination %}
 {% else %}
@@ -179,7 +174,6 @@ The destination name resolves to this existing game location. Use these facts wh
 - Exits:{% if preDraftPlayerDestinationContext.exitSummaries and preDraftPlayerDestinationContext.exitSummaries.length %}
 {% for exit in preDraftPlayerDestinationContext.exitSummaries %}  - {{ exit.direction }}: {{ exit.destinationName }}{% if exit.destinationRegionName %} ({{ exit.destinationRegionName }}){% endif %}{% if exit.description %} — {{ exit.description }}{% endif %}{% if exit.travelTimeMinutes != null %}; {{ exit.travelTimeMinutes }} minutes{% endif %}
 {% endfor %}{% else %} None
-{% endif %}
 {% endif %}
 {% endif %}
 {% endif %}
@@ -275,6 +269,7 @@ Vehicle occupancy continuity: A vehicle moving or reaching its scheduled destina
 {% if isExterior %}
 IMPORTANT: This is an arrival at an EXTERIOR of a building, not the interior. Describe the exterior of the building and any relevant details about the surrounding area. If the player is moving to the interior of the building, do not describe that yet. Instead, defer any interior description until they actually enter the building. Instead, this is a time to talk about what the building and surrounding area look like from the outside, who might be outside the building, what might be going on outside the building, and so on.
 {% endif %}
+{% include "_includes/player-action-dialogue.njk" %}
 Write your draft response now.
 
 {% llm_dummy_action %}
@@ -347,6 +342,7 @@ Answer this question succinctly based on your draft response above. If it is not
 {% llm_dummy_action %}
 
 10. Does each character have a unique voice? A quirk is not a voice. Having a character that talks like a "generic smart person" or a "generic lawyer" is so overdone that it actually makes them less unique than if they'd just spoken plainly. Identify any characters where you used generic voice quirk tropes and list them here in markdown, along with fixed dialogue.
+{% include "_includes/player-action-dialogue-audit.njk" %}
 
 {% llm_dummy_action %}
 
@@ -358,6 +354,7 @@ Answer this question succinctly based on your draft response above. If it is not
 
 Write a second draft that fixes the above issues, using no more than {{ config.prose_length }}. Adhere to every authoritative skill-check, opposed-check, and attack outcome above, {% if not useLegacyPlayerChecks %}including the supplemental resolutions{% else %}including the existing legacy resolutions{% endif %}. Do not reroll or reapply an action. {% if not useLegacyPlayerChecks %}Any newly proposed uncertain action or attack must remain an attempt without an invented outcome until the next resolution-plan checkpoint.{% else %}Do not introduce another unresolved attack or uncertain action; follow the existing legacy results.{% endif %} Fix formatting issues. Use <hidden>...</hidden> notes only for new or changed facts that are not already visible in the context; these notes do not count toward the length limit.
 
+{% include "_includes/player-action-dialogue.njk" %}
 {% llm_dummy_action %}
 
 {% if not useLegacyPlayerChecks %}
@@ -564,10 +561,12 @@ Briefly list what, if anything, might have changed at this destination during th
 
 {% if proseScopes and ('origin' in proseScopes) %}
 Write only the final refined ORIGIN portion of the story now. Do not label it, wrap it in XML, or include hidden notes. Across all requested portions, use no more than {{ config.prose_length }}. Preserve continuity and adhere to every tool outcome by applying the authoritative check-outcome contract.
+{% include "_includes/player-action-dialogue.njk" %}
 {% llmparse('player_action_required_prose') as originProse %}
 {% endif %}
 {% if proseScopes and ('between' in proseScopes) %}
 Write only the final refined BETWEEN portion of the story now. Do not label it, wrap it in XML, or include hidden notes. Continue smoothly from any prior portion. Across all requested portions, use no more than {{ config.prose_length }}. Preserve continuity and adhere to every tool outcome by applying the authoritative check-outcome contract.
+{% include "_includes/player-action-dialogue.njk" %}
 {% llmparse('player_action_required_prose') as betweenProse %}
 {% endif %}
 {% if proseScopes and ('destination' in proseScopes) %}
@@ -582,6 +581,7 @@ The following destination changes were already accepted. Depict every one natura
 {% for destinationChange in destinationChanges %}- {{ destinationChange }}
 {% endfor %}
 {% endif %}
+{% include "_includes/player-action-dialogue.njk" %}
 {% llmparse('player_action_required_prose') as destinationProse %}
 {% endif %}
 
@@ -589,6 +589,7 @@ List only hidden notes that are NEW or CHANGED this turn, without XML tags. Do n
 {% llmparse('player_action_hidden_notes') as hiddenNotes %}
 {% else %}
 Write the final refined story prose now, using no more than {{ config.prose_length }}. Do not label it, wrap it in XML, or include hidden notes. Use what you determined above, preserve continuity, and adhere to every skill-check, opposed skill-check, and attack outcome by applying the authoritative check-outcome contract.{% if explicitActionDuration %} The player committed this non-travel action to exactly {{ explicitActionDuration.text }}; narrate through its full duration unless there is a specific reason for an interruption.{% endif %}
+{% include "_includes/player-action-dialogue.njk" %}
 {% llmparse('player_action_required_prose') as normalProse %}
 
 List only hidden notes that are NEW or CHANGED this turn, without XML tags. Do not copy forward unchanged notes or information already visible in the prompt. Answer exactly N/A if there are none.
@@ -605,6 +606,7 @@ State the exact elapsed duration only, rounded to the nearest minute, with a 1 m
 
 {% llmresult('player_action_result') %}
 {% else %}
+{% include "_includes/player-action-dialogue.njk" %}
 The character attempted the above action. Provide a {{ config.prose_length }} response, strictly adhering to the degree of success listed in actionStatus, regardless of how hard the action is. Under NO circumestances should you repeat any previous response. In interactions between the player and NPCs, adhere to the NPC's personality and their disposition toward the player. Pay attention to what it makes sense for NPCs to know based on their awareness and what they may have observed or been told. They are not clairvoyant. 
 {% endif %}
 {% endif %}

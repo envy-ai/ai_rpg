@@ -58,7 +58,7 @@ I'd like you to generate a set of 1 to 5 items that would be found in the above 
 {% include "_includes/generation-prompt-instructions.njk" %}
 
 {% if itemBatchPlanningOnly %}
-{% if canonicalItemFamiliesV3 %}{% include "_includes/item-batch-plan-v3.njk" %}{% else %}{% include "_includes/item-batch-plan.njk" %}{% endif %}
+{% if itemFamilySimilarityV4 %}{% include "_includes/item-batch-plan-v4.njk" %}{% elif canonicalItemFamiliesV3 %}{% include "_includes/item-batch-plan-v3.njk" %}{% else %}{% include "_includes/item-batch-plan.njk" %}{% endif %}
 {% else %}
 <items>
 {% if inventoryMode == "barterStock" %}

@@ -1,6 +1,7 @@
 'use strict';
 
 const ItemContextProjection = require('./ItemContextProjection.js');
+const { appliedStatusRows } = require('./applied_status_markdown.js');
 const { isDeepStrictEqual } = require('node:util');
 
 const escapeXml = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;')
@@ -49,7 +50,42 @@ function semanticItem(value) {
   return result;
 }
 
-function compactItemValue(item) {
+function setStatusRowValue(result, statusRows) {
+  if (statusRows.length) result.statusEffects = [...statusRows].sort((left, right) =>
+    left.identity.localeCompare(right.identity) || left.text.localeCompare(right.text));
+}
+
+function statusDelta(previous = [], current = []) {
+  const duplicated = new Set();
+  for (const rows of [previous, current]) {
+    const seen = new Set();
+    for (const { identity } of rows) {
+      if (seen.has(identity)) duplicated.add(identity);
+      seen.add(identity);
+    }
+  }
+  const keyed = rows => {
+    const counts = new Map();
+    return new Map(rows.map(row => {
+      const identity = duplicated.has(row.identity) ? `${row.identity}|${JSON.stringify(row.value)}` : row.identity;
+      const count = (counts.get(identity) || 0) + 1;
+      counts.set(identity, count);
+      return [`${identity}#${count}`, row];
+    }));
+  };
+  const old = keyed(previous);
+  const next = keyed(current);
+  const fragments = [];
+  for (const [key, row] of next) {
+    if (!isDeepStrictEqual(row.value, old.get(key)?.value)) fragments.push(row.text);
+  }
+  for (const key of old.keys()) {
+    if (!next.has(key)) fragments.push(`<remove identity="${escapeXml(key)}"/>`);
+  }
+  return fragments.length ? `<statusEffects>\n${fragments.join('\n')}\n</statusEffects>` : '';
+}
+
+function compactItemValue(item, statusRows = appliedStatusRows(item.statusEffects)) {
   const result = {};
   for (const key of ['id', 'name', 'rarity', 'level', 'count', 'value', 'description',
     'equippedSlot', 'chargePool', 'ammoType', 'installedModuleIds', 'isContainer',
@@ -57,8 +93,9 @@ function compactItemValue(item) {
     if (item[key] !== undefined && item[key] !== null) result[key] = semanticItem(item[key]);
   }
   if (item.containerContents !== undefined) {
-    result.containerContents = (item.containerContents || []).map(compactItemValue);
+    result.containerContents = (item.containerContents || []).map(child => compactItemValue(child));
   }
+  setStatusRowValue(result, statusRows);
   return result;
 }
 
@@ -78,20 +115,25 @@ function legacyShortItemValue(item, { includeContainer = false, hiddenMarkup = f
     result.isContainer = Boolean(item.isContainer);
     if (item.isContainer) result.containerContents = (item.containerContents || []).map(legacyContainedValue);
   }
+  setStatusRowValue(result, appliedStatusRows(item.statusEffects));
   return result;
 }
 
-function fullItemValue(item) {
+function fullItemValue(item, statusRows = appliedStatusRows(item.statusEffects)) {
   const result = {};
   for (const key of ['id', 'name', 'rarity', 'level', 'count', 'description', 'value',
-    'equippedSlot', 'chargePool', 'ammoType', 'statusEffects', 'attributeBonuses',
+    'equippedSlot', 'chargePool', 'ammoType', 'attributeBonuses',
     'causeStatusEffects', 'causeStatusEffectsOnTarget', 'causeStatusEffectsOnEquipper',
     'causeStatusEffectOnTarget', 'causeStatusEffectOnEquipper', 'techniqueGrants',
     'weight', 'properties', 'isScenery', 'isVehicle', 'isContainer', 'requiresCheckToOpen',
     'hiddenFromPlayer', 'discoveryDifficulty', 'installedModuleIds', 'itemFamilyId',
-    'familyId', 'containerContents', 'modPromptXml']) {
+    'familyId', 'modPromptXml']) {
     if (item[key] !== undefined && item[key] !== null) result[key] = semanticItem(item[key]);
   }
+  if (item.containerContents !== undefined) {
+    result.containerContents = (item.containerContents || []).map(child => fullItemValue(child));
+  }
+  setStatusRowValue(result, statusRows);
   return result;
 }
 
@@ -142,12 +184,38 @@ function focusedFullChargeDelta(previous, current, fullRecord) {
   return '<chargePool>' + children.join('') + '</chargePool>';
 }
 
-function changedFullItemText(item, previous, current, fullRecord) {
+function changedContainerContents(item, previous, current, context, useShortDescriptions) {
+  const before = new Map((previous?.containerContents || []).map(child => [child.id, child]));
+  const next = new Map((current.containerContents || []).map(child => [child.id, child]));
+  const fragments = [];
+  for (const child of item.containerContents || []) {
+    const prior = before.get(child.id);
+    const latest = next.get(child.id);
+    if (isDeepStrictEqual(prior, latest)) continue;
+    const childTerms = new Map();
+    const text = ItemContextProjection.render([child], {
+      useShortDescriptions, rarityDefinitions: context.rarityDefinitions || [],
+      currencyName: context.setting?.currencyName, currencyNamePlural: context.setting?.currencyNamePlural,
+      rowTerms: childTerms
+    });
+    if (!text) continue;
+    const terms = childTerms.get(child.id);
+    fragments.push(!prior ? text : useShortDescriptions
+      ? changedCompactItemText(child, prior, latest, terms, context)
+      : changedFullItemText(child, prior, latest, terms.fullRecord, context));
+  }
+  for (const id of before.keys()) if (!next.has(id)) {
+    fragments.push('<remove itemId="' + escapeXml(id) + '"/>');
+  }
+  return fragments.length ? '<containerContents>' + fragments.join('\n') + '</containerContents>' : '';
+}
+
+function changedFullItemText(item, previous, current, fullRecord, context) {
   const fields = [];
   for (const [source, tag] of [
     ['name', 'name'], ['rarity', 'rarity'], ['level', 'level'], ['count', 'count'],
     ['description', 'description'], ['value', 'value'], ['equippedSlot', 'equippedSlot'],
-    ['ammoType', 'ammoType'], ['statusEffects', 'statusEffects'],
+    ['ammoType', 'ammoType'],
     ['attributeBonuses', 'attributeBonuses'], ['causeStatusEffects', 'causeStatusEffects'],
     ['causeStatusEffectsOnTarget', 'causeStatusEffectsOnTarget'],
     ['causeStatusEffectsOnEquipper', 'causeStatusEffectsOnEquipper'],
@@ -157,10 +225,16 @@ function changedFullItemText(item, previous, current, fullRecord) {
     ['isScenery', 'isScenery'], ['isVehicle', 'isVehicle'], ['isContainer', 'isContainer'],
     ['requiresCheckToOpen', 'requiresCheckToOpen'], ['hiddenFromPlayer', 'hiddenFromPlayer'],
     ['discoveryDifficulty', 'discoveryDifficulty'], ['installedModuleIds', 'installedModuleIds'],
-    ['itemFamilyId', 'itemFamilyId'], ['familyId', 'familyId'], ['containerContents', 'containerContents']
+    ['itemFamilyId', 'itemFamilyId'], ['familyId', 'familyId']
   ]) {
     if (isDeepStrictEqual(previous?.[source], current[source])) continue;
     fields.push(directXmlField(fullRecord, tag) || '<remove field="' + tag + '"/>');
+  }
+  const statuses = statusDelta(previous?.statusEffects, current.statusEffects);
+  if (statuses) fields.push(statuses);
+  if (!isDeepStrictEqual(previous?.containerContents, current.containerContents)) {
+    const contents = changedContainerContents(item, previous, current, context, false);
+    fields.push(contents || directXmlField(fullRecord, 'containerContents') || '<remove field="containerContents"/>');
   }
   if (!isDeepStrictEqual(previous?.chargePool, current.chargePool)) {
     fields.push(focusedFullChargeDelta(previous?.chargePool, current.chargePool, fullRecord));
@@ -177,7 +251,12 @@ function changedFullItemText(item, previous, current, fullRecord) {
 
 function changedCompactItemText(item, previous, current, terms, context) {
   const changed = key => !isDeepStrictEqual(previous?.[key], current[key]);
+  const statuses = statusDelta(previous?.statusEffects, current.statusEffects);
   if (item.hiddenFromPlayer || item.isScenery || String(item.thingType || '').toLowerCase() === 'scenery') {
+    if (statuses && Object.keys({ ...previous, ...current }).every(key => key === 'statusEffects' || !changed(key))) {
+      const tag = item.hiddenFromPlayer ? 'hiddenThing' : 'sceneThing';
+      return `<${tag}><id>${escapeXml(item.id)}</id>${statuses}</${tag}>`;
+    }
     return ItemContextProjection.render([item], {
       useShortDescriptions: true, rarityDefinitions: context.rarityDefinitions || [],
       currencyName: context.setting?.currencyName, currencyNamePlural: context.setting?.currencyNamePlural
@@ -208,26 +287,15 @@ function changedCompactItemText(item, previous, current, terms, context) {
   }
   if (changed('containerContents')) {
     if (item.isContainer) fragments.push(terms.stateParts.isContainer || 'container');
-    const before = new Map((previous?.containerContents || []).map(child => [child.id, child]));
-    const next = new Set((current.containerContents || []).map(child => child.id));
-    const children = [];
-    for (const child of item.containerContents || []) {
-      if (isDeepStrictEqual(before.get(child.id), compactItemValue(child))) continue;
-      children.push(ItemContextProjection.render([child], {
-        useShortDescriptions: true, rarityDefinitions: context.rarityDefinitions || [],
-        currencyName: context.setting?.currencyName, currencyNamePlural: context.setting?.currencyNamePlural
-      }));
-    }
-    for (const child of previous?.containerContents || []) if (!next.has(child.id)) {
-      children.push('<remove itemId="' + escapeXml(child.id) + '"/>');
-    }
-    if (children.length) fragments.push('<containerContents>' + children.join('\n') + '</containerContents>');
+    const contents = changedContainerContents(item, previous, current, context, true);
+    if (contents) fragments.push(contents);
   }
   if (['hiddenFromPlayer', 'isScenery', 'thingType', 'discoveryDifficulty'].some(changed)) {
     throw new Error('Native compact item scope/type changed; publish its actual holder movement or ready boundary.');
   }
-  if (!fragments.length) throw new Error('Native compact item row changed without a renderable projected field.');
-  return terms.count.split(' x')[0] + ': ' + fragments.join('; ');
+  if (!fragments.length && !statuses) throw new Error('Native compact item row changed without a renderable projected field.');
+  return terms.count.split(' x')[0] + ':' + (fragments.length ? ' ' + fragments.join('; ') : '')
+    + (statuses ? '\n' + statuses : '');
 }
 
 function compactRows(items, context, rendered, sectionTag, useShortDescriptions = true) {
@@ -264,11 +332,11 @@ function compactRows(items, context, rendered, sectionTag, useShortDescriptions 
       }).trim();
       const terms = rowTerms.get(item.id);
       if (!terms) throw new Error('Native ' + sectionTag + ' item ' + item.id + ' has no formatted terms.');
-      const current = useShortDescriptions ? compactItemValue(item) : fullItemValue(item);
+      const current = useShortDescriptions ? compactItemValue(item, terms.statusRows) : fullItemValue(item, terms.statusRows);
       return { identity: identity(item), value: current, text: ownText, sectionTag,
         deltaText: previous => useShortDescriptions
           ? changedCompactItemText(item, previous, current, terms, context)
-          : changedFullItemText(item, previous, current, terms.fullRecord) };
+          : changedFullItemText(item, previous, current, terms.fullRecord, context) };
     });
   });
 }
@@ -290,13 +358,14 @@ function xmlItemRows(fragment, tag, rowTag, items) {
 
 function shortItemRows(fragment, tag, items, options = {}) {
   const body = bodyOf(fragment, tag);
+  const markersBody = body.replace(/<statusEffects>[\s\S]*?<\/statusEffects>/g, block => ' '.repeat(block.length));
   const markers = items.map(item => item.hiddenFromPlayer && tag !== 'inventory'
     ? '<hiddenThing>' : String(item.name) + ':');
   const starts = [];
   let cursor = 0;
   for (const marker of markers) {
-    let at = body.indexOf(marker, cursor);
-    while (at >= 0 && at > 0 && !/\s/.test(body[at - 1])) at = body.indexOf(marker, at + marker.length);
+    let at = markersBody.indexOf(marker, cursor);
+    while (at >= 0 && at > 0 && !/\s/.test(markersBody[at - 1])) at = markersBody.indexOf(marker, at + marker.length);
     if (at < cursor) throw new Error('Native ' + tag + ' short item marker was not rendered in source order: ' + marker);
     starts.push(at);
     cursor = at + marker.length;
@@ -315,6 +384,7 @@ function shortItemRows(fragment, tag, items, options = {}) {
 function legacyShortItemDeltaText(item, previous, current, nativeText) {
   const changed = key => !isDeepStrictEqual(previous?.[key], current[key]);
   const parts = [];
+  const statuses = statusDelta(previous?.statusEffects, current.statusEffects);
   const nativePart = (pattern, field) => {
     const match = nativeText.match(pattern);
     if (!match) throw new Error('Native short item ' + item.id + ' changed ' + field + ' without its rendered term.');
@@ -343,13 +413,18 @@ function legacyShortItemDeltaText(item, previous, current, nativeText) {
     ? nativePart(/\(Equipped to [^)]+\)/, 'equippedSlot') : '<remove field="equippedSlot"/>');
   if (changed('isContainer') || changed('containerContents')) {
     const start = nativeText.indexOf('(Container');
-    parts.push(start >= 0 ? nativeText.slice(start).trim() : '<remove field="containerContents"/>');
+    const end = nativeText.indexOf('<statusEffects>', start);
+    parts.push(start >= 0 ? nativeText.slice(start, end >= 0 ? end : undefined).trim() : '<remove field="containerContents"/>');
   }
   if (changed('hiddenFromPlayer') || changed('discoveryDifficulty')) {
     return nativeText; // Native hidden-row framing changes with visibility.
   }
-  if (!parts.length) return nativeText;
-  return String(item.name) + ' [' + item.id + ']: ' + parts.join('; ');
+  if (!parts.length && !statuses) return nativeText;
+  if (item.hiddenFromPlayer && !parts.length) {
+    return `<hiddenThing><id>${escapeXml(item.id)}</id>${statuses}</hiddenThing>`;
+  }
+  return String(item.name) + ' [' + item.id + ']:' + (parts.length ? ' ' + parts.join('; ') : '')
+    + (statuses ? '\n' + statuses : '');
 }
 
 function escapeRegExp(value) {

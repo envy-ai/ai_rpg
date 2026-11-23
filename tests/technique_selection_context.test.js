@@ -173,3 +173,24 @@ test('ambiguous actor repertoire displays canonical IDs and selection requires t
         assert.equal(resolveTechniqueSelection({ actor: player.id, technique: 'New Field Art', kind: 'discover' }, { actors: [player, npc] }).techniqueId, null);
     });
 });
+
+test('task roster ignores stale and off-scene frozen summary keys for empty and valid selections', async () => {
+    const { actorsFromTechniqueContext, requestTechniqueAuthoringDetails } = require('../TechniqueSelectionContext.js');
+    await withTechniqueWorld(async ({ player, npc, target }) => {
+        const selected = addDefinition('technique-task-ward', effect(), { name: 'Task Ward', description: 'TASK_DETAIL' });
+        learn(npc, selected.id);
+        const baseContext = { currentPlayer: { id: player.id }, party: [], npcs: [{ id: npc.id }],
+            techniqueSummaries: { [player.id]: [], [npc.id]: [], [target.id]: [], char_deleted_rats: [] } };
+        const actors = actorsFromTechniqueContext(baseContext);
+        assert.deepEqual(actors.map(actor => actor.id), [player.id, npc.id]);
+        assert.deepEqual(parseTechniqueSelections('<techniqueSelections/>', { actors }).value, []);
+        const xml = `<techniqueSelections><selection><actor>${npc.id}</actor><technique>${selected.id}</technique></selection></techniqueSelections>`;
+        assert.equal(parseTechniqueSelections(xml, { actors }).value[0].techniqueId, selected.id);
+        assert.throws(() => parseTechniqueSelections(`<techniqueSelections><selection><actor>${target.id}</actor><technique>${selected.id}</technique></selection></techniqueSelections>`, { actors }), /not in the supplied scene/i);
+        const calls = [];
+        const client = { chatCompletion: async options => { calls.push(options); return calls.length === 1 ? '<techniqueSelections/>' : xml; }, logPrompt() {} };
+        assert.equal(await requestTechniqueAuthoringDetails({ baseContext, textToCheck: 'The scene.', LLMClient: client, maxAttempts: 1 }), '');
+        assert.match(await requestTechniqueAuthoringDetails({ baseContext, textToCheck: 'The scene.', LLMClient: client, maxAttempts: 1 }), /TASK_DETAIL/);
+        assert.throws(() => actorsFromTechniqueContext({ ...baseContext, npcs: [{ id: 'missing_explicit_npc' }] }), /missing_explicit_npc/);
+    });
+});

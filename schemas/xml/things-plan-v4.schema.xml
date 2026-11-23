@@ -1,0 +1,11 @@
+<thingsPlan>
+  <item optional="true" multiple="true">
+    <name>Canonical portable-item or distinct scenery name</name>
+    <itemOrScenery>item or scenery</itemOrScenery>
+    <rarity>Configured rarity key or label</rarity>
+    <count optional="true">Positive integer quantity, omitted for one</count>
+    <designIntent optional="true">Brief intended form, use or distinguishing feature for a newly proposed portable design; omit when supplied by the request</designIntent>
+    <relativeLevel optional="true">Integer level offset, omitted for zero</relativeLevel>
+    <description optional="true">Optional brief scenery hint only; omit for portable items</description>
+  </item>
+</thingsPlan>

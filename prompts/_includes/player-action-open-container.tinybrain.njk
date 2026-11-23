@@ -51,8 +51,12 @@ Draft Response: Write brief visible prose for the attempt and exact check outcom
 {% set tinyBrainAuditFocus = 'Exactly one check result is authoritative; success/permanentlyOpened must agree with it; a failure must not reveal contents; no reroll or extra tool result may be substituted.' %}
 {% include "_includes/tinybrain-prose-audit.njk" %}
 
-Did the successful result permanently remove this container's future check requirement? Answer yes or no. A failure must answer no.
-{% llmparse('yes_no') as permanentlyOpened %}
+{% if containerOpenCheck.metadata.actionResolution.success %}
+Did the successful result permanently remove this container's future check requirement? Answer yes or no.
+{% llmparse('container_permanently_opened', containerOpenCheck) as permanentlyOpened %}
+{% else %}
+{% set permanentlyOpened = false %}
+{% endif %}
 
 Briefly explain how much in-world time the attempt consumed. Do not include a duration in this explanation.
 {% llmparse('player_action_time_reasoning') as timeReasoning %}

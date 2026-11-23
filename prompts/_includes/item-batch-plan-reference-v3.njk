@@ -1,2 +1,2 @@
 <configuredRarities>{% for rarity in rarityDefinitions %}<rarity><key>{{ rarity.key | xmlText }}</key><description>{{ rarity.description | xmlText }}</description></rarity>{% endfor %}</configuredRarities>
-{% if itemReuseFamilies and itemReuseFamilies.length %}<knownCanonicalFamilies>{% for family in itemReuseFamilies %}<family>{% if family.id %}<id>{{ family.id | xmlText }}</id>{% endif %}<name>{{ family.name | xmlText }}</name><rarities>{% for rarity in family.rarities %}<rarity>{{ rarity | xmlText }}</rarity>{% endfor %}</rarities></family>{% endfor %}</knownCanonicalFamilies>{% endif %}
+

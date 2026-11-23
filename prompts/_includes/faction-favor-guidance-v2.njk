@@ -14,3 +14,6 @@ Faction favors:
 - heal: include only <magnitude>small|medium|large|all</magnitude>. The engine heals the living beneficiary once through native health recovery; it never resurrects or removes statuses.
 - refill-item: include <mode>full</mode> without amount, or <mode>amount</mode> with positive <amount>. Set requiresTarget true and targetPrompt to an owned charged-item selection hint. The activation selects an exact item ID or linked installed module. Amount adds units; the engine rejects fractional discrete refills and over-capacity requests. It never increases capacity or consumes player ammo/provider currency/inventory implicitly.
 - Supplies, currency, needs, healing and refill are engine guarantees. Other service outcomes resolve through normal permitted validated events/tools where mechanics exist. Do not embed arbitrary tool calls, infer provider payments or claim unsupported native state changes.
+
+For portable item designs freely chosen in grant-item effects only, apply the following guidance across those item entries, not across favors or effect types. Do not add grant-item effects, change promised supplies or invent a player's eventual requested target to meet it.
+{% include "_includes/item-proposal-novelty-guidance.njk" %}

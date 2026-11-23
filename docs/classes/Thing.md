@@ -57,6 +57,12 @@ transfer hooks.
 - Status effects: `getStatusEffects()`, `setStatusEffects(effects)`, `addStatusEffect(effect, defaultDuration)`, `removeStatusEffect(description)`, `tickStatusEffects(elapsedMinutes)`, and `clearExpiredStatusEffects()`.
 - Type helpers: `isType(type)`, `isScenery()`, `isItem()`, and `toString()`.
 
+`public/js/item-equipment.js` shares equipment classification between item
+tooltips and [TechniqueService](TechniqueService.md). A whole `weapon` word in
+the item's type, category or slot metadata identifies a weapon. A `tool` type
+or category also qualifies when the item has an equipment slot. The classifier
+reads actual fields and their metadata mirrors.
+
 ## Serialization And Saves
 
 Canonical price metadata persists `{basePrice,baseLevel}` as `itemValueAnchor`
@@ -81,6 +87,13 @@ when it matched the prior blueprint. See [ItemValueService](ItemValueService.md)
 
 `consumeOne({ things })` delegates to `consumeQuantity(1, { things })`. `consumeQuantity(quantity, { things })` validates a positive safe integer and subtracts the exact quantity once for a partial stack; full consumption uses the native deletion/holder/registry cleanup. Missing counts and stored zero retain native one-individual-record consumption semantics. Populated counts must be nonnegative safe integers and over-consumption fails before mutation. Shared stack consumption should use this API or the event-system quantity consumer instead of deleting directly or looping once per unit. Crafting applies target status effects separately per consumed unit only when effects exist.
 
+The native placement boundary reconciles generated-entity readiness after a
+merge or deletion by its exact captured/deleted source ID. An incoming generated
+stack that never published has no separate birth/removal; the surviving stack's
+final quantity remains authoritative. Same-runtime pending keepers retain their
+own cohort ownership. Genuine missing readiness entities without native deletion
+evidence still fail explicitly; see [ContextEntityReadiness](ContextEntityReadiness.md).
+
 ## Containers
 Only `isContainer` Things can hold contents. Contents must be item-type Things; equipped items are rejected. A container cannot contain itself, and nested containers are rejected when the move would create a descendant cycle.
 
@@ -99,6 +112,16 @@ A valid response creates the complete batch of item Things and inserts every ent
 `delete()` rejects non-empty containers so contents are not orphaned. The event-system `consume_item` full-destruction path resolves the destroyed container's holder or location, moves instantiated contents there, clears the container inventory, then deletes the container.
 
 ## Prompts, APIs, And Events
+
+Complete newly generated XML definitions require nonblank `shortDescription`
+before creation, using the shared parser's explicit generation-only option and
+the complete-item schemas. Missing summaries join normal per-item correction
+feedback. Existing/manual imports and hydration retain their contracts. Portable
+family authoring requires a summary on each new tier; selected old tiers without
+one complete the detached new instance through the native summary helper before
+commit, without changing the saved family. Physical splits inherit the original
+summary. See [ThingGenerationSchema](ThingGenerationSchema.md) and
+[ItemReuseService](ItemReuseService.md).
 
 Location item/scenery generation supports staged `location_things_generation`: a compact XML roster must satisfy configured count/rarity minimums before full Thing generation. Final expansion must preserve exactly the approved names, kinds and rarities; full XML/mod/hidden-discovery and whole-Thing validation happen inside the active final stage before the existing atomic batch commit. Standard mode uses one strict parser-feedback conversation without nested root retries. See [LocationThingGenerationPlan](LocationThingGenerationPlan.md).
 

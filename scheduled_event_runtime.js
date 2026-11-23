@@ -267,6 +267,13 @@ function createScheduledEventScheduler({
     throw new Error('ScheduledEvent constructor is required.');
   }
 
+  const resolveTarget = (rawRegion, rawLocation) => {
+    const region = resolveRegion(Region, rawRegion);
+    const location = resolveLocation(Location, rawLocation, region);
+    validateLocationInRegion(location, region, { Region, findRegionByLocationId }, rawRegion, rawLocation);
+    return { region, location };
+  };
+
   const scheduleEvent = async (args = {}) => {
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       throw new Error('scheduleEvent requires an arguments object.');
@@ -275,9 +282,7 @@ function createScheduledEventScheduler({
     if (!event) {
       throw new Error('scheduleEvent requires a non-empty event.');
     }
-    const region = resolveRegion(Region, args.region);
-    const location = resolveLocation(Location, args.location, region);
-    validateLocationInRegion(location, region, { Region, findRegionByLocationId }, args.region, args.location);
+    const { region, location } = resolveTarget(args.region, args.location);
 
     const {
       currentTotalMinutes,
@@ -313,7 +318,7 @@ function createScheduledEventScheduler({
     };
   };
 
-  return { scheduleEvent };
+  return { resolveTarget, scheduleEvent };
 }
 
 function findFinalScheduledEventResultBlock(input) {

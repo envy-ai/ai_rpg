@@ -3497,6 +3497,7 @@
     <script src="/vendor/markdown-it.min.js"></script>
     <script src="/vendor/json-viewer.js"></script>
     <script src="/js/item-summary-presentation.js"></script>
+    <script src="/js/player-movement-summary.js"></script>
     <script src="/js/turn-state-diff-drawer.js"></script>
     <script src="/js/widgets/searchable-select.js"></script>
     <script src="/js/technique-formula-variables.js"></script>
@@ -3505,6 +3506,7 @@
     <script src="/js/faction-favors.js"></script>
     <script src="/js/main-quest.js"></script>
     <script src="/js/techniques.js"></script>
+    <script src="/js/item-equipment.js"></script>
     <script src="/js/item-charges.js"></script>
     <script src="/js/ability-attachments.js"></script>
     <script src="/js/item-catalogue.js"></script>
@@ -8549,58 +8551,7 @@
             return constantBonus + roundedDamageComponent;
         };
 
-        const isEquippableThing = (thing = {}) => {
-            const slotValue = typeof thing.slot === 'string'
-                ? thing.slot
-                : (typeof thing.metadata?.slot === 'string' ? thing.metadata.slot : '');
-            const normalizedSlot = normalizeSlotType(slotValue);
-            if (!normalizedSlot) {
-                return false;
-            }
-            return normalizedSlot !== 'n/a' && normalizedSlot !== 'none';
-        };
-
-        const isWeaponThing = (thing = {}) => {
-            const typeCandidates = [
-                thing.type,
-                thing.itemTypeDetail,
-                thing.category,
-                thing.metadata?.type,
-                thing.metadata?.itemTypeDetail,
-                thing.metadata?.itemType,
-                thing.metadata?.category
-            ];
-            const slotCandidates = [
-                thing.slot,
-                thing.metadata?.slot
-            ];
-            const hasWeaponType = [...typeCandidates, ...slotCandidates].some(value => {
-                if (typeof value !== 'string') {
-                    return false;
-                }
-                return tokenizeForMatch(value).includes(' weapon ');
-            });
-            if (hasWeaponType) {
-                return true;
-            }
-            const hasToolType = typeCandidates.some(value => {
-                if (typeof value !== 'string') {
-                    return false;
-                }
-                return tokenizeForMatch(value).includes(' tool ');
-            });
-            if (!hasToolType) {
-                return false;
-            }
-            return isEquippableThing(thing);
-        };
-
-        const normalizeSlotType = (value) => {
-            if (value === null || value === undefined) {
-                return '';
-            }
-            return String(value).trim().toLowerCase();
-        };
+        const { isEquippableThing, isWeaponThing, normalizeSlotType } = window.ItemEquipment;
 
         const formatSlotTypeLabel = (slotType) => titleCase(slotType);
 
@@ -29436,7 +29387,7 @@
             return JSON.stringify({ mode, craftTargetType, stationThingId, locationId, slotCount, noProse, notes, itemIds, selectedQuantities });
         }
 
-        async function refreshCraftingRelatedViews() {
+        async function refreshCraftingRelatedViews({ craftingInterludeError } = {}) {
             const refreshTasks = [];
             const enqueueRefresh = (operation, label) => {
                 if (typeof operation !== 'function') {
@@ -29461,6 +29412,12 @@
 
             if (refreshTasks.length) {
                 await Promise.allSettled(refreshTasks);
+            }
+
+            if (craftingInterludeError) {
+                const error = new Error(`The crafting action finished. While You Were Crafting failed. ${craftingInterludeError.message}`);
+                if (craftingInterludeError.stack) error.stack = craftingInterludeError.stack;
+                window.AIRPG_PAGE_FEEDBACK.showError(error);
             }
         }
 
@@ -29528,7 +29485,7 @@
                     lastRenderedLocation = JSON.parse(JSON.stringify(result.location));
                     window.lastRenderedLocation = JSON.parse(JSON.stringify(result.location));
                 }
-                await refreshCraftingRelatedViews();
+                await refreshCraftingRelatedViews(result);
             } catch (error) {
                 console.warn(isLocationModification ? 'Location modification request failed:' : 'Crafting request failed:', error);
                 window.AIRPG_PAGE_FEEDBACK.showError(error);
@@ -29611,7 +29568,7 @@
                     if (result?.stack) error.stack = result.stack;
                     throw error;
                 }
-                await refreshCraftingRelatedViews();
+                await refreshCraftingRelatedViews(result);
             } catch (error) {
                 console.warn('Salvage request failed:', error);
                 window.AIRPG_PAGE_FEEDBACK.showError(error);
@@ -34637,7 +34594,8 @@
 
             const directory = {
                 list: [],
-                map: new Map()
+                map: new Map(),
+                currentPlayerId: data.currentPlayer || null
             };
 
             data.players.forEach(entry => {
@@ -34709,6 +34667,78 @@
             return options;
         }
 
+        function resolveSummonThingOrigin(thing, { thingsById, holdersByThingId, actorDirectory, locationLabelMap }) {
+            const text = value => typeof value === 'string' ? value.trim() : '';
+            const containers = [];
+            const visited = new Set();
+            let current = thing;
+
+            while (true) {
+                if (visited.has(current.id)) {
+                    throw new Error(`Cannot locate ${thing.name} (${thing.id}). Container cycle ${[...visited, current.id].join(' › ')}.`);
+                }
+                visited.add(current.id);
+
+                const metadata = current.metadata || {};
+                const holders = new Map(holdersByThingId.get(current.id));
+                const add = (type, id) => { if (id) holders.set(`${type}:${id}`, { type, id }); };
+                const locationId = text(metadata.locationId);
+                add('location', locationId);
+                add('inventory', text(metadata.ownerId));
+                add('inventory', text(metadata.ownerID));
+                const barterOwnerId = text(metadata.barterOwnerId);
+                const barterStock = actorDirectory.map.get(barterOwnerId)?.barterInventory;
+                // Teleport can retain a former barter marker after native detachment.
+                // A known location and the current barter ledger settle that case.
+                if (!locationId || !Array.isArray(barterStock) || holders.has(`barter:${barterOwnerId}`)) {
+                    add('barter', barterOwnerId);
+                }
+
+                for (const containerId of new Set([text(metadata.containerId), text(metadata.containerID), text(metadata.container_id)].filter(Boolean))) {
+                    if (!thingsById.has(containerId)) {
+                        throw new Error(`Cannot locate ${thing.name} (${thing.id}). Thing ${current.id} references missing container ${containerId}.`);
+                    }
+                    if (!holders.has(`container:${containerId}`)) {
+                        throw new Error(`Cannot locate ${thing.name} (${thing.id}). Container ${containerId} does not list Thing ${current.id} in containedThingIds.`);
+                    }
+                }
+                if (holders.size > 1) {
+                    throw new Error(`Cannot locate ${thing.name} (${thing.id}). Thing ${current.id} has conflicting holders (${[...holders.keys()].join(', ')}).`);
+                }
+
+                const holder = holders.values().next().value;
+                if (holder?.type === 'container') {
+                    const parent = thingsById.get(holder.id);
+                    if (!parent || !resolveThingBooleanFlag(parent, 'isContainer')) {
+                        throw new Error(`Cannot locate ${thing.name} (${thing.id}). Holder ${holder.id} of Thing ${current.id} must be a container.`);
+                    }
+                    containers.push(text(parent.name) || parent.id);
+                    current = parent;
+                    continue;
+                }
+
+                const ownerId = ['inventory', 'barter'].includes(holder?.type) ? holder.id : null;
+                const owner = actorDirectory.map.get(ownerId);
+                const ownerName = holder?.type === 'location'
+                    ? null : text(owner?.name) || text(metadata.ownerName) || text(metadata.owner) || ownerId;
+                const ownerLocation = owner?.isInPlayerParty ? actorDirectory.map.get(actorDirectory.currentPlayerId) : owner;
+                const originLocationId = holder?.type === 'location' ? holder.id : text(ownerLocation?.locationId) || null;
+                let originLabel = 'Unknown location';
+                if (holder?.type === 'location') {
+                    originLabel = locationLabelMap.get(holder.id) || `Location ${holder.id}`;
+                } else if (ownerName) {
+                    originLabel = `${ownerName}'s ${holder?.type === 'barter' ? 'barter stock' : 'inventory'}`;
+                }
+                return {
+                    locationId: originLocationId,
+                    ownerId,
+                    ownerName,
+                    originLabel: [originLabel, ...containers.reverse()].join(' › '),
+                    isLooseAtLocation: holder?.type === 'location' && !containers.length
+                };
+            }
+        }
+
         async function gatherSummonThingOptions() {
             const currentLocationId = getLocationMenuContext()?.id || null;
             if (!currentLocationId) {
@@ -34724,6 +34754,20 @@
 
             const options = [];
             const seenIds = new Set();
+            const thingsById = new Map(data.things.filter(thing => thing?.id).map(thing => [thing.id, thing]));
+            const holdersByThingId = new Map();
+            const addHolder = (thingId, type, id) => {
+                if (!thingId) return;
+                if (!holdersByThingId.has(thingId)) holdersByThingId.set(thingId, new Map());
+                holdersByThingId.get(thingId).set(`${type}:${id}`, { type, id });
+            };
+            for (const thing of thingsById.values()) {
+                for (const childId of thing.containedThingIds || []) addHolder(childId, 'container', thing.id);
+            }
+            for (const actor of actorDirectory.list) {
+                for (const item of actor.inventory || []) addHolder(item?.id, 'inventory', actor.id);
+                for (const item of actor.barterInventory || []) addHolder(item?.id, 'barter', actor.id);
+            }
 
             data.things.forEach(thing => {
                 if (!thing || !thing.id || seenIds.has(thing.id)) {
@@ -34738,28 +34782,11 @@
                     return;
                 }
 
-                const metadata = thing.metadata && typeof thing.metadata === 'object' ? thing.metadata : {};
-                const locationIdRaw = typeof metadata.locationId === 'string' ? metadata.locationId.trim() : '';
-                if (locationIdRaw && locationIdRaw === currentLocationId) {
+                const { isLooseAtLocation, ...origin } = resolveSummonThingOrigin(thing, {
+                    thingsById, holdersByThingId, actorDirectory, locationLabelMap
+                });
+                if (isLooseAtLocation && origin.locationId === currentLocationId) {
                     return;
-                }
-
-                const ownerIdRaw = typeof metadata.ownerId === 'string' ? metadata.ownerId.trim()
-                    : (typeof metadata.ownerID === 'string' ? metadata.ownerID.trim() : '');
-                const ownerNameMeta = typeof metadata.ownerName === 'string' ? metadata.ownerName.trim()
-                    : (typeof metadata.owner === 'string' ? metadata.owner.trim() : '');
-                let ownerName = ownerNameMeta || null;
-                if (ownerIdRaw && actorDirectory.map.has(ownerIdRaw)) {
-                    ownerName = actorDirectory.map.get(ownerIdRaw).name || ownerName || ownerIdRaw;
-                } else if (!ownerName && ownerIdRaw) {
-                    ownerName = ownerIdRaw;
-                }
-
-                let originLabel = 'Unknown location';
-                if (locationIdRaw) {
-                    originLabel = locationLabelMap.get(locationIdRaw) || `Location ${locationIdRaw}`;
-                } else if (ownerName) {
-                    originLabel = `${ownerName}'s inventory`;
                 }
 
                 const typeLabel = type === 'scenery' ? 'Scenery' : 'Item';
@@ -34767,10 +34794,7 @@
                     id: thing.id,
                     name,
                     type: typeLabel,
-                    locationId: locationIdRaw || null,
-                    ownerId: ownerIdRaw || null,
-                    ownerName: ownerName || null,
-                    originLabel,
+                    ...origin,
                     raw: thing
                 });
                 seenIds.add(thing.id);
@@ -38640,7 +38664,11 @@
                     throw new Error('Player name is missing when preparing travel narration for exit traversal.');
                 }
 
-                let message = `${playerName} moved to ${destinationName}.`;
+                const message = window.PlayerMovementSummary.formatAutomaticPlayerMovementSummary({
+                    currentPlayer: window.currentPlayerData,
+                    destinationName,
+                    characters: window.currentNpcData
+                });
 
                 let overlayShown = false;
                 const showMoveOverlay = () => {
@@ -39339,7 +39367,12 @@
                             ? travelNarrationResult.accompanyingCharacters.slice()
                             : [];
                     } else if (window.AIRPG_CHAT && typeof window.AIRPG_CHAT.dispatchAutomatedMessage === 'function') {
-                        const travelNarrationResult = await window.AIRPG_CHAT.dispatchAutomatedMessage(`# ${playerName} moved to ${destinationName}.`, {
+                        const movementMessage = window.PlayerMovementSummary.formatAutomaticPlayerMovementSummary({
+                            currentPlayer: window.currentPlayerData,
+                            destinationName,
+                            characters: window.currentNpcData
+                        });
+                        const travelNarrationResult = await window.AIRPG_CHAT.dispatchAutomatedMessage(`# ${movementMessage}`, {
                             travel: true,
                             travelMetadata: null,
                             suppressTravelCompletionSound: true

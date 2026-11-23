@@ -8,6 +8,7 @@ const Region = require('../Region.js');
 const Utils = require('../Utils.js');
 const { assertNewLocationNameAvailable } = require('../LocationCreationNameGuard.js');
 const { resolveConfiguredPromptMaxAttempts, runPromptWithParseRetries } = require('../PromptRetryPolicy.js');
+const { applyMinimumNewRegionLevel } = require('../utils/minimum-new-region-level.js');
 
 const validRegionXml = `
 <region>
@@ -19,7 +20,7 @@ const validRegionXml = `
   </location></locations>
 </region>`;
 
-function loadGenerateRegionFromPrompt({ responses, retryAttempts = 1, imageDataUrl = null, sourceLevel = null, selectedOffset = 2, generationOptions = {} }) {
+function loadGenerateRegionFromPrompt({ responses, retryAttempts = 1, imageDataUrl = null, sourceLevel = null, selectedOffset = 2, generationOptions = {}, playerLevel = 30, minimumFormula = '1' }) {
     const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
     const start = source.indexOf('async function generateRegionFromPrompt(options = {}) {');
     const end = source.indexOf('\n// Middleware', start);
@@ -53,14 +54,15 @@ function loadGenerateRegionFromPrompt({ responses, retryAttempts = 1, imageDataU
         Region: CountedRegion,
         Globals: Object.assign(Object.create(Globals), { registerContextGeneratedEntity() {} }),
         runtimeGenerationId: 1,
-        currentPlayer: origin ? { location: origin, level: 30 } : null,
+        currentPlayer: origin ? { location: origin, level: playerLevel } : null,
         findRegionByLocationId: () => sourceRegion,
         findRegionByNameLoose: () => null,
         findPendingRegionByNameLoose: () => null,
         resolveEventRegionStubLevelData: ({ currentRegion }) => ({ regionAverageLevel: currentRegion.averageLevel }),
         requestRegionLevelOffset: async options => { offsetRequests.push(options); sourceRegion.averageLevel = 99; return selectedOffset; },
         clampLevel: value => Math.max(1, Math.round(value)),
-        config: { ai: { retryAttempts }, regions: { secrets_enabled: false } },
+        applyMinimumNewRegionLevel,
+        config: { ai: { retryAttempts }, regions: { secrets_enabled: false }, minimum_new_region_level: minimumFormula },
         LLMClient: { logPrompt: entry => logs.push(entry) },
         resolveConfiguredPromptMaxAttempts,
         runPromptWithParseRetries,
@@ -113,7 +115,8 @@ function loadGenerateRegionFromPrompt({ responses, retryAttempts = 1, imageDataU
         instantiations,
         regions,
         responseQueue,
-        offsetRequests
+        offsetRequests,
+        context
     };
 }
 
@@ -135,6 +138,26 @@ test('direct region generation applies one selected offset to captured source re
         await zeroOffset.generate();
         assert.equal(zeroOffset.offsetRequests.length, 0);
         assert.equal(zeroOffset.constructed[0].averageLevel, 4);
+    } finally { Globals.config = previousConfig; Region.clear(); }
+});
+
+test('new region minimum uses the current player level before construction and location instantiation', async () => {
+    const previousConfig = Globals.config;
+    Globals.config = { ...(Globals.config || {}), strictXMLParsing: true };
+    try {
+        for (const [sourceLevel, playerLevel, expected] of [[3, 10, 8], [6, 10, 8], [8, 10, 10]]) {
+            const harness = loadGenerateRegionFromPrompt({ responses: [validRegionXml], sourceLevel, playerLevel, selectedOffset: 2, minimumFormula: 'level - 2' });
+            await harness.generate();
+            assert.equal(harness.constructed[0].averageLevel, expected);
+            assert.equal(harness.instantiations[0].regionAverageLevel, expected);
+        }
+        const dynamic = loadGenerateRegionFromPrompt({ responses: [validRegionXml], sourceLevel: 1, playerLevel: 3, minimumFormula: 'level - 2' });
+        dynamic.context.currentPlayer.level = 12;
+        await dynamic.generate();
+        assert.equal(dynamic.constructed[0].averageLevel, 10);
+        const starting = loadGenerateRegionFromPrompt({ responses: [validRegionXml], minimumFormula: 'level - 2' });
+        await starting.generate();
+        assert.equal(starting.constructed[0].averageLevel, 1);
     } finally { Globals.config = previousConfig; Region.clear(); }
 });
 

@@ -159,3 +159,56 @@ test('default config declares cache path without enabling a Strata handoff', () 
     assert.equal(defaults.ai.strata_context_cache_directory, '/tmp');
     assert.equal(defaults.ai.image_generation_handoff, null);
 });
+
+test('provider selector disables retained Strata handoff outside Strata and preserves legacy behavior', () => {
+    const retained = { ...openAi, image_generation_handoff: { provider: 'strata' } };
+    assert.equal(resolveImageGenerationHandoff({ ...retained, local_llm_provider: 'adamant' }), null);
+    assert.equal(resolveImageGenerationHandoff({ ...retained, local_llm_provider: null }).provider, 'strata');
+    assert.equal(resolveImageGenerationHandoff({ ...retained, local_llm_provider: 'strata' }).provider, 'strata');
+    assert.equal(resolveImageGenerationHandoff(retained).provider, 'strata');
+});
+
+test('provider selector gates retained managed Strata ownership', () => {
+    const { resolveStrataRuntimeConfiguration } = require('../StrataRuntime.js');
+    const retained = {
+        ...openAi,
+        strata_runtime: {
+            executable: '/opt/strata', profile: 'fixture',
+            resources: { memory_max_mib: 100, memlock_mib: 50, shm_size_mib: 10 }
+        }
+    };
+    assert.equal(resolveStrataRuntimeConfiguration({ ...retained, local_llm_provider: 'adamant' }), null);
+    assert.equal(resolveStrataRuntimeConfiguration({ ...retained, local_llm_provider: null }).profile, 'fixture');
+    assert.equal(resolveStrataRuntimeConfiguration({ ...retained, local_llm_provider: 'strata' }).profile, 'fixture');
+    assert.equal(resolveStrataRuntimeConfiguration(retained).profile, 'fixture');
+});
+
+test('root Adamant elastic handoff defaults and allows bridge image writer overrides without inheriting ownership', () => {
+    const base = {
+        ai: { ...openAi, local_llm_provider: 'adamant', image_generation_handoff: { provider: 'adamant' } },
+        imagegen: { engine: 'comfyui' },
+        ai_model_overrides: { bridge: { prompts: ['image_prompt_generation'], backend: 'codex' } }
+    };
+    assert.deepEqual(resolveImageGenerationHandoff(base.ai), {
+        provider: 'adamant', mode: 'elastic', min_free_vram_mib: 12288
+    });
+    assert.doesNotThrow(() => validateImageGenerationHandoffs(base, LLMClient.resolveEffectiveAiConfiguration));
+    const effective = LLMClient.resolveEffectiveAiConfiguration('image_prompt_generation', base).aiConfig;
+    assert.equal(effective.image_generation_handoff, undefined);
+});
+
+test('Adamant handoff requires root ownership and compatible handoff settings', () => {
+    const base = { ai: { ...openAi, local_llm_provider: 'adamant', image_generation_handoff: { provider: 'adamant' } }, imagegen: { engine: 'comfyui' } };
+    const validate = config => validateImageGenerationHandoffs(config, LLMClient.resolveEffectiveAiConfiguration);
+    for (const patch of [
+        { ai: { ...base.ai, image_generation_handoff: { provider: 'adamant', mode: 'ram_standby' } } },
+        { ai: { ...base.ai, backend: 'codex' } },
+        { ai: { ...base.ai, terminate_during_image_generation: true } },
+        { ai: { ...base.ai, unload_during_image_generation: true } },
+        { imagegen: { engine: 'nanogpt' } },
+        { unload_model_on_switch: true },
+        { router_preload_model: 'router-model' },
+        { ai_model_overrides: { invalid: { prompts: ['image_prompt_generation'], image_generation_handoff: { provider: 'adamant' } } } },
+        { ai_multimodal: { ...openAi, image_generation_handoff: { provider: 'adamant' } } }
+    ]) assert.throws(() => validate({ ...base, ...patch }));
+});

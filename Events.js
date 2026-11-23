@@ -103,6 +103,7 @@ const TINY_BRAIN_EVENT_TAG_TO_KEY = Object.freeze({
     hideVisibleNpc: "hide_visible_npc",
     dropItem: "drop_item",
     transferItem: "transfer_item",
+    equipItem: "equip_item",
     consumeItem: "consume_item",
     alterItem: "alter_item",
     harvestGather: "harvest_gather",
@@ -170,6 +171,7 @@ const TINY_BRAIN_IGNORED_MOVEMENT_EVENT_TAGS = new Set([
 const TINY_BRAIN_EVENT_REQUIRED_FIELDS = Object.freeze({
     reloadItem: Object.freeze(["actorId", "itemId", "ammoItemId", "amount"]),
     chargeAdjust: Object.freeze(["actorId", "itemId", "amount", "reason"]),
+    equipItem: Object.freeze(["npcName", "fullItemName", "action"]),
     techniqueChange: Object.freeze(["kind", "actorId"]),
     techniqueNotification: Object.freeze(["operationId", "mutationId"]),
     newExitDiscovered: Object.freeze([
@@ -265,7 +267,7 @@ const TINY_BRAIN_EVENT_STAGE_DEFINITIONS = Object.freeze([
         id: "items",
         label: "items and inventory",
         instructions:
-            "Extract currency changes and every relevant item acquisition, transfer, container interaction, consumption, alteration, harvest, ingestion, status infliction, or transformation into an animate entity.",
+            "Extract currency changes and every relevant item acquisition, transfer, completed NPC equip or unequip action, container interaction, consumption, alteration, harvest, ingestion, status infliction, or transformation into an animate entity.",
         tags: Object.freeze([
             "currency",
             "reloadItem",
@@ -275,6 +277,7 @@ const TINY_BRAIN_EVENT_STAGE_DEFINITIONS = Object.freeze([
             "removeItemFromContainer",
             "dropItem",
             "transferItem",
+            "equipItem",
             "consumeItem",
             "alterItem",
             "harvestGather",
@@ -542,6 +545,10 @@ const EVENT_PROMPT_ORDER = [
         {
             key: "npc_first_appearance",
             prompt: `List all physically present entities (NPCs, animals, monsters, robots, etc.) that acted (interacted with the player, spoke, or did anything else) in textToCheck which aren't already listed in your answers above, in the player's party, or in the list of present entities. This also includes a hidden NPC revealed in the prose when that NPC is missing from the supplied character data; use its prose name or alias so the runtime can reveal a matching hidden NPC instead of generating a duplicate. Separate entries with vertical bars. DO NOT include entites that are not present (mentioned in conversation, on the telephone, on a TV, in a crystal ball, or whatever), even if they are able to communicate with people at the location. For instance, "Android 609|Bob|Dire Wolf". If none, answer N/A.`,
+        },
+        {
+            key: "equip_item",
+            prompt: `Did an NPC finish equipping or unequipping an item from their inventory? Return child-only XML <events><equipItem><npcName>exact NPC name or ID</npcName><fullItemName>exact Thing ID, item family ID, or exact item name</fullItemName><action>equip or unequip</action><slotName>exact gear slot name, if known</slotName></equipItem></events>. Omit slotName if unknown. Report completed equipment changes. If there are none, return <events/>.`,
         },
         {
             key: "party_change",
@@ -2261,8 +2268,10 @@ function normalizeStatusEffectDescription(value) {
     return trimmed.replace(/\s+/g, " ").toLowerCase();
 }
 
-function buildItemActorPairKey(itemName, actorName) {
-    const normalizedItem = normalizeString(itemName).toLowerCase();
+function buildItemActorPairKey(eventsInstance, itemName, actorName) {
+    if (!normalizeString(itemName) || !normalizeString(actorName)) return "";
+    const normalizedItem = eventsInstance._resolveExistingThingReference(itemName)?.id
+        || normalizeString(itemName).toLowerCase();
     const normalizedActor = normalizeString(actorName).toLowerCase();
     if (!normalizedItem || !normalizedActor) {
         return "";
@@ -2448,17 +2457,17 @@ function deriveMissingConsumedItemInflictEvents(eventsInstance, parsedMap) {
         ...(Array.isArray(parsedMap.item_inflict) ? parsedMap.item_inflict : []),
         ...(Array.isArray(parsedMap.item_ingest) ? parsedMap.item_ingest : []),
     ]) {
-        const pairKey = buildItemActorPairKey(entry?.item, entry?.target);
+        const pairKey = buildItemActorPairKey(eventsInstance, entry?.item, entry?.target);
         if (pairKey) {
             existingPairs.add(pairKey);
         }
     }
 
-    const item = findThingByName(consumedItemName);
+    const item = eventsInstance._resolveExistingThingReference(consumedItemName);
     if (!item || !collectItemTargetStatusEffects(item).length) {
         return;
     }
-    const pairKey = buildItemActorPairKey(consumedItemName, targetName);
+    const pairKey = buildItemActorPairKey(eventsInstance, consumedItemName, targetName);
     if (!pairKey || existingPairs.has(pairKey)) {
         return;
     }
@@ -2466,7 +2475,7 @@ function deriveMissingConsumedItemInflictEvents(eventsInstance, parsedMap) {
         parsedMap.item_inflict = [];
     }
     parsedMap.item_inflict.push({
-        item: normalizeString(item.name) || consumedItemName,
+        item: consumedItemName,
         target: targetName,
         status: "Use the item's configured target effect.",
         derivedFromConsumedItem: true,
@@ -2503,7 +2512,8 @@ async function applyItemTriggeredStatuses(eventsInstance, entries, context = {},
     const missingItems = new Set();
 
     for (const entry of normalizedEntries) {
-        if (!findThingByName(entry.itemName)) {
+        if (!eventsInstance._resolveExistingThingReference(entry.itemName)
+            && eventsInstance._matchThingReference(entry.itemName, []).kind === "name") {
             missingItems.add(entry.itemName);
         }
     }
@@ -2517,7 +2527,7 @@ async function applyItemTriggeredStatuses(eventsInstance, entries, context = {},
     }
 
     for (const entry of normalizedEntries) {
-        const pairKey = buildItemActorPairKey(entry.itemName, entry.targetName);
+        const pairKey = buildItemActorPairKey(eventsInstance, entry.itemName, entry.targetName);
         if (pairKey && skipPairKeys instanceof Set && skipPairKeys.has(pairKey)) {
             console.debug(
                 `[${eventLabel}] Skipping "${entry.itemName}" for "${entry.targetName}" because item_ingest already applied it this turn.`,
@@ -2525,7 +2535,7 @@ async function applyItemTriggeredStatuses(eventsInstance, entries, context = {},
             continue;
         }
 
-        const item = findThingByName(entry.itemName);
+        const item = eventsInstance._resolveExistingThingReference(entry.itemName);
         if (!item) {
             console.warn(
                 `[${eventLabel}] Unable to locate item "${entry.itemName}".`,
@@ -3675,33 +3685,34 @@ class Events {
         }
     }
 
-    static _isProtectedConsumption(entry, { protectedConsumptionThingIds = [], location = null, consumedQuantities = null } = {}) {
+    static _getConsumptionCandidates(reference, { thingId } = {}, context = {}, consumedQuantities = null) {
+        const actor = context.actor || context.player || this.currentPlayer || Globals.currentPlayer || null;
+        const owned = typeof actor?.getInventoryItems === "function" ? actor.getInventoryItems() : [];
+        const ground = Array.isArray(context.location?.thingIds)
+            ? context.location.thingIds.map(id => Thing.getById(id)).filter(Boolean) : [];
+        const { items } = this._matchThingReference(reference, [...owned, ...ground]);
+        const matchingIds = new Set(items.map(item => item.id));
+        const matches = candidate => matchingIds.has(candidate.id)
+            && (!thingId || candidate.id === thingId)
+            && (!consumedQuantities || this._getThingCount(candidate) > (consumedQuantities.get(candidate.id) || 0));
+        const ownedMatches = owned.filter(matches);
+        return ownedMatches.length ? ownedMatches : ground.filter(matches);
+    }
+
+    static _isProtectedConsumption(entry, context = {}) {
+        const { protectedConsumptionThingIds = [], consumedQuantities = null } = context;
         if (!protectedConsumptionThingIds.length) return false;
-        const { findThingByName } = this._deps;
-        if (typeof findThingByName !== "function") {
-            throw new Error("Protected consumption requires findThingByName dependency.");
-        }
         const itemName = typeof entry?.item === "string" ? entry.item.trim() : "";
         if (!itemName) return false;
         const quantity = parseRequiredEventQuantity(entry.quantity, {
             eventKey: "consume_item", entryText: JSON.stringify(entry),
         });
-        const item = findThingByName(itemName);
-        if (!item) return false;
-        let preferredThing = item;
-        if (consumedQuantities
-            && this._getThingCount(item) <= (consumedQuantities.get(item.id) || 0)) {
-            // Native findThingByName selects the first remaining matching Thing
-            // in registry order after a fully consumed record is deleted.
-            const sourceThings = this.things instanceof Map
-                ? Array.from(this.things.values()) : Thing.getAll();
-            preferredThing = sourceThings.find(candidate =>
-                candidate?.name?.trim().toLowerCase() === itemName.toLowerCase()
-                && this._getThingCount(candidate) > (consumedQuantities.get(candidate.id) || 0));
-        }
-        const candidates = this._findThingsByExactName(itemName, {
-            preferredThing, location, consumedQuantities,
-        });
+        const selectedRarity = entry.rarity ? Thing.getRarityDefinition(entry.rarity)?.key : null;
+        const eligible = this._getConsumptionCandidates(itemName, entry, context, consumedQuantities).filter(candidate =>
+            candidate.hiddenFromPlayer !== true
+            && (!entry.rarity || (selectedRarity && Thing.getRarityDefinition(candidate.rarity)?.key === selectedRarity))
+            && (entry.level === undefined || candidate.level === entry.level));
+        const candidates = ItemSelectionService.orderRecords(eligible, Thing.getAllRarityDefinitions());
         let remaining = quantity;
         const plannedConsumption = [];
         for (const candidate of candidates) {
@@ -7000,7 +7011,7 @@ class Events {
                     node,
                     canonicalTagName === "itemIngest" ? "consumerName" : "targetName",
                 );
-                const item = itemName ? findThingByName(itemName) : null;
+                const item = this._resolveExistingThingReference(itemName);
                 if (!item || !targetName) {
                     continue;
                 }
@@ -7010,7 +7021,7 @@ class Events {
                     const effectDescription = extractStatusEffectDescription(effect);
                     const key = [
                         normalizeString(targetName).toLowerCase(),
-                        normalizeString(itemName).toLowerCase(),
+                        normalizeString(item.name || itemName).toLowerCase(),
                         normalizeStatusEffectDescription(effectName),
                         normalizeStatusEffectDescription(effectDescription),
                     ].join("|");
@@ -7020,7 +7031,7 @@ class Events {
                     seen.add(key);
                     applications.push({
                         targetName,
-                        itemName,
+                        itemName: normalizeString(item.name) || itemName,
                         effectName,
                         effectDescription,
                         sourceTag: canonicalTagName,
@@ -7745,11 +7756,7 @@ class Events {
                             ) || candidates[0]
                             : candidates[0]
                     )
-                    : (
-                        typeof this._deps?.findThingByName === "function"
-                            ? this._deps.findThingByName(emittedName)
-                            : null
-                    );
+                    : this._resolveExistingThingReference(emittedName);
                 const currentPlacement = arrivingThing
                     ? this._resolveThingPlacement(arrivingThing, {
                         location: eventLocation,
@@ -7876,8 +7883,11 @@ class Events {
             }
         }
 
-        const normalizeThingName = (value) =>
-            typeof value === "string" ? value.trim().toLowerCase() : "";
+        const normalizeThingName = (value) => {
+            const reference = normalizeString(value);
+            return this._matchThingReference(reference).kind === "name"
+                ? reference.normalize("NFC").toLowerCase() : reference;
+        };
         const consumedQuantityByName = new Map();
         for (const entry of structured.parsed.consume_item || []) {
             const itemName = normalizeThingName(entry?.item);
@@ -7902,23 +7912,19 @@ class Events {
                 (containedQuantityByName.get(itemName) || 0) + quantity,
             );
         }
-        const findThingByNameForQuantity = this._deps?.findThingByName;
-        if (typeof findThingByNameForQuantity === "function") {
-            for (const [itemName, consumedQuantity] of consumedQuantityByName) {
-                const containedQuantity = containedQuantityByName.get(itemName) || 0;
-                if (containedQuantity <= 0) {
-                    continue;
-                }
-                const thing = findThingByNameForQuantity(itemName);
-                if (!thing) {
-                    continue;
-                }
-                const availableQuantity = this._getThingCount(thing);
-                if (consumedQuantity + containedQuantity > availableQuantity) {
-                    throw new Error(
-                        `Tiny-brain ${normalizedSectionKind}/${normalizedStageId} cannot consume ${consumedQuantity} and put ${containedQuantity} of "${thing.name || itemName}" into a container when only ${availableQuantity} exists. Remove the impossible duplicate item event.`,
-                    );
-                }
+        for (const [itemName, consumedQuantity] of consumedQuantityByName) {
+            const containedQuantity = containedQuantityByName.get(itemName) || 0;
+            if (containedQuantity <= 0) continue;
+            const consumable = this._getConsumptionCandidates(itemName, {}, { location: eventLocation });
+            const candidates = consumable.length ? consumable : this._findThingsByExactName(itemName);
+            const legacy = candidates.length ? null : this._resolveExistingThingReference(itemName);
+            const available = legacy ? [legacy] : candidates;
+            if (!available.length) continue;
+            const availableQuantity = available.reduce((sum, thing) => sum + this._getThingCount(thing), 0);
+            if (consumedQuantity + containedQuantity > availableQuantity) {
+                throw new Error(
+                    `Tiny-brain ${normalizedSectionKind}/${normalizedStageId} cannot consume ${consumedQuantity} and put ${containedQuantity} of "${available[0].name || itemName}" into a container when only ${availableQuantity} exists. Remove the impossible duplicate item event.`,
+                );
             }
         }
 
@@ -8947,6 +8953,10 @@ class Events {
             case "chargeAdjust": {
                 const command = ItemChargeEvents.parse(node, tagName);
                 return { key: tagName === 'reloadItem' ? 'reload_item' : 'charge_adjust', raw: `@charge:${Buffer.from(JSON.stringify(command)).toString('base64')}` };
+            }
+            case "equipItem": {
+                const command = this._parseEquipEventNode(node);
+                return { key: "equip_item", raw: `@equip:${Buffer.from(JSON.stringify(command)).toString("base64")}` };
             }
             case "techniqueChange": {
                 const command = TechniqueEvents.parseChangeXml(node);
@@ -10082,7 +10092,7 @@ class Events {
         const itemIngestPairKeys = new Set();
         if (Array.isArray(parsedMap.item_ingest)) {
             for (const entry of parsedMap.item_ingest) {
-                const pairKey = buildItemActorPairKey(entry?.item, entry?.target);
+                const pairKey = buildItemActorPairKey(this, entry?.item, entry?.target);
                 if (pairKey) {
                     itemIngestPairKeys.add(pairKey);
                 }
@@ -10092,7 +10102,7 @@ class Events {
             context.itemIngestPairKeys = itemIngestPairKeys;
             if (Array.isArray(parsedMap.item_inflict)) {
                 parsedMap.item_inflict = parsedMap.item_inflict.filter((entry) => {
-                    const pairKey = buildItemActorPairKey(entry?.item, entry?.target);
+                    const pairKey = buildItemActorPairKey(this, entry?.item, entry?.target);
                     const shouldKeep = !pairKey || !itemIngestPairKeys.has(pairKey);
                     if (!shouldKeep) {
                         console.debug(
@@ -10171,6 +10181,12 @@ class Events {
             }
         }
 
+        const gearCheckRecipients = context.npcGearCheckRecipients;
+        if (gearCheckRecipients?.size) {
+            delete context.npcGearCheckRecipients;
+            await this._applyIndependentEventEntries("npc_equipment_check", [...gearCheckRecipients],
+                npc => npc.flushNpcEquipmentCheck());
+        }
         return context;
     }
 
@@ -10799,12 +10815,65 @@ class Events {
         }).filter(Boolean);
     }
 
+    static _parseEquipEventNode(node) {
+        const schema = {
+            npcName: "text",
+            fullItemName: "text",
+            action: "text",
+            slotName: { optionalEmptyLeaf: "text" },
+        };
+        const path = "equipItem";
+        if (node.attributes.length || Array.from(node.childNodes || [])
+            .some(child => [3, 4].includes(child.nodeType) && child.nodeValue.trim())) {
+            throw new Error(`${path} requires child elements only. Provide npcName, fullItemName and action, with an optional slotName.`);
+        }
+        const fields = new Map(Object.keys(schema).map(field => [normalizeXmlTagStyle(field), field]));
+        const seen = new Set();
+        const command = {};
+        for (const child of this._getXmlElementChildren(node)) {
+            const field = fields.get(normalizeXmlTagStyle(child.tagName));
+            if (!field) throw new Error(`${path}.${child.tagName} is unsupported. Use npcName, fullItemName, action and optional slotName.`);
+            if (seen.has(field)) throw new Error(`${path}.${field} occurs more than once. Provide exactly one value.`);
+            seen.add(field);
+            const value = parseTechniqueXmlValue(child, schema[field], `${path}.${field}`);
+            if (value !== undefined) command[field] = value;
+        }
+        for (const field of ["npcName", "fullItemName", "action"]) {
+            if (!command[field]) throw new Error(`${path}.${field} is required.`);
+        }
+        command.action = command.action.toLowerCase();
+        if (command.action !== "equip" && command.action !== "unequip") {
+            throw new Error(`${path}.action is invalid. Use equip or unequip.`);
+        }
+        return command;
+    }
+
+    static _parseEquipEventRaw(raw) {
+        if (!raw || NO_EVENT_TOKENS.has(raw.trim().toLowerCase())) return [];
+        if (raw.trim().startsWith("@equip:")) {
+            return raw.split(" | ").map(value => JSON.parse(Buffer.from(value.trim().slice(7), "base64").toString("utf8")));
+        }
+        const document = Utils.parseXmlDocumentStrict(extractTinyBrainXmlResponse(raw, "events"), "text/xml");
+        const root = document.documentElement;
+        if (root.tagName !== "events" || root.attributes.length || Array.from(root.childNodes || [])
+            .some(child => [3, 4].includes(child.nodeType) && child.nodeValue.trim())) {
+            throw new Error("Equipment events require a child-only events root. Put each equipItem in its own child block.");
+        }
+        return this._getXmlElementChildren(root).map(node => {
+            if (this._resolveCoreXmlEventTag(node.tagName) !== "equipItem") {
+                throw new Error("Equipment category requires only equipItem events.");
+            }
+            return this._parseEquipEventNode(node);
+        });
+    }
+
     static _buildParsers() {
         return {
             ownership_change: raw=>require('./PropertyRewardEvents.js').parseRaw(raw,'ownership'),
             individual_favor: raw=>require('./PropertyRewardEvents.js').parseRaw(raw,'favor'),
             reload_item: raw => this._parseChargeEventRaw(raw, 'reloadItem'),
             charge_adjust: raw => this._parseChargeEventRaw(raw, 'chargeAdjust'),
+            equip_item: raw => this._parseEquipEventRaw(raw),
             technique_change: raw => {
                 if (!raw || NO_EVENT_TOKENS.has(raw.trim().toLowerCase())) return [];
                 if (raw.trim().startsWith('@technique:')) return raw.split(' | ').map(value => TechniqueEvents.parseChange(Buffer.from(value.trim().slice(11), 'base64').toString('utf8')));
@@ -12982,6 +13051,83 @@ class Events {
             charge_adjust: async function (entries = [], context = {}) {
                 for (const command of entries) ItemChargeEvents.apply(command, context);
             },
+            equip_item: async function (entries = [], context = {}) {
+                const lastIntentByNpc = new Map();
+                await this._applyIndependentEventEntries("equip_item", entries, entry => {
+                    entry.applied = false;
+                    const npcReference = normalizeString(entry.npcName);
+                    const npc = this._deps.findActorById?.(npcReference) || Player.getById(npcReference)
+                        || this._deps.findActorByName?.(npcReference);
+                    if (npc?.isNPC !== true || typeof npc.getInventoryItems !== "function"
+                        || typeof npc.getGear !== "function") return;
+                    const gear = npc.getGear();
+                    const slotReference = normalizeString(entry.slotName);
+                    const requestedSlot = Object.hasOwn(gear, slotReference) ? slotReference
+                        : Object.keys(gear).find(slot => slot.toLowerCase() === slotReference.toLowerCase());
+                    if (slotReference && !requestedSlot) return;
+
+                    const { kind, items } = this._matchThingReference(entry.fullItemName, npc.getInventoryItems());
+                    const equippedSlot = item => requestedSlot
+                        ? (gear[requestedSlot].itemId === item.id ? requestedSlot : null)
+                        : Object.keys(gear).find(slotName => gear[slotName].itemId === item.id) || null;
+                    const candidates = items.filter(item => {
+                        if (entry.action === "unequip" && equippedSlot(item)) return true;
+                        if (!Number.isSafeInteger(item.count) || item.count <= 0) return false;
+                        const slotType = String(item.slot || "").trim().toLowerCase();
+                        if (!slotType || slotType === "n/a") return false;
+                        return requestedSlot ? gear[requestedSlot].slotType === slotType
+                            : Object.values(gear).some(slot => slot.slotType === slotType);
+                    });
+                    if (!candidates.length) return;
+                    const itemReference = kind === "name" ? ItemSelectionService.normalizeName(entry.fullItemName)
+                        : entry.fullItemName.trim();
+                    const intent = JSON.stringify([entry.action, itemReference, requestedSlot]);
+                    if (lastIntentByNpc.get(npc.id) === intent) return;
+                    lastIntentByNpc.set(npc.id, intent);
+                    const ranked = ItemSelectionService.orderRecords(candidates, Thing.getAllRarityDefinitions());
+                    const equippedItem = ranked.find(item => equippedSlot(item));
+                    const explicit = { explicitNpcEquipment: true };
+                    let item;
+                    let slotName;
+                    let changed;
+                    const rememberExplicitGear = () => {
+                        if (typeof npc.flushNpcEquipmentCheck === "function") (context.npcGearCheckRecipients ||= new Set()).add(npc);
+                    };
+                    if (entry.action === "equip") {
+                        if (equippedItem) {
+                            npc.protectNpcEquipmentSlot?.(equippedSlot(equippedItem));
+                            npc.protectNpcEquipmentItem?.(equippedItem.id);
+                            rememberExplicitGear();
+                            return;
+                        }
+                        item = ranked[0];
+                        changed = requestedSlot ? npc.equipItemInSlot(item, requestedSlot, explicit)
+                            : npc.equipItem(item, explicit);
+                        if (changed !== true) return;
+                        slotName = npc.getEquippedSlotForThing(item);
+                    } else if (entry.action === "unequip") {
+                        if (!equippedItem) {
+                            if (requestedSlot) npc.protectNpcEquipmentSlot?.(requestedSlot);
+                            for (const candidate of ranked) npc.protectNpcEquipmentItem?.(candidate.id);
+                            rememberExplicitGear();
+                            return;
+                        }
+                        item = equippedItem;
+                        slotName = equippedSlot(item);
+                        changed = requestedSlot ? npc.unequipSlot(slotName, explicit) : npc.unequipItemId(item.id, explicit);
+                        if (changed !== true) return;
+                    } else {
+                        throw new Error("equipItem.action is invalid. Use equip or unequip.");
+                    }
+                    rememberExplicitGear();
+                    Object.assign(entry, {
+                        applied: true, actorId: npc.id, actorName: npc.name,
+                        itemId: item.id, itemName: item.name, slotName
+                    });
+                    context.locationRefreshRequested = true;
+                    this.alteredCharacters.add(npc.name);
+                });
+            },
             technique_change: async function (entries = [], context = {}) {
                 for (const command of entries) TechniqueEvents.applyChange(command, context);
             },
@@ -14188,7 +14334,7 @@ class Events {
                     if (!npcName) {
                         return;
                     }
-                    const item = itemName ? findThingByName(itemName) : null;
+                    const item = this._resolveExistingThingReference(itemName);
                     if (!item) {
                         throw new Error(
                             `item_to_npc could not find item "${itemName || "<unknown>"}"`,
@@ -14273,24 +14419,16 @@ class Events {
                             eventKey: "consume_item",
                             entryText: JSON.stringify(entry),
                         });
-                        const actor = context.actor || context.player || this.currentPlayer || Globals.currentPlayer || null;
-                        const nameKey = itemName.normalize('NFC').toLowerCase();
-                        const matchesName = candidate => candidate?.name?.trim().normalize('NFC').toLowerCase() === nameKey;
-                        const owned = actor && typeof actor.getInventoryItems === 'function'
-                            ? actor.getInventoryItems().filter(matchesName) : [];
-                        const ground = context.location && Array.isArray(context.location.thingIds)
-                            ? context.location.thingIds.map(id => Thing.getById(id)).filter(matchesName) : [];
-                        const requestedId = entry && typeof entry === 'object' ? entry.thingId : null;
-                        const candidates = requestedId
-                            ? (owned.some(candidate => candidate.id === requestedId) ? owned
-                                : ground.some(candidate => candidate.id === requestedId) ? ground : [])
-                            : owned.length ? owned : ground;
+                        const candidates = this._getConsumptionCandidates(itemName, entry, context);
                         if (!candidates.length) {
                             throw new Error(`consume_item cannot find ${JSON.stringify(itemName)} in the acting actor's inventory or current unowned location; select an existing holder and quantity.`);
                         }
+                        if (candidates.every(candidate => candidate.hiddenFromPlayer === true)) {
+                            assertThingVisibleToPlayerForInteraction(candidates[0], { action: "consume" });
+                        }
                         console.debug(`[consume_item] Consuming ${quantity} of "${itemName}".`);
                         const allocations = ItemSelectionService.resolve({
-                            items: candidates, name: itemName, quantity,
+                            items: candidates, reference: itemName, quantity,
                             ...(entry && typeof entry === 'object' ? {
                                 ...(entry.thingId ? { thingId: entry.thingId } : {}),
                                 ...(entry.rarity ? { rarity: entry.rarity } : {}),
@@ -14298,10 +14436,7 @@ class Events {
                             } : {}),
                             rarityDefinitions: Thing.getAllRarityDefinitions(),
                             allowUnrankedLegacy: true,
-                            eligible: candidate => {
-                                assertThingVisibleToPlayerForInteraction(candidate, { action: 'consume' });
-                                return true;
-                            }
+                            eligible: candidate => candidate.hiddenFromPlayer !== true
                         });
                         entry.itemSnapshots = [];
                         for (const { thingId, count: amountToConsume } of allocations) {
@@ -14394,14 +14529,19 @@ class Events {
                     );
 
                     let thing = null;
-                    for (const candidate of lookupCandidates) {
-                        thing = findThingByName(candidate);
+                    const originalReference = this._matchThingReference(originalName);
+                    const originalIsExact = originalReference.kind !== "name";
+                    for (const candidate of originalIsExact ? lookupCandidates.slice(0, 1) : lookupCandidates) {
+                        thing = this._resolveExistingThingReference(candidate);
                         if (thing) {
                             break;
                         }
                     }
 
                     if (!thing) {
+                        for (const candidate of lookupCandidates) {
+                            this._requireNameForImplicitItemGeneration(candidate, "alter_item");
+                        }
                         thing = await this._createPlaceholderThingForAlter(entry, context);
                     }
 
@@ -14689,6 +14829,7 @@ class Events {
                     }
 
                     if (availableQuantity < quantity) {
+                        this._requireNameForImplicitItemGeneration(originalItemName, "transfer_item");
                         if (typeof generateItemsByNames !== "function") {
                             throw new Error(
                                 "transfer_item handler requires generateItemsByNames dependency to create missing transferred items.",
@@ -14723,7 +14864,6 @@ class Events {
                             finalItemName,
                             {
                                 owner: giver,
-                                preferredThing: generatedThing,
                             },
                         );
                         candidates = mergeCandidates(
@@ -14751,6 +14891,7 @@ class Events {
                             );
                         }
                         markReceiverOwnership(thing, receiver);
+                        if (receiver.queueNpcEquipmentCheck?.(thing)) (context.npcGearCheckRecipients ||= new Set()).add(receiver);
                         entry.itemSnapshots.push(itemSnapshot);
                     });
                     if (entry.item) {
@@ -14846,52 +14987,7 @@ class Events {
                     return;
                 }
 
-                const { findThingByName, findActorByName, things } = this._deps;
-
-                const resolveAvailableThing = (itemName) => {
-                    const normalized =
-                        typeof itemName === "string" ? itemName.trim().toLowerCase() : "";
-                    if (!normalized) {
-                        return null;
-                    }
-
-                    if (things instanceof Map) {
-                        for (const candidate of things.values()) {
-                            if (
-                                !candidate?.name ||
-                                candidate.name.trim().toLowerCase() !== normalized
-                            ) {
-                                continue;
-                            }
-                            const owners =
-                                typeof candidate.whoseInventory === "function"
-                                    ? candidate.whoseInventory()
-                                    : [];
-                            if (owners.length > 0) {
-                                continue;
-                            }
-                            return candidate;
-                        }
-                    }
-
-                    if (typeof findThingByName === "function") {
-                        const candidate = findThingByName(itemName);
-                        const owners =
-                            typeof candidate?.whoseInventory === "function"
-                                ? candidate.whoseInventory()
-                                : [];
-                        if (candidate && owners.length === 0) {
-                            return candidate;
-                        }
-                    }
-
-                    console.log(
-                        "pick_up_item event could not resolve available item:",
-                        itemName,
-                    );
-
-                    return null;
-                };
+                const { findActorByName } = this._deps;
 
                 const seenPickupEntries = new Set();
                 const buildPickupEntryKey = (entry, quantity) => {
@@ -14952,14 +15048,17 @@ class Events {
                     let availableThings = this._findThingsByExactName(itemName, {
                         location: context.location || null,
                         unownedOnly: true,
-                        preferredThing: resolveAvailableThing(itemName),
                     });
+                    const hiddenThing = availableThings.find(thing => thing.hiddenFromPlayer === true);
+                    availableThings = availableThings.filter(thing => thing.hiddenFromPlayer !== true);
 
                     const availableQuantity = availableThings.reduce(
                         (total, candidate) => total + this._getThingCount(candidate),
                         0,
                     );
                     if (availableQuantity < quantity) {
+                        if (hiddenThing) assertThingVisibleToPlayerForInteraction(hiddenThing, { action: "pick up" });
+                        this._requireNameForImplicitItemGeneration(itemName, "pick_up_item");
                         const existingAvailableThings = availableThings.slice();
                         const generatedItems = await this._generateItemsIntoWorld(
                             [itemName],
@@ -14989,8 +15088,7 @@ class Events {
                         const generatedAvailableThings = this._findThingsByExactName(finalItemName, {
                             location: context.location || null,
                             unownedOnly: true,
-                            preferredThing: generatedThing,
-                        });
+                        }).filter(thing => thing.hiddenFromPlayer !== true);
                         availableThings = finalItemName === itemName
                             ? generatedAvailableThings
                             : [...existingAvailableThings, ...generatedAvailableThings];
@@ -15151,17 +15249,13 @@ class Events {
                             `remove_item_from_container resolved "${containerName}" but it cannot list inventory.`,
                         );
                     }
-                    let candidates = typeof container.getInventoryItems === "function"
-                        ? container.getInventoryItems().filter((thing) => (
-                            thing?.name &&
-                            thing.name.trim().toLowerCase() === itemName.toLowerCase()
-                        ))
-                        : [];
+                    let candidates = this._matchThingReference(itemName, container.getInventoryItems()).items;
                     const availableQuantity = candidates.reduce(
                         (total, thing) => total + this._getThingCount(thing),
                         0,
                     );
                     if (availableQuantity < quantity) {
+                        this._requireNameForImplicitItemGeneration(itemName, "remove_item_from_container");
                         const shortfall = quantity - availableQuantity;
                         const generatedItems = await this._generateItemsIntoWorld(
                             [itemName],
@@ -15568,7 +15662,7 @@ class Events {
                         return candidates[0];
                     }
 
-                    return findThingByName(normalizedName) || null;
+                    return this._resolveExistingThingReference(normalizedName);
                 };
 
                 const resolveCurrentThingLocation = (thing) => {
@@ -16919,7 +17013,7 @@ class Events {
                         }
                         return candidates[0];
                     }
-                    return findThingByName(thingName) || null;
+                    return this._resolveExistingThingReference(thingName);
                 };
 
                 const placeThingInLocation = (thing, location) => {
@@ -18637,10 +18731,10 @@ class Events {
             const beforeById = new Map(beforeItems.map((item) => [item.id, item]));
             const desiredById = new Map();
 
-            await this._ensureItemsExist(desiredInventory);
+            await this._ensureItemsExist(desiredInventory.filter(reference => this._matchThingReference(reference).kind === "name"));
 
             for (const itemName of desiredInventory) {
-                const thing = Thing.getByName(itemName);
+                const thing = this._resolveExistingThingReference(itemName) || Thing.getByName(itemName);
                 try {
                     if (!thing) {
                         throw new Error(
@@ -20115,107 +20209,53 @@ class Events {
         return ownerCandidates.some((candidate) => typeof candidate === "string" && candidate.trim() === actor.id);
     }
 
+    static _matchThingReference(reference, things = this.things instanceof Map ? this.things.values() : Thing.getAll()) {
+        return typeof reference === "string" && reference.trim()
+            ? ItemSelectionService.matchReference(things, reference)
+            : { kind: "name", items: [] };
+    }
+
+    static _resolveExistingThingReference(reference) {
+        if (!normalizeString(reference)) return null;
+        const candidates = this._findThingsByExactName(reference);
+        if (candidates.length) return candidates[0];
+        if (this._matchThingReference(reference, []).kind === "familyId") return null;
+        return this._deps?.findThingByName?.(reference) || null;
+    }
+
+    static _requireNameForImplicitItemGeneration(reference, eventKey) {
+        if (this._matchThingReference(reference).kind !== "name") {
+            throw new Error(`${eventKey}: ${JSON.stringify(reference)} identifies existing items only. Select an eligible Thing or reduce the quantity to the available stock.`);
+        }
+    }
+
     static _findThingsByExactName(itemName, {
         owner = null,
         location = null,
         unownedOnly = false,
-        preferredThing = null,
-        consumedQuantities = null,
     } = {}) {
-        const normalizedName = typeof itemName === "string" ? itemName.trim().normalize('NFC').toLowerCase() : "";
-        if (!normalizedName) {
-            return [];
-        }
-
-        const sourceThings = this.things instanceof Map
-            ? Array.from(this.things.values())
-            : Thing.getAll();
-        const preferredId = preferredThing?.id || null;
+        const { items } = this._matchThingReference(itemName);
         const locationId = typeof location?.id === "string" ? location.id.trim() : null;
-
-        return sourceThings
-            .filter((thing) => {
-                if (!thing?.name || thing.name.trim().normalize('NFC').toLowerCase() !== normalizedName) {
-                    return false;
-                }
-
-                if (consumedQuantities
-                    && this._getThingCount(thing) <= (consumedQuantities.get(thing.id) || 0)) {
-                    return false;
-                }
-                const owners = typeof thing.whoseInventory === "function"
-                    ? thing.whoseInventory().filter(Boolean)
-                    : [];
-                const hasOwners = owners.length > 0;
-                if (owner) {
-                    return owners.some((candidate) => candidate?.id === owner.id) || this._thingOwnedByActor(thing, owner);
-                }
-                if (unownedOnly && hasOwners) {
-                    return false;
-                }
-                if (unownedOnly && locationId) {
-                    return this._thingLocationId(thing) === locationId;
-                }
-                return true;
-            })
-            .sort((left, right) => {
-                const leftPreferred = preferredId && left?.id === preferredId ? 1 : 0;
-                const rightPreferred = preferredId && right?.id === preferredId ? 1 : 0;
-                if (leftPreferred !== rightPreferred) {
-                    return rightPreferred - leftPreferred;
-                }
-
-                const leftLocationMatch = locationId && this._thingLocationId(left) === locationId ? 1 : 0;
-                const rightLocationMatch = locationId && this._thingLocationId(right) === locationId ? 1 : 0;
-                if (leftLocationMatch !== rightLocationMatch) {
-                    return rightLocationMatch - leftLocationMatch;
-                }
-
-                return (this._getThingCount(right) - (consumedQuantities?.get(right.id) || 0))
-                    - (this._getThingCount(left) - (consumedQuantities?.get(left.id) || 0));
-            });
+        const eligible = items.filter((thing) => {
+            if (owner) return this._thingOwnedByActor(thing, owner);
+            if (!unownedOnly) return true;
+            const owners = typeof thing.whoseInventory === "function" ? thing.whoseInventory().filter(Boolean) : [];
+            return !owners.length && (!locationId || this._thingLocationId(thing) === locationId);
+        });
+        return eligible.length > 1 ? ItemSelectionService.orderRecords(eligible, Thing.getAllRarityDefinitions()) : eligible;
     }
 
     static _findContainersByExactName(containerName, { actor = null, location = null } = {}) {
-        const normalizedName =
-            typeof containerName === "string" ? containerName.trim().toLowerCase() : "";
-        if (!normalizedName) {
-            return [];
-        }
-
-        const sourceThings = this.things instanceof Map
-            ? Array.from(this.things.values())
-            : Thing.getAll();
+        const { items } = this._matchThingReference(containerName);
         const locationId = typeof location?.id === "string" ? location.id.trim() : null;
         const actorId = typeof actor?.id === "string" ? actor.id.trim() : null;
 
-        const scoreContainer = (thing) => {
-            let score = 0;
-            if (locationId && this._thingLocationId(thing) === locationId) {
-                score += 8;
-            }
-            if (actorId && this._thingOwnedByActor(thing, actor)) {
-                score += 4;
-            }
-            const containingThing = this._resolveContainingThing(thing);
-            if (locationId && containingThing && this._thingLocationId(containingThing) === locationId) {
-                score += 2;
-            }
-            if (actorId && containingThing && this._thingOwnedByActor(containingThing, actor)) {
-                score += 2;
-            }
-            return score;
-        };
+        const isInScope = thing => (locationId && this._thingLocationId(thing) === locationId)
+            || (actorId && this._thingOwnedByActor(thing, actor));
         const hasContext = Boolean(locationId || actorId);
-
-        return sourceThings
-            .filter((thing) => (
-                thing?.isContainer === true &&
-                typeof thing.name === "string" &&
-                thing.name.trim().toLowerCase() === normalizedName
-            ))
-            .filter((thing) => !hasContext || scoreContainer(thing) > 0)
-            .sort((left, right) => scoreContainer(right) - scoreContainer(left));
+        const eligible = items.filter(thing => thing.isContainer === true
+            && (!hasContext || isInScope(thing) || isInScope(this._resolveContainingThing(thing))));
+        return ItemSelectionService.orderRecords(eligible, Thing.getAllRarityDefinitions());
     }
 
     static _resolveContainerByExactName(containerName, { actor = null, location = null, eventKey = "container_event" } = {}) {
@@ -20358,13 +20398,10 @@ class Events {
         if (!Number.isSafeInteger(quantity) || quantity < 1) {
             throw new Error(`${eventKey}.quantity: choose a positive safe integer before moving Things.`);
         }
-        const nameKey = ItemSelectionService.normalizeName(itemName);
         const rarityDefinitions = Thing.getAllRarityDefinitions();
         const rarityKeys = new Set(rarityDefinitions.flatMap(definition => [definition.key, definition.label])
             .filter(Boolean).map(value => String(value).trim().normalize('NFC').toLowerCase()));
-        const eligible = candidates.filter(candidate => candidate
-            && typeof candidate.name === 'string'
-            && candidate.name.trim().normalize('NFC').toLowerCase() === nameKey);
+        const { items: eligible } = this._matchThingReference(itemName, candidates);
         const seen = new Set();
         for (const candidate of eligible) {
             if (seen.has(candidate.id)) throw new Error(`${eventKey}.items: Thing ${candidate.id} appears twice; pass each real holder record once.`);
@@ -20384,7 +20421,7 @@ class Events {
             .sort((a, b) => a.id.localeCompare(b.id));
         const rankedCount = ranked.reduce((sum, candidate) => sum + candidate.count, 0);
         const rankedQuantity = Math.min(quantity, rankedCount);
-        const allocations = rankedQuantity ? ItemSelectionService.resolve({ items: ranked, name: itemName,
+        const allocations = rankedQuantity ? ItemSelectionService.resolve({ items: ranked, reference: itemName,
             quantity: rankedQuantity, thingType: 'item', rarityDefinitions }) : [];
         let remaining = quantity - rankedQuantity;
         for (const candidate of unranked) {

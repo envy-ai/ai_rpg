@@ -198,7 +198,7 @@ providers through the actual fields, badges, actions and page consumers.
 - `#newExitModal`: create or edit exits (new region/location, existing location, or an existing pending region's entrance, with editable travel time and optional image for new stubs). Exit edit mode exposes `imagePrompt`; create mode hides it so newly created exits remain blank until their image path needs a prompt. User-entered names for new locations/regions are validated server-side before creation; duplicate existing/pending world names, banned name fragments, and slop words return an alert and do not create a stub or exit.
 - Summon NPC/item use the shared searchable chooser modal (`.npc-selection-modal`).
   - `Summon NPC` filters existing NPCs by name/location and executes immediately on row click.
-  - `Summon Item or Scenery` filters existing thing records by name/type/origin label (including inventory origins like `Bob's inventory`) and executes immediately on row click.
+  - `Summon Item or Scenery` filters by name, type, and origin and executes immediately on row click. Origins show the outer holder followed by any enclosing containers, for example `Bob's inventory › Cargo Crate › Tool Box`. Barter stock has its own label. Contents of a container at the destination remain selectable. Broken container links, cycles, and conflicting holders report a chooser error through the shared error UI.
   - Teleport and `Put in Inventory` target selection use the same chooser implementation, so these flows share the same typeahead-without-`select` behavior through the shared `window.showSearchSelectionModal(...)` helper.
 
 - Shift-click moves whole stacks between the `#thingContainerModal` columns on wider layouts.
@@ -320,6 +320,9 @@ reachable footer. Each rarity/absolute-level row has its ordinary native item ic
 and owned hover tooltip, a quantity input and **0**, **1**, **max** shortcuts.
 **All of everything** and **Zero everything** set all rows; a zero total cannot
 apply. Initial selection is one unit at the lowest configured rarity/absolute
-level; editing a slot preserves its quantities. Enter or Ctrl/Cmd+Enter applies
+level; editing a slot preserves its quantities. If exactly one eligible unit is
+available in total, the shared picker validates and selects it automatically
+without opening the dialog or moving focus. Multi-unit stacks and families with
+multiple available members retain the dialog. Enter or Ctrl/Cmd+Enter applies
 the form, Escape/Cancel dismisses, and focus returns to the originating control.
 See [FamilyQuantityPicker](../classes/FamilyQuantityPicker.md).

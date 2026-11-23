@@ -252,7 +252,7 @@ test('modules createThing schema describes module slot object shape', () => {
     const moduleSlotsSchema = createThing?.parameters?.properties?.moduleSlots;
     assert.equal(moduleSlotsSchema?.type, 'array');
     assert.equal(moduleSlotsSchema?.items?.type, 'object');
-    assert.deepEqual(moduleSlotsSchema?.items?.required, ['type']);
+    assert.deepEqual(moduleSlotsSchema?.items?.required, []);
     assert.equal(moduleSlotsSchema?.items?.additionalProperties, false);
     assert.equal(moduleSlotsSchema?.items?.properties?.type?.type, 'string');
     assert.equal(moduleSlotsSchema?.items?.properties?.label, undefined);
@@ -672,4 +672,42 @@ test('module field descriptions read live world settings without snapshots and h
     });
     assert.match(explicit.description, /jade/i);
     assert.doesNotMatch(explicit.description, /onyx/i);
+});
+
+test('family prompt renders configured registered module fields and base contributor as XML', () => {
+    const nunjucks = require('nunjucks');
+    const fs = require('node:fs'), vm = require('node:vm');
+    const { addXmlTextFilter } = require('../nunjucks_filters.js');
+    const registry = new ModExtensionRegistry(), scope = createModulesScope(registry);
+    require('../mods/modules/mod.js').register(scope);
+    const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts')), { autoescape: false });
+    addXmlTextFilter(env);
+    const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
+    const start = source.indexOf('function getRegisteredThingEntityFields('), end = source.indexOf('\nfunction getRegisteredPlayerEntityFields(', start);
+    assert.ok(start >= 0 && end > start);
+    const context = { Globals: { modExtensionRegistry: registry }, getActiveSettingSnapshot: () => scope.currentSetting };
+    vm.createContext(context); vm.runInContext(`${source.slice(start, end)}\nthis.fields = getThingGeneratorPromptFields;`, context);
+    const render = () => env.render('_includes/item-family-v3.njk', { itemFamilyRequest: { name: 'Socketed Carbine', requestedRarity: 'common' },
+        attributeDefinitions: {}, equipmentSlots: ['hand'], rarityDefinitions: [{ key: 'common', description: 'Common' }],
+        thingGeneratorPromptFields: context.fields() });
+    const multiple = render();
+    assert.match(multiple, /<moduleSlots>[\s\S]*<moduleSlot>[\s\S]*<type>/);
+    assert.match(multiple, /core/i); assert.match(multiple, /edge/i);
+    assert.match(multiple, /moduleType/);
+    assert.doesNotMatch(multiple, /\[object Object\]/);
+    const contribution = registry.collectBaseContextContributions({ setting: scope.currentSetting }).find(entry => entry.modName === 'modules').value;
+    assert.equal(typeof contribution, 'string');
+    assert.match(contribution, /<moduleSystem>/);
+    assert.match(contribution, /<id>core<\/id>/);
+    assert.match(contribution, /<id>edge<\/id>/);
+    assert.doesNotMatch(contribution, /\[object Object\]/);
+    scope.currentSetting.modSettings.modules.slotTypes = [{ id: 'core', label: 'Core' }];
+    const single = render();
+    assert.match(single, /core/i);
+    assert.match(single, /(?:sole|only|single|one)[\s\S]{0,160}(?:omit|default|infer)|(?:omit|default|infer)[\s\S]{0,160}(?:sole|only|single|one)/i);
+    const slotExample = single.match(/<moduleSlots>[\s\S]*?<\/moduleSlots>/)?.[0];
+    assert.ok(slotExample);
+    assert.doesNotMatch(slotExample, /<type>/);
+    const parserField = registry.getEntityFields('thing', { exposeToXmlParser: true }).find(field => field.fieldName === 'moduleSlots');
+    assert.ok(parserField.xmlPrompt.collection.fields.some(field => field.fieldName === 'type'));
 });

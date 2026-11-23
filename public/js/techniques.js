@@ -494,7 +494,7 @@
         const check = revision.check ? checkEditor(parent, revision.check) : null;
         const learning = revision.acquisitionRequirements ? requirementsEditor(parent, 'Learning prerequisites', revision.acquisitionRequirements) : null;
         const use = revision.useRequirements ? requirementsEditor(parent, 'Use prerequisites', revision.useRequirements) : null;
-        return () => ({ revision: revision.revision, recipe: { recipeId, skillName: selected(skill, 'scaling skill'), attributeName: selected(attribute, 'scaling attribute'), resourceProfileId: selected(resource, 'resource profile'), effectId: effectId.value.trim() },
+        return () => ({ revision: revision.revision, recipe: { recipeId, skillName: selected(skill, 'scaling skill'), attributeName: selected(attribute, 'scaling attribute'), resourceProfileId: selected(resource, 'resource profile'), effectId: effectId.value.trim(), ...(recipeId === 'standard-damage' && recipe.damageMode !== undefined ? { damageMode: recipe.damageMode } : {}) },
             ...(target ? { target: { kind: selected(target, 'target kind'), allowDead: false } } : {}),
             ...(check ? { check: check() } : {}),
             ...(learning ? { acquisitionRequirements: learning() } : {}),
@@ -532,6 +532,7 @@
             return () => {
                 const type = selected(kind, 'component kind');
                 return { kind: type, effectId: effectId.value.trim(), skillName: selected(skill, 'scaling skill'), resourceProfileId: selected(profile, 'resource profile'),
+                    ...(type === 'damage' && value.damageMode !== undefined ? { damageMode: value.damageMode } : {}),
                     ...(['buff', 'debuff'].includes(type) ? { statusStatKind: selected(statusKind, 'status stat kind'), statusStatName: selected(statusName, 'affected stat'), statusModifierKind: selected(modifierKind, 'status modifier'), statusName: statusTitle.value.trim(), statusDescription: description.value.trim() } : { attributeName: selected(attribute, 'scaling attribute') }) };
             };
         });

@@ -7,6 +7,10 @@ standby without changing this ownership.
 
 ## Configuration and startup
 
+The [local provider switch](../config.md#local-llm-provider-and-header-control)
+keeps the ownership settings in the startup profile while Adamant is selected.
+Select `strata` and restart AI RPG to activate native Strata ownership again.
+
 `ai.strata_runtime` defaults to `null`. An explicit object enables native ownership:
 
 ```yaml

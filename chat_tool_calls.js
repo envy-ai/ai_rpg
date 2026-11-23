@@ -376,7 +376,7 @@ const CHAT_TOOL_DEFINITIONS = Object.freeze([
     {type:'function',function:{name:'listIndividualFavorProviders',description:'Read known individual favor definitions and the exact beneficiary current repeatable entitlements, including archived/deceased provider display. Optional providerCharacterId selects one exact provider. This is inspection only, not grant or activation.',parameters:{type:'object',properties:{providerCharacterId:{type:'string'},beneficiaryCharacterId:{type:'string'}},additionalProperties:false}}},
     {type:'function',function:{name:'grantIndividualFavor',description:'Grant a permanent repeatable individual service entitlement established by actual story facts. Choose exactly one existingFavorId or complete nested <newFavor> XML, using ordinary native favor fields/effects and no IDs/provider/receipts inside that definition. One-time assistance and unfulfilled promises do not qualify. Optional beneficiary defaults to the known player. This grants access only; it does not activate or apply service effects.',parameters:{type:'object',properties:{providerCharacterId:{type:'string'},beneficiaryCharacterId:{type:'string'},existingFavorId:{type:'string'},newFavorXml:{type:'string',description:'Exactly one <newFavor> native XML definition with name,shortDescription,description,cooldownMinutes,requiresTarget, optional targetPrompt/presence and effect. No JSON, IDs or arbitrary tool calls.'},reason:{type:'string',description:'Required established permanent repeatable commitment evidence.'}},required:['providerCharacterId','reason'],additionalProperties:false}}},
 
-    { type: 'function', function: { name: 'useTechnique', description: 'Resolve a known, discoverable catalogue or qualified novel technique before narrating outcomes. Look up actor/technique names with getTechniqueDetails before choosing source pins, targets and outcomes; its read-only XML supplies canonical IDs and mechanics. Catalogue discovery adds discoveryIntent. For the main player action, qualified novel attempts supply disciplineXml containing one XML discipline group with exactly one child technique, and omit new IDs for engine assignment. Other prompt families may use known techniques only. Follow the shared automatic authoring contract; never duplicate effects as ordinary attacks.', parameters: { type: 'object', properties: { actor: { type: 'string' }, techniqueId: { type: 'string' }, sourceId: { type: 'string' }, targetIds: { type: 'array', items: { type: 'string' }, minItems: 1 }, weaponItemId: { type: 'string', description: 'Exact equipped weapon ID for weapon-based damage; required when several weapons qualify.' }, utilitySelections: { type: 'object', description: 'Utility choices keyed by the saved effect ID. Supply only required choices from the provided canonical facts.', additionalProperties: { type: 'object', properties: { destinationId: { type: 'string' }, actorId: { type: 'string' }, templateId: { type: 'string' } }, additionalProperties: false } }, operationId: { type: 'string', description: 'Reference an existing committed same-turn attempt only; never invent an ID.' }, newAttempt: { type: 'boolean', description: 'True only for a deliberate additional attempt; mutually exclusive with operationId.' }, intent: { type: 'string' }, discoveryIntent: { type: 'string' }, disciplineXml: { type: 'string', description: 'One shared XML <discipline> group: existing disciplineId OR new name/description/accessRequirements/publicAccess, followed by techniques containing exactly one technique/candidate. Child candidates omit disciplineId, id and provenance. No JSON payload inside XML.' } }, required: ['actor', 'targetIds', 'intent'], additionalProperties: false } } },
+    { type: 'function', function: { name: 'useTechnique', description: 'Resolve a known, discoverable catalogue or qualified novel technique before narrating outcomes. Supply actor, targetIds and intent for an operation. Look up actor/technique names with getTechniqueDetails before choosing source pins, targets and outcomes; its read-only XML supplies canonical IDs and mechanics. Catalogue discovery adds discoveryIntent. For the main player action, qualified novel attempts supply disciplineXml containing one XML discipline group with exactly one child technique, and omit new IDs for engine assignment. Other prompt families may use known techniques only. Use reject alone only when main player action correction offers it. Follow the shared automatic authoring contract; never duplicate effects as ordinary attacks.', parameters: { type: 'object', properties: { actor: { type: 'string' }, techniqueId: { type: 'string' }, sourceId: { type: 'string' }, targetIds: { type: 'array', items: { type: 'string' }, minItems: 1 }, weaponItemId: { type: 'string', description: 'Exact equipped weapon ID for weapon-based damage; required when several weapons qualify.' }, utilitySelections: { type: 'object', description: 'Utility choices keyed by the saved effect ID. Supply only required choices from the provided canonical facts.', additionalProperties: { type: 'object', properties: { destinationId: { type: 'string' }, actorId: { type: 'string' }, templateId: { type: 'string' } }, additionalProperties: false } }, operationId: { type: 'string', description: 'Reference an existing committed same-turn attempt only; never invent an ID.' }, newAttempt: { type: 'boolean', description: 'True only for a deliberate additional attempt; mutually exclusive with operationId.' }, intent: { type: 'string' }, discoveryIntent: { type: 'string' }, disciplineXml: { type: 'string', description: 'One shared XML <discipline> group: existing disciplineId OR new name/description/accessRequirements/publicAccess, followed by techniques containing exactly one technique/candidate. Child candidates omit disciplineId, id and provenance. No JSON payload inside XML.' }, reject: { type: 'boolean', description: 'Set true as the sole argument when correction offers an explicit rejected attempt.' } }, additionalProperties: false } } },
     {
         type: 'function',
         function: {
@@ -8388,15 +8388,14 @@ const createChatToolRuntime = ({
                 const scaleBonuses = (bonuses, { level, rarity }) => bonuses.map(({ attribute, bonus }) => ({
                     attribute, bonus: Utils.roundAwayFromZero(Thing.getMaxAttributeBonus(rarity, level) * bonus / 4)
                 }));
-                prepared.candidate = CanonicalItemFamilyService.prepareCanonicalUpdate({
-                    thing: target.record, candidate: prepared.candidate, catalogue: ItemCatalogue, scaleBonuses
-                });
-                thingMutationService.validateCandidate(prepared.candidate, { operation: 'update', existingThing: target.record });
-                CanonicalItemFamilyService.assertCanonicalCandidate({
+                const directUpdate = CanonicalItemFamilyService.prepareDirectUpdate({
                     thing: target.record, candidate: prepared.candidate, catalogue: ItemCatalogue,
-                    scaleBonuses
+                    scaleBonuses, value: prepared.patch.value
                 });
-                const committed = thingMutationService.commitUpdate(target.record, prepared);
+                const committed = CanonicalItemFamilyService.commitDirectUpdate({
+                    thing: target.record, prepared: { ...prepared, ...directUpdate }, thingMutationService,
+                    catalogue: ItemCatalogue, scaleBonuses
+                });
                 mutationReceipt = committed.receipt;
                 updatedFields.push(...Object.keys(candidatePatch));
             } catch (error) {
@@ -12833,6 +12832,10 @@ const createChatToolRuntime = ({
                 : null;
             if (cacheKey && resultCache.entries.has(cacheKey)) {
                 const cachedResult = cloneToolResult(resultCache.entries.get(cacheKey));
+                if (toolCall.functionName === 'useTechnique' && (argumentsObject.reject === true || cachedResult.metadata?.rejected)
+                    && (argumentsObject.reject !== true || Object.keys(argumentsObject).length !== 1 || !cachedResult.metadata?.rejected)) {
+                    throw new Error('This useTechnique call ID already resolved a different request. Keep the original call or use a distinct call ID.');
+                }
                 if (cachedResult.metadata?.rewardToolRequestFingerprint!==undefined||['changeCharacterOwnership','grantIndividualFavor'].includes(toolCall.functionName)||(['createRegionStub','createLocationStub','createExit'].includes(toolCall.functionName)&&argumentsObject.ownership!==undefined)) {if (cachedResult.metadata?.rewardToolRequestFingerprint!==RewardState.fingerprint(argumentsObject)) throw new Error('This exact accepted reward tool-call ID was reused with changed input; retain its immutable request or start a new checked call.');}
                 if (['resolveAttack', 'resolveAreaAttack'].includes(toolCall.functionName)
                     && cachedResult?.metadata?.techniqueReceipt
@@ -12973,14 +12976,26 @@ const createChatToolRuntime = ({
                 const executionId = `${resultCache?.roundKey || 'technique'}:${toolCall.id}`;
                 if (techniqueSession) {
                     const key = techniqueSession.nativeKey(techniqueAttack || argumentsObject, executionId);
+                    let operation;
                     try {
-                        const operation = techniqueSession.normalizeNative(techniqueAttack || argumentsObject, key);
-                        toolResult = await executeTechnique(operation, { operationId: executionId, dieRollOverride, forcedSkillCheckRoll, clientId: promptStream?.clientId || null });
+                        operation = techniqueSession.normalizeNative(techniqueAttack || argumentsObject, key);
+                        toolResult = operation.reject === true
+                            ? techniqueSession.rejectionResult(key, executionId)
+                            : await executeTechnique(operation, { operationId: executionId, dieRollOverride, forcedSkillCheckRoll, clientId: promptStream?.clientId || null });
                         if (techniqueAttack && toolResult?.metadata) toolResult.metadata.attacker = techniqueAttack.actor;
                         techniqueSession.commit(key);
-                    } catch (error) { techniqueSession.reject(key, error); throw error; }
+                    } catch (error) { throw techniqueSession.reject(key, error, operation); }
                 } else {
+                    if (Object.hasOwn(argumentsObject, 'reject')) {
+                        if (typeof argumentsObject.reject !== 'boolean') throw new Error('useTechnique.reject must be true or false. Omit it for an ordinary technique operation.');
+                        if (argumentsObject.reject) throw new Error('Explicit technique rejection is available only during main player action correction.');
+                        delete argumentsObject.reject;
+                    }
                     if (argumentsObject.disciplineXml !== undefined || argumentsObject.discoveryIntent !== undefined) throw new Error('Automatic technique discovery is unavailable in this prompt family.');
+                    if (!normalizeOptionalString(argumentsObject.actor) || !normalizeOptionalString(argumentsObject.intent)
+                        || !Array.isArray(argumentsObject.targetIds) || !argumentsObject.targetIds.length) {
+                        throw new Error('useTechnique requires actor, intent and one or more targetIds.');
+                    }
                     toolResult = executeTechnique(argumentsObject, { operationId: executionId, dieRollOverride, forcedSkillCheckRoll, clientId: promptStream?.clientId || null });
                 }
             } else if (toolCall.functionName === 'resolveAttack') {
@@ -13051,7 +13066,7 @@ const createChatToolRuntime = ({
                     resolvedToolResult.metadata = {};
                 }
                 if (resolvedToolResult?.metadata && typeof resolvedToolResult.metadata === 'object') {
-                    const mutationReceipt = MUTATING_CHAT_TOOL_NAMES.has(toolCall.functionName)
+                    const mutationReceipt = MUTATING_CHAT_TOOL_NAMES.has(toolCall.functionName) && !resolvedToolResult.metadata.rejected
                         ? (resolvedToolResult.metadata.mutationReceipt || {
                             operationId: cacheKey,
                             toolName: toolCall.functionName,

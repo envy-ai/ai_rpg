@@ -28,6 +28,8 @@ The crafted output is scenery (non-portable). Preserve <itemOrScenery>scenery</i
 The crafted output is a portable item. Preserve <itemOrScenery>item</itemOrScenery>.
 {% endif %}
 
+{% include "_includes/craft-success-degree-player-intent.njk" %}
+
 The following is an XML representation of the crafting action's outcome if it were a standard success. Adjust the output roster choices and other result fields to accurately reflect this level of success or failure: {{ success_or_failure }}.
 
 {{ crafting_outcome_xml }}
@@ -37,7 +39,7 @@ The following is an XML representation of the crafting action's outcome if it we
 {% if mode == 'process' and (success_or_failure == 'barely_succeeded' or success_or_failure == 'success' or success_or_failure == 'major_success' or success_or_failure == 'critical_success') %}
 For successful processing, <itemsConsumed> must contain every selected source exactly once as <item><thingId>exact selected source ID</thingId><quantity>full selected quantity</quantity></item>. Process all selected units, without consuming unselected stock or combining same-name source IDs. Higher success gives more output instead of leaving selected inputs unprocessed; output quality may improve too.
 {% else %}
-For craft/process, <itemsConsumed> contains nested <item><thingId>exact selected source ID</thingId><quantity>positive whole number</quantity></item> records. Each source ID may appear once, and its consumed quantity must not exceed its selected quantity. Omit unused sources, leaving an explicit empty wrapper if none are consumed. Do not use itemName records, consume unselected stock, or combine same-name source IDs. All references to consuming all materials mean all selected units only.
+For craft/process, <itemsConsumed> contains nested <item><thingId>exact selected source ID</thingId><quantity>positive whole number</quantity></item> records. Each source ID may appear once, and its consumed quantity must not exceed its selected quantity. Omit unused sources, leaving an explicit empty wrapper if none are consumed. Do not use itemName records, consume unselected stock, or combine same-name source IDs.{% if mode != 'craft' %} All references to consuming all materials mean all selected units only.{% endif %}
 {% endif %}
 {% endif %}
 {% if mode == 'salvage' and not selectedSalvageBatch %}

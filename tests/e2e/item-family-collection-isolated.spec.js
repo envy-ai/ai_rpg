@@ -194,6 +194,64 @@ test('crafting Add family stages exact members in one logical slot', async ({ pa
     expect(state.errors).toEqual([]);
 });
 
+for (const mode of ['craft', 'process']) {
+    test(`${mode} stages one available item without a quantity dialog`, async ({ page }) => {
+        const state = await installFixture(page);
+        await page.waitForLoadState('networkidle');
+        await page.evaluate(async mode => {
+            const item = { id: 'single_part', name: 'Single Part', description: 'A component.', thingType: 'item',
+                rarity: 'common', level: 2, count: 1, holder: { type: 'player', id: 'fixture-player' } };
+            window.currentPlayerData = { id: 'fixture-player', inventory: [item] };
+            window.currentNpcData.set('fixture-player', window.currentPlayerData);
+            await openCraftingModal({ mode });
+            renderCraftingInventory(window.currentPlayerData.inventory);
+            assignItemToCraftingSlot(0, item.id);
+        }, mode);
+        await expect.poll(() => page.evaluate(() => craftingSlotAssignments.get(0)?.selectedQuantity)).toBe(1);
+        await expect(page.locator('.family-quantity-modal')).toHaveCount(0);
+        expect(await page.evaluate(() => buildCraftingPayload().slots)).toEqual([
+            { slotIndex: 0, thingId: 'single_part', quantity: 1, name: 'Single Part' }
+        ]);
+        expect(await page.evaluate(() => window.currentPlayerData.inventory[0].count)).toBe(1);
+        expect(state.errors).toEqual([]);
+    });
+}
+
+test('salvaging one available item advances to the salvage intent dialog', async ({ page }) => {
+    const state = await installFixture(page);
+    await page.waitForLoadState('networkidle');
+    await page.evaluate(async () => {
+        const item = { id: 'single_salvage', name: 'Single Part', description: 'A component.', thingType: 'item',
+            rarity: 'common', level: 2, count: 1, isSalvageable: true, holder: { type: 'player', id: 'fixture-player' } };
+        window.currentPlayerData = { id: 'fixture-player', inventory: [item] };
+        window.currentNpcData.set('fixture-player', window.currentPlayerData);
+        renderCraftingInventory(window.currentPlayerData.inventory);
+        await openSalvageIntentModal({ thingId: item.id, thing: item, family: { members: [item], panelKey: 'craftingInventory' } });
+    });
+    await expect(page.locator('.family-quantity-modal')).toHaveCount(0);
+    await expect(page.locator('#salvageIntentModal')).toBeVisible();
+    expect(await page.evaluate(() => salvageIntentContext.selectedMembers.map(({ thing, quantity }) => [thing.id, quantity]))).toEqual([['single_salvage', 1]]);
+    expect(state.errors).toEqual([]);
+});
+
+test('invalid singleton salvage quantity reaches the native error dialog', async ({ page }) => {
+    const state = await installFixture(page);
+    await page.waitForLoadState('networkidle');
+    await page.evaluate(async () => {
+        const item = { id: 'invalid_salvage', name: 'Single Part', description: 'A component.', thingType: 'item',
+            rarity: 'common', level: 2, count: 1, isSalvageable: true, holder: { type: 'player', id: 'fixture-player' } };
+        window.currentPlayerData = { id: 'fixture-player', inventory: [item] };
+        window.currentNpcData.set('fixture-player', window.currentPlayerData);
+        renderCraftingInventory(window.currentPlayerData.inventory);
+        item.count = -1;
+        await openSalvageIntentModal({ thingId: item.id, thing: item, family: { members: [item], panelKey: 'craftingInventory' } });
+    });
+    await expect(page.getByRole('dialog', { name: 'Operation stopped' })).toContainText('items.invalid_salvage.count');
+    await expect(page.locator('#salvageIntentModal')).toBeHidden();
+    await expect(page.locator('.family-quantity-modal')).toHaveCount(0);
+    expect(state.errors).toEqual([]);
+});
+
 test('processing staged family quantities never change inventory or cached source counts', async ({ page }) => {
     const state = await installFixture(page);
     await page.waitForLoadState('networkidle');

@@ -85,6 +85,75 @@ test('scope resolution failure retains committed native initialization for retry
     assert.equal(f.getOwner().compose().revision, 1);
 });
 
+test('a genuinely missing generated entity remains a strict publication failure on retry', async () => {
+    const f = fixture({ resolveScope: (_kind, id) => { throw new Error(`missing generated entity ${id}`); } });
+    await assert.rejects(f.readiness.run(async () => f.readiness.register('thing', { id: 'genuinely_missing' })), /missing generated entity genuinely_missing/);
+    assert.throws(() => f.readiness.retryPending(), /missing generated entity genuinely_missing/);
+    assert.equal(f.getOwner().compose().revision, 0);
+});
+
+test('retiring a deleted generated thing after an unpublished append failure preserves its sibling', async () => {
+    let attempts = 0;
+    const f = fixture({ append: (input, owner) => { if (++attempts === 1) throw new Error('append failed'); return owner.append(input); } });
+    const removed = { id: 'retired_after_failure', name: 'Removed' }, kept = { id: 'remaining_after_failure', name: 'Kept' };
+    f.actors.set(removed.id, removed); f.actors.set(kept.id, kept);
+    await assert.rejects(f.readiness.run(async () => { f.readiness.register('thing', removed); f.readiness.register('thing', kept); }), /append failed/);
+    f.actors.delete(removed.id);
+    f.readiness.retireThing(removed.id);
+    f.readiness.retryPending();
+    const context = f.getOwner().compose();
+    assert.equal(context.revision, 1);
+    assert.match(context.generationPrefix, /Kept/);
+    assert.doesNotMatch(context.generationPrefix, /Removed/);
+});
+
+test('retiring a source from another scope does not steal a pending survivor', async () => {
+    const f = fixture();
+    const source = { id: 'foreign_source', name: 'Source' }, survivor = { id: 'foreign_survivor', name: 'Survivor' };
+    f.actors.set(source.id, source); f.actors.set(survivor.id, survivor);
+    let releaseSource, releaseSurvivor, sourceStarted, survivorStarted;
+    const sourceGate = new Promise(resolve => { releaseSource = resolve; });
+    const survivorGate = new Promise(resolve => { releaseSurvivor = resolve; });
+    const sourceReady = new Promise(resolve => { sourceStarted = resolve; });
+    const survivorReady = new Promise(resolve => { survivorStarted = resolve; });
+    const first = f.readiness.run(async () => { f.readiness.register('thing', source); sourceStarted(); await sourceGate; });
+    const second = f.readiness.run(async () => { f.readiness.register('thing', survivor); survivorStarted(); await survivorGate; });
+    try {
+        await Promise.all([sourceReady, survivorReady]);
+        await f.readiness.run(async () => {
+            f.actors.delete(source.id);
+            f.readiness.retireThing(source.id);
+            assert.equal(f.readiness.isPending('thing', survivor.id), true);
+            assert.deepEqual(f.readiness.hold({ changes: [entity('item', survivor.id, 'quantity', 5)] }), []);
+        });
+        releaseSource(); await first;
+        assert.equal(f.readiness.isPending('thing', survivor.id), true);
+        assert.equal(f.getOwner().compose().revision, 0);
+        releaseSurvivor(); await second;
+        assert.match(f.getOwner().compose().generationPrefix, /Survivor/);
+        assert.doesNotMatch(f.getOwner().compose().generationPrefix, /Source/);
+    } finally { releaseSource(); releaseSurvivor(); await Promise.allSettled([first, second]); }
+});
+
+test('retirement after publication preserves the exact receipt when related cleanup retries', async () => {
+    const seen = []; let cleanup = 0;
+    const f = fixture({ append: (input, owner) => { seen.push(input); return owner.append(input); } });
+    f.readiness.setRelatedCaptureHooks({ captureBefore: () => ({}), releaseBefore: () => { if (++cleanup === 1) throw new Error('cleanup failed'); } });
+    const item = { id: 'published_then_retired', name: 'Published' };
+    f.actors.set(item.id, item);
+    await assert.rejects(f.readiness.run(async () => {
+        const related = f.readiness.captureRelatedChanges('thing', item.id, null, [entity('item', 'existing_item', 'quantity', 3)]);
+        f.readiness.publish('thing', item, { relatedChanges: related });
+    }), /cleanup failed/);
+    assert.equal(f.getOwner().compose().revision, 1);
+    f.actors.delete(item.id);
+    f.readiness.retireThing(item.id);
+    f.readiness.retryPending();
+    assert.equal(seen.length, 2);
+    assert.equal(seen[0], seen[1]);
+    assert.equal(f.getOwner().compose().revision, 1);
+});
+
 test('direct ready publication replays one completed receipt after scope or append faults', () => {
     for (const failurePoint of ['scope', 'append']) {
         let scopes = 0, attempts = 0; const notifications = [];
@@ -126,4 +195,121 @@ test('independent pending NPCs release separately and failure or stale runtime n
     await assert.rejects(readiness.run(async () => { readiness.register('npc', { id: 'npc_bad' }); readiness.fail(failure); }), error => error === failure);
     assert.doesNotMatch(getOwner().compose().generationPrefix, /npc_bad/);
     await assert.rejects(readiness.run(async () => { readiness.register('npc', { id: 'npc_old' }); replaceOwner(); }), /runtime/);
+});
+
+test('native generated inventory stack merge publishes only the surviving quantity and releases readiness', async () => {
+    const Globals = require('../Globals.js');
+    const Thing = require('../Thing.js');
+    const Player = require('../Player.js');
+    const ThingMutationService = require('../ThingMutationService.js');
+    const Placement = require('../ItemPlacementContext.js');
+    const { withStandardTestConfig } = require('./helpers/needBarFixtures.js');
+    const names = ['config', 'contextPublicationReady', 'getTurnPromptContext', 'registerContextGeneratedEntity',
+        'discardContextGeneratedEntity', 'retireContextGeneratedThing', 'isContextEntityPending', 'resolveContextEntityScope', 'captureContextBeforeChange',
+        'releaseContextBeforeChange', 'queueContextUpdate'];
+    const old = Object.fromEntries(names.map(name => [name, Globals[name]]));
+    Globals.config = withStandardTestConfig(Globals.config);
+    Globals.contextPublicationReady = false;
+    const player = new Player({ id: 'merge_readiness_player', name: 'Hero' });
+    const keeper = new Thing({ id: 'merge_readiness_keeper', name: 'Violet Residue', description: 'A violet glob.', thingType: 'item', level: 2, count: 2 });
+    player.addInventoryItem(keeper);
+    const owner = new TurnPromptContext({ runtimeGeneration: 'merge_world', projectChange: change => {
+        const item = Thing.getById(change.id);
+        if (change.type === 'entity-ready' && !item) throw new Error(`missing generated thing ${change.id}`);
+        if (change.type === 'entity-ready') return { components: [{ key: `${change.id}:quantity`, value: item.count, text: `<item>${item.id}:${item.count}</item>` }] };
+        if (change.type === 'entity') return { components: change.set.map(({ path, value }) => ({ key: `${change.id}:${path}`, value, text: `<${path}>${value}</${path}>` })) };
+        return { components: [] };
+    } });
+    owner.installEpoch({ turnToken: 'merge_turn', core: { systemPrompt: '', generationPrefix: 'Base.\n' }, baselineCoverage: new Map() });
+    const notifications = [];
+    const resolveScope = (_kind, id) => {
+        if (!Thing.getById(id)) throw new Error(`missing generated thing ${id}`);
+        return player.hasInventoryItem(id) ? { kind: 'holder', holderId: player.id } : { kind: 'unprojected' };
+    };
+    const readiness = new ContextEntityReadiness({ getOwner: () => owner, isEnabled: () => true, resolveScope,
+        append: input => { notifications.push(input); return owner.append(input); } });
+    Globals.contextPublicationReady = true;
+    Globals.getTurnPromptContext = () => owner;
+    Globals.registerContextGeneratedEntity = (kind, value) => readiness.register(kind, value);
+    Globals.discardContextGeneratedEntity = (kind, id) => readiness.discard(kind, id);
+    Globals.retireContextGeneratedThing = id => readiness.retireThing(id);
+    Globals.isContextEntityPending = (kind, id) => readiness.isPending(kind, id);
+    Globals.resolveContextEntityScope = resolveScope;
+    Globals.captureContextBeforeChange = () => ({});
+    Globals.releaseContextBeforeChange = () => {};
+    Globals.queueContextUpdate = input => {
+        const changes = readiness.hold(input);
+        if (changes.length) { notifications.push({ ...input, changes }); owner.append({ ...input, changes }); }
+    };
+    const registry = new Map([[keeper.id, keeper]]);
+    Thing.registerRuntimeRegistry(registry);
+    let incomingId;
+    try {
+        await readiness.run(async () => {
+            const service = new ThingMutationService();
+            const created = service.commitCreate(service.prepareCreate({ name: keeper.name, description: keeper.description, thingType: 'item', level: 2, count: 3 }), { runtimeRegistry: registry }).thing;
+            incomingId = created.id;
+            assert.equal(readiness.isPending('thing', incomingId), true);
+            player.addInventoryItem(created);
+            assert.equal(Thing.getById(incomingId), null);
+        });
+        readiness.retryPending();
+        assert.equal(keeper.count, 5);
+        assert.equal(registry.has(incomingId), false);
+        const changes = notifications.flatMap(input => input.changes);
+        assert.ok(!changes.some(change => change.id === incomingId), 'the deleted generated ID is never published');
+        const quantities = changes.filter(change => change.id === keeper.id && change.type === 'entity')
+            .flatMap(change => change.set.filter(field => field.path === 'quantity').map(field => field.value));
+        assert.deepEqual(quantities, [5]);
+        assert.equal(readiness.isPending('thing', incomingId), false);
+    } finally {
+        Object.assign(Globals, old); Thing.unregisterRuntimeRegistry(registry); Placement.resetRuntime(); Thing.clear(); Player.clearRuntimeRegistries();
+    }
+});
+
+test('rolled-back staged native merge keeps the restored generated source pending and publishable', async () => {
+    const Globals = require('../Globals.js'), Thing = require('../Thing.js'), Placement = require('../ItemPlacementContext.js');
+    const names = ['contextPublicationReady', 'registerContextGeneratedEntity', 'retireContextGeneratedThing', 'resolveContextEntityScope',
+        'captureContextBeforeChange', 'releaseContextBeforeChange', 'appendContextUpdate'];
+    const old = Object.fromEntries(names.map(name => [name, Globals[name]]));
+    Globals.rotateContextRuntime('rollback_merge_world', { projectChange: change => ({ components: [{ key: `${change.id}:name`, value: change.id, text: `<item>${change.id}</item>` }] }) });
+    Globals.installTurnPromptContext({ turnToken: 'turn_rollback', core: { systemPrompt: '', generationPrefix: 'Base.\n' }, baselineCoverage: new Map() });
+    const owner = Globals.getTurnPromptContext(), sent = [];
+    const scope = (_kind, id) => { if (!Thing.getById(id)) throw new Error(`missing ${id}`); return { kind: 'holder', holderId: 'rollback_holder' }; };
+    const readiness = new ContextEntityReadiness({ getOwner: () => owner, isEnabled: () => true, resolveScope: scope,
+        registerRollback: callback => Globals.registerContextRollback(callback), deferCommit: callback => Globals.deferUntilContextCommit(callback),
+        append: input => { sent.push(input); return owner.append(input); } });
+    Globals.contextPublicationReady = true;
+    Globals.registerContextGeneratedEntity = (kind, item) => readiness.register(kind, item);
+    Globals.retireContextGeneratedThing = id => readiness.retireThing(id);
+    Globals.resolveContextEntityScope = scope;
+    Globals.captureContextBeforeChange = () => ({}); Globals.releaseContextBeforeChange = () => {};
+    Globals.appendContextUpdate = input => { const changes = readiness.hold(input); if (changes.length) owner.append({ ...input, changes }); };
+    const keeper = new Thing({ id: 'rollback_keeper', name: 'Coin', description: 'Coin.', thingType: 'item', count: 2 });
+    const source = new Thing({ id: 'rollback_source', name: 'Coin', description: 'Coin.', thingType: 'item', count: 1 });
+    try {
+        await readiness.run(async () => {
+            readiness.register('thing', source);
+            const restore = source.captureDeletionRollback();
+            assert.throws(() => Globals.withStagedContextUpdates({ runtimeGeneration: 'rollback_merge_world', operationId: 'rollback_merge', operationVersion: '1' }, () => {
+                Thing.mergeIntoExistingStack(source, [keeper]);
+                restore(); keeper.count = 2;
+                throw new Error('native rollback');
+            }), /native rollback/);
+            assert.equal(Thing.getById(source.id), source);
+            assert.equal(readiness.isPending('thing', source.id), true);
+        });
+        assert.equal(sent.flatMap(input => input.changes).filter(change => change.type === 'entity-ready' && change.id === source.id).length, 1);
+        const nestedKeeper = new Thing({ id: 'rollback_nested_keeper', name: 'Token', description: 'Token.', thingType: 'item', count: 2 });
+        const nestedSource = new Thing({ id: 'rollback_nested_source', name: 'Token', description: 'Token.', thingType: 'item', count: 1 });
+        const restoreNested = nestedSource.captureDeletionRollback();
+        const original = new Error('outer native rollback');
+        assert.throws(() => Globals.withStagedContextUpdates({ runtimeGeneration: 'rollback_merge_world', operationId: 'rollback_outer', operationVersion: '1' }, () => {
+            readiness.run(() => { readiness.register('thing', nestedSource); Thing.mergeIntoExistingStack(nestedSource, [nestedKeeper]); });
+            restoreNested(); nestedKeeper.count = 2;
+            throw original;
+        }), error => error === original);
+        assert.equal(Thing.getById(nestedSource.id), nestedSource);
+        assert.equal(readiness.isPending('thing', nestedSource.id), false);
+    } finally { Object.assign(Globals, old); Placement.resetRuntime(); Thing.clear(); }
 });

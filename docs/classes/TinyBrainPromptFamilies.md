@@ -52,6 +52,7 @@ Supported family keys are:
 - `player_action_open_container`
 - `scene_summarize`
 - `while_you_were_away`
+- `while_you_were_crafting`
 - `scheduled_event_resolution`
 - `scheduled_event_interruption_rewrite`
 
@@ -74,5 +75,7 @@ the canonical owner records are changed.
 `faction_housekeeping` uses nine private qualitative worksheet checkpoints and one compact final synthesis. The service's local parsers validate XML and faction references; the final builder returns only accepted synthesis XML. Full faction authoring and atomic state installation happen afterward, with no native tools. See [FactionHousekeepingService](FactionHousekeepingService.md).
 
 `while_you_were_away` selects additional existing reunion NPC names before expanding each selected arrival separately. The API supplies a broad existing living-NPC roster excluding player, party, and already-listed characters; recorded locations remain context rather than a restriction on eligible names. The model judges actual presence at the exact current location, excluding merely nearby characters. An empty roster skips selection, and an empty selection skips expansions. Each expansion has a self-contained canonical `<characterUpdate>` example with literal `HERE`, shared with standard prompt examples. Typed parsers correct the affected name/update checkpoint locally; final assembly verifies names/counts without another model call. See [TinyBrainResultBuilders](TinyBrainResultBuilders.md).
+
+`while_you_were_crafting` validates two private Markdown outlines for NPC motives, pressing needs, and feasible actions before requesting the final `<craftingInterlude>` XML. Each outline uses one top-level bullet per character with the exact actor ID and indented bullets for its entries. An empty outline is `N/A`. The checkpoints share the supplied work-site context and eligible actor roster, and a malformed worksheet retries at its own checkpoint. Only the final interlude prose goes to chat and event checks. See [crafting interludes](../api/crafting.md#chat-events-and-time).
 
 `event_checks_rewards_v2` uses the versioned events-xml-rewards-v2 TinyBrain program with the ordinary event_checks metadata/configured model policy. Fresh Events code selects it explicitly; the original event_checks program remains unchanged for already-running consumers. Ownership/favor checkpoints share standard strict XML parsing and saved command acceptance, including deterministic followup scopes.

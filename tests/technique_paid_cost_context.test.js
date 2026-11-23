@@ -127,7 +127,9 @@ test('failure payments and decimal health and item charge payments use committed
             assert.equal(countAfterIncrease, count + 1);
             await TechniqueService.execute(request(player, 'technique-free', 'free'));
             assert.equal((owner.compose().generationPrefix.match(/<committedReceipt>/g) || []).length, countAfterIncrease);
-            await assert.rejects(TechniqueService.execute(request(player, 'technique-mixed-cost', 'unaffordable')), /insufficient/i);
+            const insufficient = await TechniqueService.execute(request(player, 'technique-mixed-cost', 'unaffordable'));
+            assert.equal(insufficient.success, false);
+            assert.deepEqual(insufficient.costs, []);
             assert.equal((owner.compose().generationPrefix.match(/<committedReceipt>/g) || []).length, countAfterIncrease);
         });
     }, { includeMana: true });

@@ -1987,6 +1987,50 @@ test('tiny-brain llmresult composes a terminal response without another completi
     )));
 });
 
+for (const success of [false, true]) {
+    test(`container-open TinyBrain ${success ? 'asks about permanent opening on success' : 'derives non-permanent opening on failure'} without rerolling`, async () => {
+        const promptEnv = new nunjucks.Environment(
+            new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts'), { noCache: true }),
+            { autoescape: false }
+        );
+        promptEnv.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
+        const renderState = TinyBrainPromptRunner.createRenderState();
+        const templateContext = { __tinyBrainState: renderState, characterName: 'Tester',
+            container: { name: 'Locked Box', description: 'A sturdy box.' }, containerOpenAction: 'Pick the lock.' };
+        const programTemplateName = '_includes/player-action-open-container.tinybrain.njk';
+        const program = promptEnv.render(programTemplateName, templateContext);
+        const initialRenderedTemplate = `<template><systemPrompt><![CDATA[Test.]]></systemPrompt><generationPrompt><![CDATA[Base. ${renderState.programStartMarker}${program}]]></generationPrompt></template>`;
+        const checkpoints = []; let checks = 0;
+        const runner = new TinyBrainPromptRunner({
+            promptEnv, parseXMLTemplate: parseTemplate, retryAttempts: 1,
+            resultBuilders: { container_open_result: require('../TinyBrainResultBuilders.js').buildContainerOpenResult },
+            logPrompt: options => options.filePath || '/test/logs/container-recovery.log',
+            async afterParse(stage) {
+                if (stage.checkpoint.parserName !== 'container_open_check_plan') return null;
+                checks += 1;
+                const metadata = { actionResolution: { success, label: success ? 'success' : 'failure' } };
+                stage.parsed.value = { ...stage.parsed.value, response: success ? 'The check succeeded.' : 'The check failed.', metadata };
+                return { conversationMessages: stage.messages, toolInvocations: [{ id: 'check_1', name: 'resolveSkillCheck', metadata }] };
+            },
+            async complete({ messages, checkpoint }) {
+                checkpoints.push(checkpoint.parserName || checkpoint.kind);
+                let aiResponse = 'The lock remains in its current state.';
+                if (checkpoint.parserName === 'container_open_check_plan') aiResponse = '<containerOpenCheck><type>unopposed</type><reason>Pick the lock.</reason><skill>Lockpicking</skill><attribute>N/A</attribute><difficultyLevel>Medium</difficultyLevel></containerOpenCheck>';
+                else if (checkpoint.parserName === 'revision_decision') aiResponse = '<revisionDecision><revise>no</revise></revisionDecision>';
+                else if (checkpoint.parserName === 'container_permanently_opened') aiResponse = 'yes';
+                else if (checkpoint.parserName === 'player_action_time_reasoning') aiResponse = 'The attempt takes a minute.';
+                else if (checkpoint.parserName === 'player_action_duration') aiResponse = '1 minute';
+                return { aiResponse, conversationMessages: [...messages, { role: 'assistant', content: aiResponse }], toolInvocations: [] };
+            }
+        });
+        const result = await runner.run({ initialRenderedTemplate, templateContext, renderState, programTemplateName });
+        assert.equal(checks, 1, 'the authoritative skill check is never repeated');
+        assert.equal(checkpoints.includes('container_permanently_opened'), success);
+        assert.match(result.aiResponse, new RegExp(`<success>${success}</success>`));
+        assert.match(result.aiResponse, new RegExp(`<permanentlyOpened>${success}</permanentlyOpened>`));
+    });
+}
+
 test('tiny-brain llmresult rejects missing builders and trailing prompt text', async () => {
     for (const [program, expectedError] of [
         [
@@ -2949,7 +2993,7 @@ test(`TinyBrain nested family ${outcome} preserves queue ownership with a ${comp
         const responses = { plan: 'PLAN', family: 'MALFORMED', 'family-retry': 'VALID_FAMILY', followup: 'FOLLOWUP', unrelated: 'UNRELATED' };
         return completionResponse({ content: responses[kind] });
     };
-    const catalogue = { generation: 1, getFamiliesByName: () => [], getFamilies: () => [], validateFamilyCommit: () => {} };
+    const catalogue = { generation: 1, getFamiliesByName: () => [], getFamilies: () => [], searchFamilies: () => [], validateFamilyCommit: () => {} };
     const service = new ItemReuseService({ catalogue, authorFamily: async () => {
         let response = await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'family request' }], model: competingModel === 'same' ? Globals.config.ai.model : 'nested-model', metadataLabel: 'nested_family', runInBackground: background, validateXML: false, output: 'silent', retryAttempts: 0, throwOnError: true, signal: nestedAbort.signal });
         if (outcome === 'failure') {

@@ -16,7 +16,7 @@ for (const result of [{ error: 'model unavailable' }, undefined, { eventsSkipped
         let moves = 0;
         let hidden = 0;
         const context = {
-            window: { currentPlayerData: { name: 'Mira' }, AIRPG_CHAT: { dispatchAutomatedMessage: async () => result } },
+            window: { PlayerMovementSummary: require('../public/js/player-movement-summary.js'), currentPlayerData: { name: 'Mira' }, AIRPG_CHAT: { dispatchAutomatedMessage: async () => result } },
             resolveDestinationNameStrict: () => 'Gate', shouldUseEventMove: () => false,
             shouldPromptBypassMove: () => true, ensureLocationRegionMembershipReadyForMovement: async () => true,
             showLocationOverlay() {}, hideLocationOverlay() { hidden++; },
@@ -34,7 +34,7 @@ for (const actionText of ['', 'Travel carefully']) {
         test(`map travel ${actionText ? 'action' : 'comment'} stops on failure: ${JSON.stringify(result)}`, async () => {
             let teleports = 0;
             const context = {
-                window: { currentPlayerData: { id: 'player', name: 'Mira' }, AIRPG_CHAT: { dispatchAutomatedMessage: async () => result } },
+                window: { PlayerMovementSummary: require('../public/js/player-movement-summary.js'), currentPlayerData: { id: 'player', name: 'Mira' }, AIRPG_CHAT: { dispatchAutomatedMessage: async () => result } },
                 lastRenderedLocation: null, ensureLocationNameCached: async () => ({ name: 'Gate' }),
                 ensureLocationRegionMembershipReadyForMovement: async () => true,
                 fetchMapFastTravelPreview: async () => ({ travelTimeMinutes: 5 }),

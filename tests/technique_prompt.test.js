@@ -175,6 +175,34 @@ async function withMockedPrompt(run) {
     }
 }
 
+for (const correction of ['different-id', 'requested-actor', 'none']) {
+    test(`standalone technique inference corrects ${correction} before a complete requested-actor operation is accepted`, async () => {
+        await withTechniqueWorld(async ({ player, npc, location }) => {
+            const first = addDefinition('wrong_inferred_technique', mechanics({ effects: [{ id: 'mend', kind: 'healing', amount: 1 }] }));
+            const second = addDefinition('correct_inferred_technique', mechanics({ effects: [{ id: 'mend', kind: 'healing', amount: 2 }] }));
+            learn(player, first.id); learn(player, second.id);
+            const initiallyWrong = correction === 'requested-actor'
+                ? techniqueIntent('use', first.id, npc, npc)
+                : techniqueIntent('use', first.id, player, player).replace(/<targets>[\s\S]*?<\/targets>/, '');
+            const corrected = correction === 'none' ? '<techniqueIntent><kind>none</kind></techniqueIntent>'
+                : techniqueIntent('use', second.id, player, player);
+            await withMockedPrompt({
+                async complete(_options, attempt) { return attempt === 1 ? initiallyWrong : corrected; },
+                async execute({ completions }) {
+                    const result = await prepareTechniqueIntent({ actor: player, actionText: 'Try the planned action.',
+                        turnId: `inference-${correction}`, operationId: `inference-${correction}:use`,
+                        baseContext: { currentLocation: location, setting: {} },
+                        resolveActor: name => [player, npc].find(actor => actor.id === name || actor.name === name) || null,
+                        assertTarget: () => {}, config: { ai: { retryAttempts: 1 } } });
+                    assert.equal(completions.length, 2);
+                    if (correction === 'none') assert.equal(result, null);
+                    else assert.equal(result.metadata.techniqueReceipt.techniqueId, second.id);
+                }
+            });
+        });
+    });
+}
+
 test('technique prompt corrects malformed discovery fields, then commits a qualified managed self-heal', async () => {
     await withTechniqueWorld(async ({ player, target, location }) => {
         addDefinition('outline-npc-intent', mechanics({ effects: [{ id: 'INTENT_EFFECT_PRIVATE_SENTINEL', kind: 'healing', amount: 2 }] }), {
@@ -686,6 +714,171 @@ test('nested utility authoring XML preserves inline template data and runtime se
     assert.deepEqual(operation.utilitySelections, { travel: { destinationId: 'room-2' } });
     assert.throws(() => parseTechniqueIntent(use.replace('</utilitySelections>', '<selection><effectId>travel</effectId><actorId>npc-1</actorId></selection></utilitySelections>')), /duplicate selection/);
     assert.throws(() => parseTechniqueIntent(use.replace('<destinationId>room-2</destinationId>', '<destinationId>room-2</destinationId><actorId>npc-1</actorId>')), /exactly one/);
+});
+
+test('NPC may report a dead-target technique rejection without executing or learning', async () => {
+    await withTechniqueWorld(async ({ npc, target, location }) => {
+        const definition = addDefinition('npc-dead-target', mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' }, costs: [{ resource: 'health', amount: 2 }],
+            effects: [{ id: 'strike', kind: 'damage', amount: 4, damageMode: 'technique' }] }));
+        learn(npc, definition.id);
+        target.isDead = true; target.setHealth(0);
+        const health = npc.health, learned = JSON.stringify(npc.techniques);
+        await withMockedPrompt({
+            async complete(_options, attempt) { return attempt === 1 ? techniqueIntent('use', definition.id, npc, target) : '<techniqueIntent><kind>reject</kind></techniqueIntent>'; },
+            async execute({ completions }) {
+                const result = await prepareTechniqueIntent({ actor: npc, actionText: 'Try the technique.', turnId: 'dead-target-turn', operationId: 'dead-target-use',
+                    baseContext: { currentLocation: location, setting: {} }, prepareCheck: async () => { throw new Error('must not roll'); },
+                    resolveActor: name => [npc, target].find(actor => actor.id === name || actor.name === name), assertTarget: () => {}, config: { ai: { retryAttempts: 1 } } });
+                assert.equal(completions.length, 2);
+                assert.equal(result.metadata.ignored, true);
+                assert.equal(result.metadata.rejected, true);
+                assert.equal(result.metadata.techniqueId, definition.id);
+                assert.match(result.content, /dead/i);
+                assert.equal(result.metadata.techniqueReceipt, undefined);
+                assert.equal(TechniqueService.getReceipt('dead-target-use'), null);
+                assert.equal(npc.health, health);
+                assert.equal(target.health, 0);
+                assert.equal(JSON.stringify(npc.techniques), learned);
+            }
+        });
+    });
+});
+
+test('reject XML is a strict fieldless branch', () => {
+    assert.deepEqual(parseTechniqueIntent('<techniqueIntent><kind>reject</kind></techniqueIntent>'), { kind: 'reject' });
+    for (const xml of [
+        '<techniqueIntent extra="x"><kind>reject</kind></techniqueIntent>',
+        '<techniqueIntent><kind>reject</kind><reason>dead</reason></techniqueIntent>',
+        '<techniqueIntent><kind>reject</kind><actor>NPC</actor></techniqueIntent>',
+        '<techniqueIntent><kind>reject</kind><kind>reject</kind></techniqueIntent>',
+        '<techniqueIntent><kind extra="x">reject</kind></techniqueIntent>'
+    ]) assert.throws(() => parseTechniqueIntent(xml), /reject/i);
+});
+
+test('player standalone inference can explicitly report a dead-target rejection without committing', async () => {
+    await withTechniqueWorld(async ({ player, target, location }) => {
+        const definition = addDefinition('player-reject-forbidden', mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' },
+            effects: [{ id: 'strike', kind: 'damage', amount: 1, damageMode: 'technique' }] }));
+        learn(player, definition.id);
+        target.isDead = true; target.setHealth(0);
+        await withMockedPrompt({
+            async complete(_options, attempt) { return attempt === 1 ? techniqueIntent('use', definition.id, player, target) : '<techniqueIntent><kind>reject</kind></techniqueIntent>'; },
+            async execute() {
+                const result = await prepareTechniqueIntent({ actor: player, actionText: 'Try.', turnId: 'player-reject', operationId: 'player-reject-use',
+                    baseContext: { currentLocation: location }, resolveActor: name => [player, target].find(actor => actor.id === name || actor.name === name),
+                    assertTarget: () => {}, config: { ai: { retryAttempts: 1 } } });
+                assert.equal(result.metadata.ignored, true);
+                assert.equal(result.metadata.rejected, true);
+                assert.equal(result.metadata.techniqueId, definition.id);
+                assert.match(result.content, /dead/i);
+                assert.equal(result.metadata.techniqueReceipt, undefined);
+                assert.equal(TechniqueService.getReceipt('player-reject-use'), null);
+            }
+        });
+    });
+});
+
+test('explicit player UI use reports an ineligible target immediately without prompting or mutation', async () => {
+    await withTechniqueWorld(async ({ player, target, location }) => {
+        const definition = addDefinition('player-ui-dead-target', mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' },
+            costs: [{ resource: 'health', amount: 1 }], effects: [{ id: 'strike', kind: 'damage', amount: 2, damageMode: 'technique' }] }));
+        learn(player, definition.id);
+        target.isDead = true; target.setHealth(0);
+        const beforeHealth = player.health, beforeLearned = JSON.stringify(player.techniques);
+        await withMockedPrompt({
+            async complete() { throw new Error('Explicit use must not prompt'); },
+            async execute({ completions }) {
+                const result = await prepareTechniqueIntent({ actor: player, actionText: 'Use selected technique.', turnId: 'ui-dead', operationId: 'ui-dead-use',
+                    explicitUse: { actorId: player.id, techniqueId: definition.id, sourceId: `learned:${definition.id}`, targetIds: [target.id] },
+                    baseContext: { currentLocation: location }, resolveActor: name => [player, target].find(actor => actor.id === name || actor.name === name),
+                    assertTarget: () => {}, prepareCheck: async () => { throw new Error('Must not roll'); }, config: { ai: { retryAttempts: 1 } } });
+                assert.equal(completions.length, 0);
+                assert.equal(result.metadata.rejected, true);
+                assert.match(result.content, /dead/i);
+                assert.equal(result.metadata.techniqueReceipt, undefined);
+                assert.equal(TechniqueService.getReceipt('ui-dead-use'), null);
+                assert.equal(player.health, beforeHealth);
+                assert.equal(target.health, 0);
+                assert.equal(JSON.stringify(player.techniques), beforeLearned);
+                const source = require('node:fs').readFileSync(require.resolve('../api.js'), 'utf8');
+                const feedbackLine = source.indexOf('techniqueExecutionFeedback: playerTechniqueInvocations.filter');
+                const assemblyStart = source.lastIndexOf('promptVariables = {', feedbackLine);
+                const assemblyEnd = source.indexOf('\n                        } else if (isQuestionAction)', feedbackLine);
+                assert.ok(assemblyStart >= 0 && feedbackLine > assemblyStart && assemblyEnd > feedbackLine);
+                const marker = '[[[AI_RPG_INTERNAL_BASE_CONTEXT_END_V1]]]';
+                const { createPromptEnv, buildBaseRenderContext } = require('./helpers/baseContextFixtures.js');
+                const baseContext = buildBaseRenderContext({});
+                baseContext.frozenBaseContext = { systemPrompt: 'Frozen system.', generationPrefix: `Frozen player base.\n${marker}` };
+                const scope = { baseContext, stream: {}, isCreativeModeAction: false, actionText: 'Use selected technique.',
+                    getPlayerTechniqueAuthoringInstructions: () => '', TechniqueSelectionContext: { getTechniqueSelectionInstructions: () => '' },
+                    TechniqueService, techniqueTurnId: 'ui-dead', projectTechniqueReceiptReport: value => value,
+                    playerTechniqueInvocations: [result], additionalLore: '', itemContextXml: '', abilityContextXml: '',
+                    promptTravelContext: null, playerActionTravelDestination: null, playerActionTravelMovementKind: null,
+                    playerActionAccompanyingCharacters: [], playerActionHiddenContestContext: null, location, currentPlayer: player,
+                    Globals: { getTotalWorldMinutes: () => 0 }, favorActivationResult: null };
+                const variables = new Function('scope', `with (scope) { let promptVariables; ${source.slice(assemblyStart, assemblyEnd)} return promptVariables; }`)(scope);
+                const env = createPromptEnv();
+                env.opts.throwOnUndefined = false;
+                env.addExtension('TinyBrainPromptExtension', new (require('../TinyBrainPromptRunner.js').TinyBrainPromptExtension)());
+                for (const tinybrain of [false, true]) {
+                    const promptVariables = { ...variables };
+                    if (tinybrain) require('../TinyBrainPromptFamilies.js').configureTinyBrainPromptContext(promptVariables, 'player_action');
+                    const rendered = env.render('base-context.xml.njk', promptVariables);
+                    assert.equal((rendered.match(/<techniqueExecutionFeedback>/g) || []).length, 1);
+                    assert.ok(rendered.indexOf(result.content) > rendered.indexOf(marker));
+                    assert.match(rendered.slice(rendered.indexOf(marker)), /dead/i);
+                }
+            }
+        });
+    });
+});
+
+for (const first of ['initial', 'malformed']) test(`NPC cannot reject an ${first} response without an eligible failed preflight`, async () => {
+    await withTechniqueWorld(async ({ npc, target, location }) => {
+        const definition = addDefinition(`npc-reject-${first}`, mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' }, effects: [{ id: 'strike', kind: 'damage', amount: 1, damageMode: 'technique' }] }));
+        learn(npc, definition.id);
+        const reject = '<techniqueIntent><kind>reject</kind></techniqueIntent>';
+        await withMockedPrompt({
+            async complete(_options, attempt) { return first === 'malformed' && attempt === 1 ? techniqueIntent('use', definition.id, npc, target).replace(/<targets>[\s\S]*?<\/targets>/, '') : reject; },
+            async execute() {
+                await assert.rejects(prepareTechniqueIntent({ actor: npc, actionText: 'Try.', turnId: `reject-${first}`, operationId: `reject-${first}-use`,
+                    baseContext: { currentLocation: location }, resolveActor: () => npc, assertTarget: () => {},
+                    config: { ai: { retryAttempts: first === 'malformed' ? 1 : 0 } } }), /reject/i);
+                assert.equal(TechniqueService.getReceipt(`reject-${first}-use`), null);
+            }
+        });
+    });
+});
+
+for (const correction of ['none', 'replacement', 'eligible']) test(`dead-target correction ${correction} preserves technique identity`, async () => {
+    await withTechniqueWorld(async ({ npc, target, player, location }) => {
+        const first = addDefinition(`npc-locked-${correction}`, mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' }, effects: [{ id: 'strike', kind: 'damage', amount: 1, damageMode: 'technique' }] }));
+        const second = addDefinition(`npc-other-${correction}`, mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' }, effects: [{ id: 'strike', kind: 'damage', amount: 1, damageMode: 'technique' }] }));
+        learn(npc, first.id); learn(npc, second.id);
+        target.isDead = true; target.setHealth(0);
+        const response = correction === 'none' ? '<techniqueIntent><kind>none</kind></techniqueIntent>'
+            : techniqueIntent('use', correction === 'replacement' ? second.id : first.id, npc, player);
+        await withMockedPrompt({
+            async complete(_options, attempt) { return attempt === 1 ? techniqueIntent('use', first.id, npc, target) : response; },
+            async execute() {
+                const options = { actor: npc, actionText: 'Try.', turnId: `lock-${correction}`, operationId: `lock-${correction}-use`,
+                    baseContext: { currentLocation: location }, resolveActor: name => [npc, target, player].find(actor => actor.id === name || actor.name === name),
+                    assertTarget: () => {}, prepareCheck: async () => ({ success: true }), assessDamageEffectiveness: async ({ assessments }) => assessments.map(() => 3), config: { ai: { retryAttempts: 1 } } };
+                if (correction === 'eligible') {
+                    const result = await prepareTechniqueIntent(options);
+                    assert.equal(result.metadata.techniqueReceipt.techniqueId, first.id);
+                    assert.equal(result.metadata.techniqueReceipt.committed, true);
+                } else {
+                    await assert.rejects(prepareTechniqueIntent(options), error => {
+                        assert.match(error.message, /dead/i);
+                        assert.ok(error.cause);
+                        return true;
+                    });
+                    assert.equal(TechniqueService.getReceipt(options.operationId), null);
+                }
+            }
+        });
+    });
 });
 
 test('disabled NPC technique is reported as ignored without roll, cost, learning, or a receipt', async () => {

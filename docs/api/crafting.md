@@ -34,6 +34,7 @@ Response:
   - `unmatchedConsumedNames`: compatibility field; successful responses normally contain `[]` because unmatched consumed names fail before the response is sent.
   - `timeTakenMinutes`: integer minutes applied to world-time advancement for the action; minimum `1`.
   - `timeProgress`: raw world-time advancement result from `Globals.advanceTime(...)`.
+  - `craftingInterludeError` is present when the interlude fails after crafting commits. It carries `{ message, stack }`. The client refreshes the committed result and displays the error with its backtrace.
   - `locationRefreshRequested`: boolean indicating that automatic hidden-NPC checks require a client location refresh.
   - `worldTime`: updated serialized world-time payload.
 - 200 implausible outcome: `{ success: true, applied: false, implausible: true, reason, outcome, resultLevel: "implausible", plausibility }`. This is a normal, non-mutating gameplay result rather than an API error; the client displays `reason` in a popup notification and does not refresh crafting-related state.
@@ -60,6 +61,15 @@ Response:
 - The override is not clamped.
 
 ## Prompt And Result Flow
+
+- Initial v4 portable craft/process/salvage/harvest output proposals use shared
+  [item-proposal novelty guidance](../classes/ItemBatchGenerationPlan.md): ask for
+  at least 25% genuinely new designs among freely chosen portable entries,
+  rounded up, allowing more. Player intent, fixed outputs, source materials,
+  plausible yields, quantity limits and empty/no-output branches take precedence.
+  The instruction appears before the output XML specimen and is absent from
+  scenery generation and later success-degree adjustment. It adds no novelty
+  validation or guaranteed new-family count; ordinary matching may reuse designs.
 
 - Portable outputs now begin as compact name/rarity/count/relative-level rosters.
   The server computes and freezes native absolute levels, resolves canonical
@@ -91,7 +101,7 @@ Response:
 - Marked model-correctable XML guard failures join that same outer `ai.retryAttempts + 1` budget. Logs retain the full stitched rejection, effective correction messages, rejection phase and attempt log reference. Cancellation, unrelated transport failures and schema/configuration errors still propagate; existing missing-root handling, continuation and token limits remain unchanged.
 - Craft result parsing accepts `<craftingResults>`, `<salvageResults>`, or `<harvestResults>`. Craft/process and populated batch-salvage consumption use `<itemsConsumed><item><thingId>thing_1</thingId><quantity>3</quantity></item></itemsConsumed>`, with one record per consumed source. For craft/process an empty wrapper means nothing consumed; for salvage an omitted/empty wrapper derives full selected consumption locally. Names cannot replace IDs, so same-name stacks remain distinct. Harvest retains `<itemsConsumed><itemName>exact target name</itemName></itemsConsumed>`. Other result fields include `<itemsCrafted>`, `<itemsRecovered>`, optional direct output `<item>` nodes, `<other>` for critical outcomes, `<abilities>` and required `<timeTaken>`. Consumed-source records are never parsed as output.
 - The server supplies `selectedInputQuantities` to updated craft/degree prompts and `selectedSalvageBatch` plus `salvageSourceGroups` for batch salvage. Without the new salvage flag, hot-read templates retain the older running backend's single-target/name contract until restart.
-- Success-degree parsing fills omitted direct `<result>` fields from the base success outcome. Explicit empty output wrappers are preserved. Nonbatch returned `<item>` nodes keep model-authored fields while missing nested fields are filled from the base item; batch salvage explicit output rows receive no per-item inheritance.
+- Success-degree prompts retain the player's original crafting notes, including instructions to preserve selected inputs. Parsing fills omitted direct `<result>` fields from the base success outcome and preserves explicit empty output wrappers. Nonbatch physical output items keep model-authored fields while missing nested fields are filled from the base output items. Consumption rows are complete receipts and never participate in output inheritance. Batch salvage output rows receive no per-item inheritance.
 - `timeTaken` uses the shared duration parser. Accepted formats include `HH:MM`, integer minute values, and explicit day/hour/minute/round units; unit-bearing quantities may be decimal. Parsed values are rounded to the nearest minute and then advanced with a one-minute minimum.
 - A result entry with missing or invalid `<timeTaken>` is skipped during parsing. If the selected outcome has no usable parsed result, the request fails with the route error shape.
 - Player-action prose generation uses `_includes/player-action-craft.njk` via `promptType=player-action-craft` and is logged through `LLMClient.logPrompt()`. The parser reads `<result><description>...</description></result>` and optional `<otherEffectDescription>`.
@@ -116,7 +126,7 @@ Response:
 
 Item-bearing result/source/consumption and preserved-ingredient rows retain exact name ranges and mutation-time quality snapshots through [ItemSummaryPresentation](../classes/ItemSummaryPresentation.md). Sources are captured before consumption and generated outputs before narration; deleted stacks therefore retain the correct colors in saved `What changed` rows. Counts and multi-item bullet wording remain native, with only names receiving existing inventory rarity colors.
 
-- `noProse` skips the player-action prose prompt, ordinary crafting result event-summary entries, consumed-item status-effect application, and additional-effect event checks. Quest checks still run using the deterministic action summary line. When an ingredient-preservation bonus applies, the route stores that deterministic line as a visible prompt-excluded `crafting-result` parent and a linked bonus summary so the bonus still appears in `What changed` after reloading.
+- `noProse` skips the player-action prose prompt, the crafting interlude, ordinary crafting result event-summary entries, consumed-item status-effect application, and additional-effect event checks. Quest checks still run using the deterministic action summary line. When an ingredient-preservation bonus applies, the route stores that deterministic line as a visible prompt-excluded `crafting-result` parent and a linked bonus summary so the bonus still appears in `What changed` after reloading.
 - Craft/process/salvage/harvest success-degree outcomes are recorded as visible prompt-excluded `check-results` chat entries using the same collapsed and expanded rendering as skill checks. This entry is synthesized from the action's ActionResolution, so it is recorded for `noProse` requests as well.
 - Prose-mode result summaries retain source context: harvest/salvage use `from <source>`, craft/process use `using <inputs>`. Quantities above one render as `**3x** Iron Ingot` with only the quantity bold. Multiple output/ingredient types use bullet lists.
 - Prose-mode craft/process/salvage/harvest item-result summary rows are categorized as `inventory` for the `What changed` drawer.
@@ -125,7 +135,11 @@ Item-bearing result/source/consumption and preserved-ingredient rows retain exac
 - With `ai.tinybrain` and the relevant family enabled, craft/process/salvage/harvest and location-modification prose use staged outcome acknowledgement, planning, draft, audit, optional revision, and final XML. The mechanically selected `timeTakenMinutes` remains authoritative and the final XML must echo that exact duration; prompt retries never recreate, consume, or apply items again.
 - Additional `<other>` effects from the selected result can generate a separate visible player-action entry and run ordinary event checks in prose mode. For a harvest result strictly better than `major_failure`, these checks and their follow-ups ignore consumption events whose native resolved quantity would consume the selected source ID. Ignored events produce no consumption receipts or summaries; other effects and consumption of distinct same-name sources remain eligible. Standard and TinyBrain checks share this protection.
 - Quest checks run after the crafting mutation path. Quest reward/objective summaries are recorded when applicable.
-- After time advancement, the route applies time-based status/need processing, processes due vehicle arrivals and scheduled events, runs automatic hidden-NPC checks for the current player, records same-location NPC sightings, and includes updated `worldTime` in the response.
+- After time advancement, the route applies time-based status/need processing, runs the crafting interlude when eligible, processes due vehicle arrivals and scheduled events, runs automatic hidden-NPC checks for the current player, records same-location NPC sightings, and includes updated `worldTime` in the response.
+
+Crafting, processing, salvage, harvest, and location modification can run `while_you_were_crafting` when the applied `timeTakenMinutes` meets the configured threshold, which defaults to 30 in-game minutes. The interlude shows other eligible characters at the work site, including local party members, pursuing their own wants and needs while the crafter is occupied. The resolved crafting outcome is supplied for continuity only. A hungry character can eat available food, for example, or ask for help if access is blocked. Plans respect the available supplies and the elapsed time. Standard mode does the planning within one response. TinyBrain validates two private Markdown outlines, one for motives and pressing needs and one for feasible actions. Each outline groups its entries by character and accepts `N/A` when there is nothing to list. The final response uses the `<craftingInterlude>` XML envelope and can return no developments.
+
+When there is something to report, chat displays the approved prose in a separate interlude and links resulting changes from the native event and need-bar checks. Those checks use the crafting location and the time the action already spent. See [threshold configuration](../config.md#while-you-were-crafting-duration-threshold) and [location modification](locations.md#post-apilocationsidmodify).
 
 ## Harvest State
 

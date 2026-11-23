@@ -490,6 +490,35 @@ test('player-action non-XML parsers enforce compact branch-safe answers', () => 
         ).value,
         { location: 'North Gate', region: 'North Reach' }
     );
+    const representationRetryState = {};
+    assert.throws(
+        () => parsePlayerActionVehicleDestination(
+            'Location: QA West Platform\nRegion: Ember Hollw', fixedRouteVehicle,
+            { retryState: representationRetryState }
+        ), /not in its allowed route/i
+    );
+    assert.deepEqual(
+        parsePlayerActionVehicleDestination(
+            'Location: QA West Platform\nRegion: Ember Hollow', fixedRouteVehicle,
+            { retryState: representationRetryState }
+        ).value,
+        { location: 'QA West Platform', region: 'Ember Hollow' }
+    );
+    assert.deepEqual(
+        parsePlayerActionVehicleDestination(
+            'Location: loc_west\nRegion: Ember Hollow', fixedRouteVehicle,
+            { retryState: representationRetryState }
+        ).value,
+        { location: 'QA West Platform', region: 'Ember Hollow' },
+        'equivalent name and canonical ID identify the same stop'
+    );
+    assert.throws(
+        () => parsePlayerActionVehicleDestination(
+            'Location: QA East Platform\nRegion: Ember Hollow', fixedRouteVehicle,
+            { retryState: representationRetryState }
+        ), /may not replace|same mechanical destination/i,
+        'a recognized allowed stop cannot silently turn into a different stop'
+    );
     assert.throws(
         () => parsePlayerActionVehicleDestination(
             'Location: Ember Hollow Village Square\nRegion: Ember Hollow',

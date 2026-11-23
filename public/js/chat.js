@@ -2636,6 +2636,7 @@ class AIRPGChat {
             'npc-action': 'NPC Actions',
             'npc-message': 'NPC Messages',
             'while-you-were-away-player': 'While You Were Away',
+            'while-you-were-crafting': 'While You Were Crafting',
             'event-summary': 'Event Summaries',
             'status-summary': 'Status Summaries',
             'check-results': 'Check Results',
@@ -3976,7 +3977,11 @@ class AIRPGChat {
                 const inputs = Object.entries(calculation.inputs || {}).map(([name, value]) => `${escape(name)} = ${escape(value)}`).join(', ');
                 return `<li><strong>${escape(label)}:</strong> ${expression === undefined ? 'Recorded result' : `<code class="technique-formula">${escape(expression)}</code>`}${inputs ? `; inputs: ${inputs}` : ''}; resolved ${escape(amount)}${rounded ? ' (rounded)' : ''}${calculation.perTarget ? ` (${escape(calculation.unitAmount)} per target × ${escape(calculation.targetCount)} targets)` : ''}</li>`;
             };
-            lines.push(`<p>Outcome: <strong>${receipt.success ? 'Success' : 'Failed'}</strong>. ${receipt.costOutcome === 'failure' ? 'Failure' : 'Normal'} costs charged.</p>`);
+            lines.push(`<p>Outcome: <strong>${receipt.success ? 'Success' : 'Failed'}</strong>. ${receipt.costOutcome === 'none' ? 'No costs charged.' : `${receipt.costOutcome === 'failure' ? 'Failure' : 'Normal'} costs charged.`}</p>`);
+            if (receipt.failure?.kind === 'insufficient_resources') {
+                lines.push('<p>The technique could not start because its resource costs could not be paid. No checks, effects or learning occurred.</p>');
+                for (const cost of receipt.failure.resources) lines.push(`<p>Insufficient ${escape(cost.key)} for ${escape(cost.costOutcome)} costs: requires ${escape(cost.amount)}, current ${escape(cost.value)}${cost.direction === 'increase' ? `, maximum ${escape(cost.max)}` : ''}.</p>`);
+            }
             if (receipt.source) {
                 lines.push(`<p>Source: ${escape(receipt.source.sourceKind)}, definition revision ${escape(receipt.source.definitionRevision)}${receipt.source.personalRevision ? `, personal revision ${escape(receipt.source.personalRevision)}` : ''}.</p>`);
             }

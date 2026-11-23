@@ -8,7 +8,10 @@ Options supply `session`, `mutationService`, native `resolveLevel(entry,index)` 
 `scaleBonuses(raw,{level,rarity})`, and placement `metadataFor(entry,index)`.
 Optional synchronous `validateName` rejects invalid roster names before authoring.
 Every accepted absolute level is frozen before the first awaited family request.
-Portable entries must resolve a family; unresolved null results throw instead of
+Portable entries are resolved together through `session.resolveBatch`, retaining
+the approved description/shortDescription/designIntent and supplied structural
+seed fields. Each canonical result keeps the original proposal mapping; source
+quantities, rarity and frozen levels remain host-owned. Portable entries must resolve a family; unresolved null results throw instead of
 falling through to arbitrary item mechanics. Scenery uses its complete native data.
 
 The result contains `roster`, `preparedEntries`, and `resolvedEntries`. Raw bonuses

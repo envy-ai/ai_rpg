@@ -18,6 +18,12 @@ mechanics. Preview returns the formula-preserving `authoredMechanics` alongside
 the existing numerically resolved `mechanics` response; clients save their draft
 or authored mechanics, never the calculated preview values.
 
+A damage recipe can set `damageMode: "weapon"` on `recipe` for a single damage
+recipe or on the relevant `recipe.components[]` entry for mixed mechanics.
+The ordinary equipped weapon damage is combined with the recipe's formula
+bonus before defenses. Use an attack check with `toughnessAttribute`. Omit the
+mode or set it to `"technique"` for standalone formula damage.
+
 | Endpoint | Contract |
 | --- | --- |
 | `GET /api/techniques?actor=ID&catalog=true` | Defaults to the current player. Returns actor identity/control flags, explicit discipline access, disciplines, separate `disciplineIcons[id]` presentation metadata, `disciplineEditContext`, grouped available/blocked techniques and their pinned sources, visible colocated targets, and authoritative formula facts. `catalog=true` additionally returns definitions for the existing authoring UI. Only the current player's panel has `canUse: true`. |

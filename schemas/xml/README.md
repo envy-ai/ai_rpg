@@ -47,6 +47,7 @@ New-game families and shared fragments:
   `starting-techniques`, `starting-technique-plan`, `starting-technique`:
   reusable nested executable mechanics and separate staged envelopes.
 - `npc-names`, `item-names`, `location-names`, `region-names`: name corrections.
+- `item-name-repair`: names-only detached portable-proposal corrections with exact supplied IDs; native semantic validation preserves original request/roster mappings and mechanics.
 - `game-intro`, `revision-decision`, `edited-text`, `image-prompts`, and
   `short-description-{item,location,region,ability,technique,npc,faction}`: structured
   narration/audits/assets/summaries. True prose and single image prompt text

@@ -215,13 +215,24 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
 function parseTechniqueIntent(response, options = {}) {
     const xml = extractTinyBrainXmlResponse(response, 'techniqueIntent');
     const document = Utils.parseXmlDocumentStrict(xml, 'text/xml');
-    if (document.documentElement?.tagName !== 'techniqueIntent') throw new Error('Expected <techniqueIntent>.');
-    return parseTechniqueOperation(document.documentElement, { ...options, includeKind: true });
+    const root = document.documentElement;
+    if (root?.tagName !== 'techniqueIntent') throw new Error('Expected <techniqueIntent>.');
+    const fields = children(root);
+    const rejection = fields.find(node => node.tagName === 'kind' && content(node) === 'reject');
+    if (rejection) {
+        if (root.attributes?.length || content(root) || fields.length !== 1 || rejection.attributes?.length || children(rejection).length) {
+            throw new Error('techniqueIntent.kind reject requires only a text-only <kind>reject</kind> child with no attributes. Omit all operation fields and reasons.');
+        }
+        return { kind: 'reject' };
+    }
+    return parseTechniqueOperation(root, { ...options, includeKind: true });
 }
 function receiptInvocation(receipt, intent = '') {
     TechniqueService.retryReceiptNotification(receipt.operationId);
     const reported = projectTechniqueReceiptReport(receipt);
-    return { id: receipt.operationId, name: 'useTechnique', intent, argumentsObject: { actorId: receipt.actorId, techniqueId: receipt.techniqueId, sourceId: receipt.source?.sourceId, targetIds: receipt.request?.targetIds, ...(receipt.request?.weaponItemId ? { weaponItemId: receipt.request.weaponItemId } : {}), ...(receipt.request?.utilitySelections ? { utilitySelections: receipt.request.utilitySelections } : {}) }, content: `Authoritative committed technique receipt (damage/healing reports rounded to the nearest integer; formula inputs, costs and health values remain exact):\n${JSON.stringify(reported)}`, metadata: { kind: 'technique', techniqueReceipt: receipt, locationRefreshRequested: true } };
+    const failedCast = receipt.failure?.kind === 'insufficient_resources'
+        ? 'The attempted technique failed because its resource costs could not be paid. No checks, effects, payments or learning occurred. This attempt is resolved; continue narration and other actions without repairing or repeating it.\n' : '';
+    return { id: receipt.operationId, name: 'useTechnique', intent, argumentsObject: { actorId: receipt.actorId, techniqueId: receipt.techniqueId, sourceId: receipt.source?.sourceId, targetIds: receipt.request?.targetIds, ...(receipt.request?.weaponItemId ? { weaponItemId: receipt.request.weaponItemId } : {}), ...(receipt.request?.utilitySelections ? { utilitySelections: receipt.request.utilitySelections } : {}) }, content: `${failedCast}Authoritative committed technique receipt (damage/healing reports rounded to the nearest integer; formula inputs, costs and health values remain exact):\n${JSON.stringify(reported)}`, metadata: { kind: 'technique', techniqueReceipt: receipt, locationRefreshRequested: true } };
 }
 
 function ignoredTechniqueInvocation({ actor, techniqueId = null, operationId, intent = '', reason = TechniqueService.getStartBlocker(actor) }) {
@@ -231,13 +242,22 @@ function ignoredTechniqueInvocation({ actor, techniqueId = null, operationId, in
         metadata: { kind: 'technique', ignored: true, actorId: actor.id, techniqueId, reason } };
 }
 
+function rejectedTechniqueInvocation({ actor, operation, operationId, cause }) {
+    if (!TechniqueService.isTargetEligibilityError(cause)) throw new Error('A rejected technique result requires an authoritative target eligibility error.', { cause });
+    const { techniqueId, intent } = operation;
+    const reason = cause.message;
+    return { id: operationId, name: 'useTechnique', intent, argumentsObject: { actorId: actor.id, techniqueId },
+        content: `Technique attempt blocked during preparation. ${reason} No roll, cost, effect or learning occurred. Narrate the failure of the original attempted action. Treat the rejected target as a diagnostic reference and preserve only targets established by the original action.`,
+        metadata: { kind: 'technique', ignored: true, rejected: true, actorId: actor.id, techniqueId, reason } };
+}
+
 /** Resolve a model-selected reference; execution IDs for new attempts remain server-owned. */
 function resolveTechniqueAttemptIdentity({ actor, techniqueId, sourceId, targetIds, weaponItemId, utilitySelections, operationId, newAttempt, turnId }) {
     if (operationId !== undefined && newAttempt !== undefined) throw new Error('operationId and newAttempt are mutually exclusive.');
     if (newAttempt !== undefined && typeof newAttempt !== 'boolean') throw new Error('newAttempt must be boolean.');
     const targetKey = ids => JSON.stringify([...ids].sort());
     const selectionKey = value => JSON.stringify(Object.entries(value ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, selection]) => [key, Object.entries(selection).sort(([a], [b]) => a.localeCompare(b))]));
-    const matches = receipt => receipt?.kind === 'use' && receipt.committed === true && receipt.turnId === turnId && receipt.actorId === actor.id && receipt.techniqueId === techniqueId && (sourceId === undefined || receipt.source?.sourceId === sourceId) && (weaponItemId === undefined || receipt.request?.weaponItemId === weaponItemId) && (utilitySelections === undefined || selectionKey(receipt.request?.utilitySelections) === selectionKey(utilitySelections)) && targetKey(receipt.request?.targetIds || receipt.effects.map(effect => effect.targetId).filter((id, index, all) => all.indexOf(id) === index)) === targetKey(targetIds);
+    const matches = receipt => receipt?.kind === 'use' && receipt.committed === true && receipt.turnId === turnId && receipt.actorId === actor.id && receipt.techniqueId === techniqueId && (sourceId === undefined || receipt.source?.sourceId === sourceId) && (weaponItemId === undefined || receipt.request?.weaponItemId === weaponItemId) && (utilitySelections === undefined || selectionKey(receipt.request?.utilitySelections) === selectionKey(utilitySelections)) && targetKey(receipt.request?.targetIds || (receipt.failure ? [receipt.actorId] : receipt.effects.map(effect => effect.targetId).filter((id, index, all) => all.indexOf(id) === index))) === targetKey(targetIds);
     if (operationId !== undefined) {
         const receipt = TechniqueService.getReceipt(Technique.text(operationId, 'operationId reference'));
         if (!matches(receipt)) throw new Error('Technique operationId must reference a committed use in this turn with the same actor, technique, source and targets.');
@@ -265,24 +285,48 @@ function getTechniqueCreationInstructions({ includeIntentEnvelope = false } = {}
 async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, explicitUse = null, baseContext, prepareCheck, assessDamageEffectiveness, prepareDestination = null, resolveActor, assertTarget, validatePreview = null, config, clientId = null }) {
     if (!actor || typeof resolveActor !== 'function' || typeof assertTarget !== 'function') throw new Error('Technique intent requires actor and actor/target validators.');
     let identifiedTechnique = null;
+    let originalPreparationError = null;
+    let rejectedAttempt = null;
+    const reserved = {};
+    const correctionError = message => originalPreparationError
+        ? new Error(`${message} Original preparation error. ${originalPreparationError.message}`, { cause: originalPreparationError })
+        : new Error(message);
+    const assertIdentity = techniqueId => {
+        if (identifiedTechnique && identifiedTechnique !== techniqueId) throw correctionError(`The intended technique ${identifiedTechnique} cannot be replaced after rejected preparation.`);
+        if (reserved.techniqueId !== techniqueId && !TechniqueService.getDefinition(techniqueId)) throw new Error(`technique.techniqueId: Unknown technique ${techniqueId}. Use an existing canonical technique ID from the supplied technique catalogue; if no technique is intended, return kind none. Ability IDs are not technique IDs.`);
+    };
     const validateOperation = operation => {
         if (!operation) {
-            if (identifiedTechnique) throw new Error(`The intended technique ${identifiedTechnique} was rejected during preparation; it cannot be converted into prose-only mechanics. Correct its references or report the rejection.`);
+            if (identifiedTechnique) throw correctionError(`The intended technique ${identifiedTechnique} was rejected during preparation and cannot be converted into prose-only mechanics. Correct its references.`);
             return null;
         }
-        if (identifiedTechnique && identifiedTechnique !== operation.techniqueId) throw new Error(`The intended technique ${identifiedTechnique} cannot be replaced after rejected preparation.`);
-        identifiedTechnique = operation.techniqueId;
+        if (operation.kind === 'reject') {
+            if (!rejectedAttempt) throw correctionError('techniqueIntent.kind reject is available only when the correction offers it after a recognized attempt failed target eligibility. Return a valid intent for the original action.');
+            TechniqueService.getStartBlocker(actor); // Reject stale actor identity before reporting the attempt.
+            return { ignored: rejectedTechniqueInvocation({ actor, operationId, ...rejectedAttempt }) };
+        }
         const actingActor = resolveActor(operation.actor);
         if (actingActor.id !== actor.id) throw new Error('Technique intent must use the requested acting character.');
+        assertIdentity(operation.techniqueId);
+        identifiedTechnique = operation.techniqueId;
         const reference = resolveTechniqueAttemptIdentity({ ...operation, actor, turnId });
         if (reference) return { receipt: reference, intent: operation.intent };
         const blocker = TechniqueService.getStartBlocker(actor);
         if (blocker) return { ignored: ignoredTechniqueInvocation({ actor, techniqueId: operation.techniqueId, operationId, intent: operation.intent, reason: blocker }) };
-        operation.targetIds.forEach(id => assertTarget(id, actor));
-        const options = { ...operation, intent: actionText, actor, turnId, operationId, prepareCheck, assessDamageEffectiveness, ...(operation.acquisition ? { acquisition: operation.acquisition } : operation.candidate ? { acquisition: { provenance: { kind: 'discovery', reason: operation.intent } } } : {}) };
-        const preview = TechniqueService.preview(options);
-        if (validatePreview) validatePreview(preview, actor);
-        return { options, intent: operation.intent };
+        try {
+            operation.targetIds.forEach(id => assertTarget(id, actor));
+            const options = { ...operation, intent: actionText, actor, turnId, operationId, prepareCheck, assessDamageEffectiveness, ...(operation.acquisition ? { acquisition: operation.acquisition } : operation.candidate ? { acquisition: { provenance: { kind: 'discovery', reason: operation.intent } } } : {}) };
+            const preview = TechniqueService.preview(options);
+            if (validatePreview) validatePreview(preview, actor);
+            return { options, intent: operation.intent };
+        } catch (cause) {
+            originalPreparationError ??= cause;
+            if (TechniqueService.isTargetEligibilityError(cause)) {
+                if (explicitUse) return { ignored: rejectedTechniqueInvocation({ actor, operation, operationId, cause }) };
+                rejectedAttempt ??= { operation, cause };
+            }
+            throw cause;
+        }
     };
     if (explicitUse) {
         Technique.assertKeys(explicitUse, ['actorId', 'techniqueId', 'sourceId', 'definitionRevision', 'personalRevision', 'targetIds', 'weaponItemId', 'utilitySelections'], 'techniqueUse');
@@ -320,7 +364,6 @@ async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, 
             disciplines: TechniqueService.getDisciplines().filter(discipline => facts.some(context => context.disciplineAccess.some(access => access.id === discipline.id)))
         }).filter(group => group.techniques.length) }
     };
-    const reserved = {};
     const generationPrompt = xmlValue('techniqueIntentContext', { actorId: actor.id, actorName: actor.name, actionText, facts: publicContext });
     const messages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: generationPrompt }];
     let loggedMessages = messages;
@@ -340,11 +383,14 @@ async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, 
         parse: response => {
                 reserved.provenance = { kind: 'discovery', reason: actionText };
             return validateOperation(parseTechniqueIntent(response, { candidateDefaults: reserved, onIdentifiedTechnique: techniqueId => {
-                if (identifiedTechnique && identifiedTechnique !== techniqueId) throw new Error(`The intended technique ${identifiedTechnique} cannot be replaced after rejected preparation.`);
-                identifiedTechnique = techniqueId;
+                assertIdentity(techniqueId);
+                // A readable novel name owns its reserved identity even while
+                // mechanics are corrected. Existing inferred references wait for
+                // a complete operation and the requested actor above.
+                if (reserved.techniqueId === techniqueId) identifiedTechnique = techniqueId;
             } }));
         },
-        buildRetryInstruction: error => `Technique preparation failed: ${error.message}\nCorrect the field or reference. Return one complete <techniqueIntent>. Invalid preparation has applied no changes. Do not replace an unaffordable intended technique with different invented mechanics; use none only when the action is not a technique.`,
+        buildRetryInstruction: error => `Technique preparation failed: ${error.message}\nCorrect the field or reference using the original action. Keep the intended technique and choose a target only when the action actually calls for that target. Return one complete <techniqueIntent>. Invalid preparation has applied no changes. Use none only when no technique was identified for the action.${rejectedAttempt ? '\nIf the original action has no eligible target for the intended technique, return exactly <techniqueIntent><kind>reject</kind></techniqueIntent>. The engine will report the blocked attempt without applying any changes.' : ''}`,
         onAttempt: async ({ response, error, accepted, attempt }) => {
             await LLMClient.logPrompt({ prefix: 'technique', metadataLabel: 'technique_intent', systemPrompt, generationPrompt, response, sections: [{ title: 'Validation', content: `${attempt}: ${accepted ? 'accepted' : error.message}` }, { title: 'Complete attempt conversation', content: JSON.stringify(loggedMessages) }] });
         }
@@ -355,4 +401,4 @@ async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, 
     return receiptInvocation(result.value.receipt || TechniqueService.commit(await TechniqueService.prepare(result.value.options)), result.value.intent);
 }
 
-module.exports = { parseAutomaticTechniqueCandidate, parseAutomaticTechniqueDiscipline, reserveAutomaticTechniqueDiscipline, parseTechniqueOperation, parseTechniqueIntent, prepareTechniqueIntent, receiptInvocation, ignoredTechniqueInvocation, getTechniqueCreationInstructions, resolveTechniqueAttemptIdentity, collectCommittedTechniqueReceipts };
+module.exports = { assertNoAuthoringPlaceholders, parseAutomaticTechniqueCandidate, parseAutomaticTechniqueDiscipline, reserveAutomaticTechniqueDiscipline, parseTechniqueOperation, parseTechniqueIntent, prepareTechniqueIntent, receiptInvocation, ignoredTechniqueInvocation, rejectedTechniqueInvocation, getTechniqueCreationInstructions, resolveTechniqueAttemptIdentity, collectCommittedTechniqueReceipts };

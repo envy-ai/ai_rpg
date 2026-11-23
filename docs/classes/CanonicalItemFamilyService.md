@@ -19,11 +19,13 @@ explicit `initialAmount`. The native `ThingFieldRegistry` applies registered
 extension rules such as clearing an ordinary slot when an implant slot exists.
 
 `assertCanonicalCandidate` is the prewrite gate for direct item edits and
-object field tools. A bound item must match its exact saved name, rarity and
-level design; permanent differences require a distinct authored family name.
-`prepareCanonicalUpdate` rematerializes level/rarity-only edits rather than
-leaving stale scaled bonuses or effects on the old variant. Unreviewed legacy
-items cannot acquire a guessed family by editing their metadata.
+object field tools. A bound item must match its exact canonical name, rarity,
+and level design. When a direct edit changes the only live unit in a family,
+the edit can revise its canonical rarity variant while keeping both IDs.
+Permanent changes to one member of a shared family still require a distinct
+authored family name. `prepareCanonicalUpdate` rematerializes level/rarity-only
+edits from their target tier, with scaled bonuses and effects for that tier.
+Unreviewed legacy items cannot acquire a family by editing their metadata.
 
 The service prepares plain records or detached Things. Callers own native
 validation, holder/selection freshness, family proposal commit and rollback.

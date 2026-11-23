@@ -83,6 +83,10 @@ Omit player items the character is not willing to buy. Omit character inventory 
 
 Generate between <minimumNewItems> and <maximumNewItems> additional item seeds that this character is willing to sell. Merchants and traders should usually have more generated stock than incidental NPCs; non-merchant NPCs may have none.
 
+{% if barter.config.generatedStockMax > 0 %}For the additional newStock seeds only, apply the following guidance. Existing playerItems and merchantItems retain their exact listed names and designs; pricing them does not propose new items.
+{% include "_includes/item-proposal-novelty-guidance.njk" %}
+{% endif %}
+
 If <refreshingStock>true</refreshingStock>, return an unscaled currency baseline in <merchantCurrency> for the refreshed stock. Estimate that baseline from the character's role, wealth, recent trading activity, current situation, and the newly refreshed stock, without increasing it for the NPC's level. The server applies the configured NPC-level multiplier once after your response; do not calculate or apply that multiplier yourself. The listed current currency is the actual stored balance, which may already include level scaling and prior transactions. Do not use it as the baseline or derive a refreshed baseline by multiplying or reverse-engineering it. If <refreshingStock>false</refreshingStock>, repeat the merchant's actual current currency value unchanged.
 
 If this is a haggle pass, react to the player's offer and the opposed check result. Reprice both sides on success or failure. A poor result can worsen prices. A major failure can make the character refuse further trade for now.

@@ -60,6 +60,7 @@ function finalChanges(record) {
   const changes = [];
   for (const id of new Set([...record.sourceIds, ...record.keeperIds])) {
     const final = itemChange(id);
+    if (final.type === 'remove' && record.retiredUnpublishedSourceIds.has(id)) continue;
     const recipient = final.type === 'entity'
       ? final.set.find(entry => entry.path === 'holderId')?.value : null;
     const prior = record.beforeScopes.get(id);
@@ -96,7 +97,8 @@ function runPlacement(source, candidates, mutate, { mergeStacks = true, affected
   if (!owner) throw new Error('Native item placement needs an installed context runtime.');
   const record = { runtimeGeneration: owner.runtimeGeneration,
     operationId: IdGenerator.nextSequential('context_item_placement'), operationVersion: '1',
-    sourceIds: new Set(sources.map(item => item.id)), keeperIds: new Set(), captured: new Map(), beforeScopes: new Map() };
+    sourceIds: new Set(sources.map(item => item.id)), keeperIds: new Set(), captured: new Map(), beforeScopes: new Map(),
+    retiredUnpublishedSourceIds: new Set() };
   try {
     for (const item of sources) captureItem(record, item.id);
     if (mergeStacks) {
@@ -119,6 +121,19 @@ function runPlacement(source, candidates, mutate, { mergeStacks = true, affected
   }
   catch (error) { mutationError = error; }
   finally { active = previous; }
+  // A merge/delete retires an exact captured source, not merely its former
+  // holder projection. The keeper still publishes its ordinary final quantity.
+  // This also reconciles a committed deletion when later placement work threw.
+  try {
+    for (const id of record.sourceIds) {
+      if (!thing(id) && typeof Globals.retireContextGeneratedThing === 'function'
+        && Globals.retireContextGeneratedThing(id) === true) record.retiredUnpublishedSourceIds.add(id);
+    }
+  } catch (error) {
+    mutationError = mutationError
+      ? new AggregateError([mutationError, error], 'Item placement and generated Thing retirement both failed.', { cause: mutationError })
+      : error;
+  }
   const sourceCapture = record.captured.get(source.id);
   pending = { record, input: null, capture: sourceCapture };
   try { retryPending(); }

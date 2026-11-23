@@ -14,6 +14,11 @@ The constructor requires native `getOwner`, `buildContext`, `prepareSelection`, 
 
 Prepared DTOs carry an enumerable symbol identifying their native source options and task DTO. The server's render adapter uses it only for the declared self-excluded or SYSTEM-policy variants: those render a fresh native standalone view without the canonical journal. Compatible calls retain the frozen bytes without rebuilding the base. The symbol survives caller object spreads and is absent from serialized prompt data.
 
+Ordinary player-action admission passes `{ itemFamilySummaryOnly: true }` to
+`beginTurn`. The frozen core summarizes visible bound item families. The exact
+scoped DTOs still supply item journal deltas and [selected family details](ActionItemDetails.md).
+Task-local location overrides retain exact item rows.
+
 Stored primary replies explicitly release deferred current-user history after prose finalization. Unrelated entries do not release it. Both canonical notifications are prepared before flushing, so a failed first append retains user/reply order without appending either chat entry again. Manual edits/deletions append corrections with a short native text locator; already summarized sources withdraw the represented summary/scene rather than disclosing raw older text. Representation rollover alone still emits nothing.
 
 Explicit edits or deletion of the selected plot summary/expander update their existing guidance component. The base builder and correction path share `findLatestPlotGuidance`: removing a selected entry exposes the next native eligible entry or explicitly removes the last component. Editing an older unselected guidance entry emits nothing. This applies to manual source corrections; automatic story compression still waits for the next turn.

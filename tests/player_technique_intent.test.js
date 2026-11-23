@@ -58,6 +58,33 @@ const newDiscipline = {
 };
 const xmlEscape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
+test('rejection flags cannot bypass required operation fields or invent a pending attempt', () => {
+    const session = createPlayerTechniqueSession({ resolveActor: () => null });
+    for (const reject of [true, false, '', 'invalid']) {
+        assert.throws(() => session.normalizeNative({ reject }, `native-${String(reject)}`));
+    }
+    for (const reject of ['<reject/>', '<reject></reject>', '<reject>   </reject>', '<reject>false</reject>', '<reject>invalid</reject>', '<reject>true</reject>']) {
+        assert.throws(() => session.parsePlan(`<resolutionPlan><technique>${reject}</technique></resolutionPlan>`, { checkpointId: reject }));
+    }
+    assert.throws(() => session.parsePlan('<resolutionPlan><technique><reject>true</reject><reason>dead</reason></technique></resolutionPlan>', { checkpointId: 'extra' }));
+});
+
+test('empty or false reject flags preserve a complete ordinary technique operation', async () => {
+    await withTechniqueWorld(async ({ player }) => {
+        const definition = addDefinition('optional-reject-flag', mechanics({ effects: [{ id: 'heal', kind: 'healing', amount: 1 }] }));
+        learn(player, definition.id);
+        const fields = `<actor>${player.name}</actor><intent>Mend.</intent><techniqueId>${definition.id}</techniqueId><targets><targetId>${player.id}</targetId></targets>`;
+        const session = () => createPlayerTechniqueSession({ resolveActor: () => player });
+        const baseline = session().parsePlan(`<resolutionPlan><technique>${fields}</technique></resolutionPlan>`, { checkpointId: 1 }).value[0].argumentsObject;
+        for (const leaf of ['<reject/>', '<reject></reject>', '<reject>  </reject>', '<reject>false</reject>']) {
+            const actual = session().parsePlan(`<resolutionPlan><technique>${fields}${leaf}</technique></resolutionPlan>`, { checkpointId: 1 }).value[0].argumentsObject;
+            assert.deepEqual(actual, baseline);
+        }
+        const raw = { actor: player.name, intent: 'Mend.', techniqueId: definition.id, targetIds: [player.id] };
+        assert.deepEqual(session().normalizeNative({ ...raw, reject: false }, 'native:1'), session().normalizeNative(raw, 'native:1'));
+    });
+});
+
 function makeBloatedTechniquePromptFixture() {
     const skills = [{ name: 'Spellcasting', description: 'A practiced magical skill.' }, ...Array.from({ length: 99 }, (_, index) => ({ name: `Skill ${index + 1}`, description: `Long skill definition ${index + 1}: ${'authoritative training definition. '.repeat(4)}` }))];
     const attributes = [{ name: 'Intelligence', description: 'Intelligence modifier.' }, ...Array.from({ length: 11 }, (_, index) => ({ name: `Attribute ${index + 1}`, description: `Attribute rule ${index + 1}.` }))];
@@ -364,9 +391,9 @@ test('TinyBrain player technique plans use the fixed read-only lookup tool allow
     ]);
     assert.equal(tinyBrainNames.includes('useTechnique'), false, 'TinyBrain executes techniques through its resolution-plan adapter, not a new native tool');
     assert.deepEqual(Object.keys(first.parameters.properties).sort(), [
-        'actor', 'disciplineXml', 'discoveryIntent', 'intent', 'newAttempt', 'operationId', 'sourceId', 'targetIds', 'techniqueId', 'utilitySelections', 'weaponItemId'
+        'actor', 'disciplineXml', 'discoveryIntent', 'intent', 'newAttempt', 'operationId', 'reject', 'sourceId', 'targetIds', 'techniqueId', 'utilitySelections', 'weaponItemId'
     ]);
-    assert.deepEqual(first.parameters.required, ['actor', 'targetIds', 'intent']);
+    assert.equal(first.parameters.required, undefined, 'the parser validates required fields by the selected branch');
 });
 
 test('player technique authoring context is bounded to current actors and accessible public definitions', async () => {
@@ -540,6 +567,41 @@ test('unknown technique references can be corrected to ordinary checks, empty pl
     });
 });
 
+test('a malformed inferred technique may correct its existing ID, actor, or entire action before any attempt is accepted', async () => {
+    await withTechniqueWorld(async ({ player, npc }) => {
+        const first = addDefinition('technique_wrong_inference', mechanics({ effects: [{ id: 'ward', kind: 'healing', amount: 1 }] }));
+        const second = addDefinition('technique_correct_inference', mechanics({ effects: [{ id: 'mend', kind: 'healing', amount: 1 }] }));
+        const resolveActor = name => [player, npc].find(actor => actor.name === name || actor.id === name) || null;
+        const technique = (actor, id, targets = true) => `<technique><actor>${actor.name}</actor><intent>Attempt the planned technique.</intent><techniqueId>${id}</techniqueId>${targets ? `<targets><targetId>${actor.id}</targetId></targets>` : ''}</technique>`;
+        for (const corrected of [technique(player, second.id), technique(npc, first.id), '']) {
+            const session = createPlayerTechniqueSession({ resolveActor });
+            assert.throws(() => session.parsePlan(`<resolutionPlan>${technique(player, first.id, false)}</resolutionPlan>`, { checkpointId: 5, completedCount: 0 }), /targets/i);
+            const parsed = session.parsePlan(`<resolutionPlan>${corrected}</resolutionPlan>`, { checkpointId: 5, completedCount: 0 });
+            if (corrected) assert.equal(parsed.value.length, 1);
+            else assert.deepEqual(parsed.value, []);
+        }
+        const native = createPlayerTechniqueSession({ resolveActor });
+        assert.throws(() => native.normalizeNative({ actor: player.name, intent: 'Attempt it.', techniqueId: first.id }, 'native:infer'), /targets/i);
+        const correctedNative = native.normalizeNative({ actor: npc.name, intent: 'Attempt it.', techniqueId: second.id, targetIds: [npc.id] }, 'native:infer');
+        assert.equal(correctedNative.techniqueId, second.id);
+        assert.equal(correctedNative.actor, npc.name);
+    });
+});
+
+test('a valid technique plan remains locked after authoritative preflight rejects it', async () => {
+    await withTechniqueWorld(async ({ player, npc }) => {
+        const first = addDefinition('technique_valid_intent', mechanics({ effects: [{ id: 'ward', kind: 'healing', amount: 1 }] }));
+        const second = addDefinition('technique_other_intent', mechanics({ effects: [{ id: 'mend', kind: 'healing', amount: 1 }] }));
+        const session = createPlayerTechniqueSession({ resolveActor: name => [player, npc].find(actor => actor.name === name || actor.id === name) || null });
+        const technique = (actor, id) => `<technique><actor>${actor.name}</actor><intent>Attempt the planned technique.</intent><techniqueId>${id}</techniqueId><targets><targetId>${actor.id}</targetId></targets></technique>`;
+        const firstPlan = session.parsePlan(`<resolutionPlan>${technique(player, first.id)}</resolutionPlan>`, { checkpointId: 8, completedCount: 0 });
+        session.reject(firstPlan.value[0].techniqueAttemptKey, new Error('Insufficient resource.'));
+        assert.throws(() => session.parsePlan(`<resolutionPlan>${technique(player, second.id)}</resolutionPlan>`, { checkpointId: 8, completedCount: 0 }), /cannot be replaced/i);
+        assert.throws(() => session.parsePlan(`<resolutionPlan>${technique(npc, first.id)}</resolutionPlan>`, { checkpointId: 8, completedCount: 0 }), /cannot change acting characters/i);
+        assert.throws(() => session.parsePlan('<resolutionPlan/>', { checkpointId: 8, completedCount: 0 }), /cannot be omitted/i);
+    });
+});
+
 test('correcting an unknown pending technique retains completed plan receipts without replay', async () => {
     await withTechniqueWorld(async ({ player }) => {
         const session = createPlayerTechniqueSession({ resolveActor: name => name === player.name || name === player.id ? player : null });
@@ -656,4 +718,32 @@ test('rendered standard and TinyBrain selection guidance distinguishes abilities
         assert.match(prompt, /kind discover[\s\S]*(?:acquisition|catalogue)/i);
         assert.doesNotMatch(prompt, /<techniqueAuthoringFacts>|<formulaVariableSchema>|<balancePolicies>/);
     }
+});
+
+test('item-target inferred technique can correct to an ordinary retrieval check without a phantom lock', async () => {
+    await withTechniqueWorld(async ({ player }) => {
+        const Thing = require('../Thing.js');
+        const item = new Thing({ id: 'tethered_satchel', name: 'Satchel', description: 'A tethered satchel.', thingType: 'item' });
+        const definition = addDefinition('technique-retrieve-fixture', mechanics({ effects: [{ id: 'heal', kind: 'healing', amount: 1 }] }));
+        learn(player, definition.id);
+        const resolveActor = ref => ref === player.id || ref === player.name ? player : null;
+        const itemTechnique = `<technique><actor>${player.name}</actor><intent>Pull the satchel closer.</intent><techniqueId>${definition.id}</techniqueId><targets><targetId>${item.id}</targetId></targets></technique>`;
+        const retrieval = `<check><type>unopposed</type><actor>${player.name}</actor><intent>Pull the tethered satchel closer.</intent><skill>Athletics</skill><attribute>Strength</attribute><difficulty>Easy</difficulty><circumstanceModifiers/></check>`;
+        const session = createPlayerTechniqueSession({ resolveActor });
+        assert.throws(() => session.parsePlan(`<resolutionPlan>${itemTechnique}</resolutionPlan>`, { checkpointId: 1, completedCount: 0 }), error => {
+            assert.match(error.message, /tethered_satchel|Satchel/);
+            assert.match(error.message, /item|thing|object/i);
+            assert.match(error.message, /check|retriev/i);
+            return true;
+        });
+        const corrected = session.parsePlan(`<resolutionPlan>${retrieval}</resolutionPlan>`, { checkpointId: 1, completedCount: 0 });
+        assert.equal(corrected.value.length, 1);
+        assert.equal(corrected.value[0].functionName, 'resolveSkillCheck');
+        assert.doesNotThrow(() => session.assertComplete());
+        const native = createPlayerTechniqueSession({ resolveActor });
+        assert.throws(() => native.normalizeNative({ actor: player.name, intent: 'Pull the satchel.', techniqueId: definition.id, targetIds: [item.id] }, 'native:retrieve'), /item|thing|object/i);
+        assert.doesNotThrow(() => native.assertComplete());
+        const valid = native.normalizeNative({ actor: player.name, intent: 'Use the practiced technique.', techniqueId: definition.id, targetIds: [player.id] }, 'native:retrieve');
+        assert.equal(valid.techniqueId, definition.id);
+    });
 });

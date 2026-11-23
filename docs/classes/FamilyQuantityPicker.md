@@ -12,6 +12,16 @@ freshness before apply. Optional `renderIcon(representative)` returns
 `{element, dispose}`; Play renders the native ImageFrame and owns its ordinary
 Thing tooltip with an abort signal. Close invokes every icon disposer.
 
+When the eligible records contain exactly one available unit in total, `request`
+skips the quantity dialog and resolves that unit automatically. It still checks
+the active-request guard, source counts/ranks and native service availability,
+runs `validate()`, and uses the same exact-source allocator as Apply. The resolved
+member retains the caller's original Thing reference without changing inventory.
+This path creates no modal or icons and does not move focus. A stack containing
+multiple units or a family with multiple available members still opens the table,
+including when editing a staged one-unit selection. Automatic selection failures
+propagate to the caller's existing error handling.
+
 The table groups by configured rarity and absolute level. Rows sort by that order;
 new selections default to one unit in the first row and zero elsewhere. Existing
 allocations can supply `initialMembers` to preserve edited amounts. Row shortcuts

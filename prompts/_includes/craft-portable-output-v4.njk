@@ -1,0 +1,9 @@
+<!-- Portable output roster only. The server calculates absolute levels and resolves every canonical family before consuming inputs. Supply name, designIntent, rarity, count and relativeLevel{% if selectedSalvageBatch %}, plus the required sourceGroupId binding{% endif %}; omit count for one and relativeLevel for zero. Do not author descriptions, bonuses, effects, modules, charge or other full mechanics here. Preserve outcome quantities and quality; propose the intended design independently before bounded matching; exact name overlap does not force reuse. -->
+<item>
+  {% if selectedSalvageBatch %}<sourceGroupId><!-- exact supplying salvage group ID --></sourceGroupId>{% endif %}
+  <name><!-- canonical output name --></name>
+  <designIntent><!-- Brief intended form, use or distinguishing feature; preserve distinct new designs. --></designIntent>
+  <rarity><!-- configured rarity key --></rarity>
+  <count><!-- positive quantity; omit for one --></count>
+  <relativeLevel><!-- native relative level offset; omit for zero --></relativeLevel>
+</item>

@@ -1,7 +1,9 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const ItemCatalogue = require('./ItemCatalogue.js');
 const ItemChargePool = require('./ItemChargePool.js');
+const ItemValueService = require('./ItemValueService.js');
 const ThingFieldRegistry = require('./ThingFieldRegistry.js');
 
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -212,4 +214,256 @@ function prepareCanonicalUpdate({ thing, candidate, catalogue = ItemCatalogue, s
     return require('./Thing.js').fromJSON(data, { register: false });
 }
 
-module.exports = { resolveFamily, materialize, assertCanonicalCandidate, prepareCanonicalUpdate };
+function prepareDirectUpdate({ thing, candidate, catalogue = ItemCatalogue, scaleBonuses, value }) {
+    const before = readRecord(thing);
+    const after = readRecord(candidate);
+    const familyId = before.metadata?.itemFamilyId;
+    const unchangedFamily = () => ({
+        before, candidate: prepareCanonicalUpdate({ thing, candidate, catalogue, scaleBonuses })
+    });
+    if (before.thingType !== 'item' || after.thingType !== 'item' || !familyId) return unchangedFamily();
+    if (after.metadata?.itemFamilyId !== familyId) {
+        throw new Error(`thing.metadata.itemFamilyId must remain ${familyId}; preserve the existing canonical family binding.`);
+    }
+    if (after.name !== before.name) {
+        throw new Error('thing.name must retain the canonical family name; author a distinct family to rename the item.');
+    }
+    if (!equal(before.metadata?.itemValueAnchor, after.metadata?.itemValueAnchor)) {
+        throw new Error('thing.metadata.itemValueAnchor is derived from the canonical price; edit thing.metadata.value to change the price.');
+    }
+
+    const Thing = require('./Thing.js');
+    const beforeDesign = catalogue.blueprintFrom(before);
+    const afterDesign = catalogue.blueprintFrom(after);
+    // A changed level can reprice an anchored item. Only a submitted price can
+    // replace that anchor.
+    const observedPrice = raw => ItemValueService.observedAnchor({ level: 1, metadata: { value: raw } })?.basePrice;
+    const originalValue = before.metadata?.value;
+    const valueChanged = value !== undefined && !equal(value, originalValue)
+        && (observedPrice(value) === undefined || observedPrice(value) !== observedPrice(originalValue));
+    const instanceFields = new Set([...INSTANCE_TOP_LEVEL, 'thingType', 'name', 'rarity', 'value']);
+    const changed = Object.keys({ ...beforeDesign, ...afterDesign }).filter(field =>
+        !instanceFields.has(field) && !equal(beforeDesign[field], afterDesign[field]));
+    const changedFlags = new Set([...(before.flags || []), ...(after.flags || [])].filter(flag =>
+        (before.flags || []).includes(flag) !== (after.flags || []).includes(flag)));
+    if (!changed.length && !changedFlags.size && !valueChanged) return unchangedFamily();
+    if (after.count !== 1 || !catalogue.hasSoleLiveFamilyMember(thing)) {
+        if (before.rarity !== after.rarity || before.level !== after.level) {
+            // Retain the field-specific diagnostic for existing mixed edits.
+            unchangedFamily();
+        }
+        const path = changed[0] || (changedFlags.size ? 'flags' : 'metadata.value');
+        throw new Error(`thing.${path} differs from its canonicalBase; keep the existing design or author a distinct family before applying permanent changes to a family with multiple item units.`);
+    }
+
+    const family = resolveFamily({ name: after.name, familyId, catalogue });
+    const savedVariant = family.variants.find(entry => entry.rarity === after.rarity);
+    if (!savedVariant) {
+        throw new Error(`thing.rarity ${JSON.stringify(after.rarity)} has no saved tier in family ${familyId}; select an existing tier.`);
+    }
+    const variant = clone(savedVariant);
+    for (const field of changed) {
+        if (field === 'attributeBonuses' || field === 'unscaledAttributeBonuses') continue;
+        const key = field === 'itemTypeDetail' ? 'type' : field;
+        if (afterDesign[field] === undefined) delete variant[key];
+        else variant[key] = clone(afterDesign[field]);
+        if (variant.metadata) delete variant.metadata[field];
+        if (field === 'itemTypeDetail') delete variant.itemTypeDetail;
+    }
+    if (changed.includes('causeStatusEffects')) {
+        delete variant.causeStatusEffect;
+        if (variant.metadata) {
+            for (const field of ['causeStatusEffect', 'causeStatusEffects',
+                'causeStatusEffectOnTarget', 'causeStatusEffectOnEquipper']) delete variant.metadata[field];
+        }
+    }
+    if (changed.includes('chargePool') && variant.chargePool) {
+        // Validate the starting charge required by future copies independently
+        // of the existing item's current charge.
+        ItemChargePool.materialize(variant.chargePool);
+    }
+    if (changedFlags.size) {
+        const flags = new Set([...(variant.flags || []), ...(variant.metadata?.flags || [])]);
+        for (const flag of changedFlags) {
+            if (after.flags?.includes(flag)) flags.add(flag);
+            else flags.delete(flag);
+        }
+        variant.flags = [...flags];
+        if (variant.metadata) delete variant.metadata.flags;
+    }
+    const scaledChanged = changed.includes('attributeBonuses');
+    const rawChanged = changed.includes('unscaledAttributeBonuses');
+    const tier = { level: after.level, rarity: after.rarity };
+    if (scaledChanged || rawChanged) {
+        const scaled = afterDesign.attributeBonuses || [];
+        let raw = afterDesign.unscaledAttributeBonuses || [];
+        if (scaledChanged && !rawChanged && !equal(scaleBonuses(raw, tier), scaled)) {
+            const maximum = Thing.getMaxAttributeBonus(tier.rarity, tier.level);
+            if (Number.isFinite(maximum) && maximum !== 0) {
+                // Use the midpoint of the native rounding interval for each
+                // requested whole-number scaled bonus.
+                raw = scaled.map(({ attribute, bonus }) => ({
+                    attribute, bonus: bonus === 0 ? 0 : (bonus - Math.sign(bonus) / 2) * 4 / maximum
+                }));
+            }
+        }
+        if (scaledChanged && !equal(scaleBonuses(raw, tier), scaled)) {
+            throw new Error('thing.attributeBonuses cannot be represented by the supplied unscaled bonuses at this rarity and level; use matching finite bonuses.');
+        }
+        variant.attributeBonuses = clone(raw);
+        variant.unscaledAttributeBonuses = clone(raw);
+    }
+    let valueAnchor;
+    if (valueChanged) {
+        valueAnchor = ItemValueService.observedAnchor({ level: after.level, metadata: { value } });
+        if (!valueAnchor && value !== null && value !== '') {
+            throw new Error('thing.metadata.value must be a finite nonnegative price or null to clear it.');
+        }
+        variant.value = valueAnchor?.basePrice ?? null;
+    }
+    const revised = { ...family, variants: family.variants.map(entry => entry === savedVariant ? variant : entry) };
+    if (valueChanged) {
+        revised.valueAnchors = { ...(family.valueAnchors || {}) };
+        if (valueAnchor) revised.valueAnchors[after.rarity] = valueAnchor;
+        else delete revised.valueAnchors[after.rarity];
+    }
+    catalogue.validateFamilyData(revised);
+    const instance = clone(after);
+    // A saved tier can omit its false flags; do not inherit the old tier's
+    // metadata mirrors when materializing the revised tier.
+    for (const field of [...Thing.booleanFlagKeys, 'flags',
+        'causeStatusEffect', 'causeStatusEffects']) delete instance.metadata[field];
+    for (const { fieldName, storage } of new ThingFieldRegistry().getFields({}, { resolveDynamicText: false })) {
+        if (storage === 'metadata') delete instance.metadata[fieldName];
+    }
+    const data = materialize({ family: revised, rarity: after.rarity, absoluteLevel: after.level,
+        instance, scaleBonuses });
+    for (const field of Thing.booleanFlagKeys) {
+        if (data[field] === undefined && variant.metadata?.[field] !== undefined) data[field] = variant.metadata[field];
+    }
+    if (data.flags === undefined && variant.metadata?.flags !== undefined) data.flags = clone(variant.metadata.flags);
+    const edited = Thing.fromJSON(data, { register: false });
+    const editedDesign = catalogue.blueprintFrom(edited);
+    for (const field of changed) {
+        if (field === 'attributeBonuses' || field === 'unscaledAttributeBonuses') continue;
+        if (!equal(editedDesign[field], afterDesign[field])) {
+            throw new Error(`thing.${field} cannot be materialized on the selected tier; reconcile the conflicting item fields before saving.`);
+        }
+    }
+    const editedFlags = edited.toJSON().flags || [];
+    for (const flag of changedFlags) {
+        if (editedFlags.includes(flag) !== Boolean(after.flags?.includes(flag))) {
+            throw new Error(`thing.flags cannot preserve ${JSON.stringify(flag)} on the selected tier; reconcile its boolean fields before saving.`);
+        }
+    }
+    edited.metadata = { ...edited.metadata,
+        itemReuseFingerprint: createHash('sha256').update(JSON.stringify(editedDesign)).digest('hex') };
+    return { before, candidate: edited, familyEdit: {
+        expectedFingerprint: catalogue.familyFingerprint(family), variant, valueAnchor
+    } };
+}
+
+function commitDirectUpdate({ thing, prepared, thingMutationService, operation = 'update',
+    scaleBonuses, afterCommit, catalogue = ItemCatalogue }) {
+    const { before, candidate, familyEdit } = prepared;
+    thingMutationService.validateCandidate(candidate, { operation, existingThing: thing });
+    if (!familyEdit) {
+        assertCanonicalCandidate({ thing, candidate, catalogue, scaleBonuses });
+        return thingMutationService.commitUpdate(thing, prepared, { operation });
+    }
+    // Native replacement can retain a new archived definition. A rollback
+    // after replacement must undo that record as well as the live family edit.
+    const catalogueBefore = catalogue.captureTransactionalState();
+    const edit = catalogue.commitSingletonVariantEdit(thing, familyEdit);
+    const snapshot = value => {
+        const data = readRecord(value);
+        delete data.lastUpdated;
+        return data;
+    };
+    let committed;
+    try {
+        assertCanonicalCandidate({ thing, candidate, catalogue, scaleBonuses });
+        committed = thingMutationService.commitUpdate(thing, prepared, { operation });
+        afterCommit?.(committed);
+        return committed;
+    } catch (error) {
+        const live = snapshot(thing);
+        if (!committed && error.committedOperationId && thingMutationService.hasPendingUpdate(thing, prepared)) throw error;
+        try {
+            if (!committed && equal(live, snapshot(before))) {
+                catalogue.rollbackFamilyCommit([edit.family], [edit.before]);
+            } else {
+                try {
+                    thing.replaceStateFrom(require('./Thing.js').fromJSON(before, { register: false }),
+                        { preserveCreatedAt: true, restoreLastUpdated: true });
+                } finally {
+                    catalogue.restoreTransactionalState(catalogueBefore);
+                }
+            }
+        } catch (cause) {
+            throw new AggregateError([error, cause], 'Thing edit failed and rollback was incomplete.', { cause: error });
+        }
+        throw error;
+    }
+}
+
+function prepareSceneryConversion({ candidate, catalogue = ItemCatalogue, scaleBonuses }) {
+    const Thing = require('./Thing.js');
+    const source = readRecord(candidate);
+    const suppliedRarity = source.rarity || source.metadata?.rarity;
+    const rarity = suppliedRarity == null || !String(suppliedRarity).trim()
+        ? Thing.getDefaultRarityKey()
+        : Thing.getRarityDefinition(suppliedRarity)?.key;
+    if (!rarity) {
+        throw new Error(`thing.rarity ${JSON.stringify(suppliedRarity)} is unknown; select a configured rarity before converting this scenery.`);
+    }
+    const absoluteLevel = source.level;
+    const family = resolveFamily({ name: source.name, familyId: source.metadata?.itemFamilyId, catalogue });
+    const rawBonuses = source.metadata?.unscaledAttributeBonuses || source.unscaledAttributeBonuses || [];
+    if (!equal(scaleBonuses(rawBonuses, { level: absoluteLevel, rarity }), source.attributeBonuses || [])) {
+        throw new Error('thing.attributeBonuses cannot be preserved from its saved unscaled bonuses; resolve the bonus template before converting this scenery.');
+    }
+    const variant = {
+        ...catalogue.blueprintFrom(source, { normalizeGroupedNumbers: false }),
+        name: source.name, itemOrScenery: 'item', rarity, type: source.itemTypeDetail,
+        attributeBonuses: rawBonuses, unscaledAttributeBonuses: rawBonuses
+    };
+    if (source.flags) variant.flags = source.flags;
+    for (const field of ['thingType', 'itemTypeDetail', 'level', 'relativeLevel']) delete variant[field];
+    const proposal = {
+        name: source.name, minimumRarity: rarity, maximumRarity: rarity,
+        rarities: [rarity], variants: [variant],
+        ...(source.imageId ? { imageByRarity: { [rarity]: source.imageId } } : {})
+    };
+    const anchor = require('./ItemValueService.js').observedAnchor(source);
+    if (anchor) proposal.valueAnchors = { [rarity]: anchor };
+    catalogue.validateFamilyData(proposal, { requireId: false });
+    const fromFamily = from => Thing.fromJSON(materialize({
+        family: from, rarity, absoluteLevel, instance: source, scaleBonuses
+    }), { register: false });
+    const edited = fromFamily(proposal);
+    if (!family) return { candidate: edited, proposal };
+    if (!family.rarities.includes(rarity)) {
+        throw new Error(`thing.rarity ${JSON.stringify(rarity)} is missing from family ${JSON.stringify(family.name)}; choose an existing tier or a distinct name for this conversion.`);
+    }
+    const existing = fromFamily(family);
+    const observed = catalogue.blueprintFrom(edited);
+    const expected = catalogue.blueprintFrom(existing);
+    // A family may store a numerical value or weight as text in older saves.
+    for (const field of ['value', 'weight']) {
+        for (const blueprint of [observed, expected]) {
+            const value = blueprint[field];
+            if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) blueprint[field] = Number(value);
+        }
+    }
+    const differingField = Object.keys({ ...observed, ...expected }).find(field => !equal(observed[field], expected[field]));
+    if (differingField || !equal((edited.toJSON().flags || []).sort(), (existing.toJSON().flags || []).sort())) {
+        throw new Error(`thing.${differingField || 'flags'} conflicts with canonical family ${JSON.stringify(family.name)} at ${rarity}; choose a distinct name to preserve this scenery's design when converting it.`);
+    }
+    return { candidate: existing, proposal: null };
+}
+
+module.exports = {
+    resolveFamily, materialize, assertCanonicalCandidate, prepareCanonicalUpdate,
+    prepareDirectUpdate, commitDirectUpdate, prepareSceneryConversion
+};

@@ -72,7 +72,7 @@ function parseLocationThingsPlan(response, requirements = {}) {
         if (node.tagName !== 'item') throw new Error(`${label} must be an <item> child of <thingsPlan>.`);
         assertNoAttributes(node, label);
         assertNoBareText(node, label);
-        const fields = new Set(['name', 'itemOrScenery', 'rarity', 'count', 'relativeLevel', 'description']);
+        const fields = new Set(['name', 'itemOrScenery', 'rarity', 'count', 'relativeLevel', 'description', 'designIntent']);
         const values = {};
         for (const child of directElements(node)) {
             if (!fields.has(child.tagName)) throw new Error(`${label} has an unexpected or duplicate <${child.tagName}> field.`);
@@ -87,6 +87,8 @@ function parseLocationThingsPlan(response, requirements = {}) {
         }
         values.itemOrScenery = values.itemOrScenery.toLowerCase();
         if (values.itemOrScenery === 'item' && values.description) throw new Error(`${label}.description is not a portable roster field; omit it because the canonical family authors portable descriptions and mechanics. A brief description hint is allowed only for scenery.`);
+        if (requirements.requireDesignIntent && values.itemOrScenery === 'item' && !values.designIntent) throw new Error(`${label}.designIntent is required for a newly proposed portable design; briefly describe its form, use or distinguishing feature without full mechanics.`);
+        if (!values.designIntent) delete values.designIntent;
         const nameKey = values.name.normalize('NFC').toLowerCase();
         if (names.has(nameKey) && (names.get(nameKey) === 'scenery' || values.itemOrScenery === 'scenery')) {
             throw new Error(`${label}.name "${values.name}" conflicts with another scenery or portable entry; choose a distinct scenery name. Portable family names may repeat across variants.`);
@@ -171,7 +173,8 @@ function formatLocationThingsPlanXml(plan, rootName = 'approvedThingsPlan') {
     return `<${rootName}>${plan.map(entry => xmlValue('item', {
         name: entry.name, itemOrScenery: entry.itemOrScenery, rarity: entry.rarity,
         count: entry.count ?? 1, relativeLevel: entry.relativeLevel ?? 0,
-        ...(entry.description ? { descriptionHint: entry.description } : {})
+        ...(entry.description ? { descriptionHint: entry.description } : {}),
+        ...(entry.designIntent ? { designIntent: entry.designIntent } : {})
     })).join('')}</${rootName}>`;
 }
 

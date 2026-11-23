@@ -4,13 +4,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const Thing = require('../Thing.js');
+const Globals = require('../Globals.js');
+const oldConfig = Globals.config;
 const ItemCatalogue = require('../ItemCatalogue.js');
 const ThingMutationService = require('../ThingMutationService.js');
 const CanonicalItemFamilyService = require('../CanonicalItemFamilyService.js');
 const { validateHiddenDiscoveryPair } = require('../HiddenDiscovery.js');
 const rarity = Thing.getAllRarityDefinitions()[0].key;
 
-function routeFor(items) {
+function routeFor(items, mutationService = new ThingMutationService()) {
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
     const start = source.indexOf("        app.put('/api/things/:id',");
     const end = source.indexOf("        app.post('/api/things/:id/separate'", start);
@@ -18,10 +20,10 @@ function routeFor(items) {
     let handler;
     const context = { app: { put(_path, fn) { handler = fn; } }, things: items, Thing, ItemCatalogue, CanonicalItemFamilyService,
         withRewardGameplayOperation: handler => handler,
-        thingMutationService: new ThingMutationService(), validateHiddenDiscoveryPair,
-        extractThingBooleanFlagsFromPayload: () => ({}), getRegisteredThingPayloadFields: () => [],
+        thingMutationService: mutationService, validateHiddenDiscoveryPair,
+        extractThingBooleanFlagsFromPayload: payload => Object.hasOwn(payload, 'isHarvestable') ? { isHarvestable: payload.isHarvestable } : {}, getRegisteredThingPayloadFields: () => [],
         extractRegisteredThingPayloadFieldValues: () => ({ values: {}, shouldClearSlot: false }),
-        applyRegisteredThingPayloadFieldValues: () => {}, applyThingBooleanFlagsToInstance: () => {},
+        applyRegisteredThingPayloadFieldValues: () => {}, applyThingBooleanFlagsToInstance: (thing, flags) => { if (Object.hasOwn(flags, 'isHarvestable')) thing.isHarvestable = flags.isHarvestable; },
         shouldGenerateThingImage: () => false, scaleAttributeBonusesForItem: bonuses => bonuses, console };
     vm.createContext(context); vm.runInContext(source.slice(start, end), context);
     return async (id, body) => {
@@ -31,8 +33,8 @@ function routeFor(items) {
     };
 }
 
-test.beforeEach(() => { Thing.clear(); ItemCatalogue.clear(); });
-test.afterEach(() => { Thing.clear(); ItemCatalogue.clear(); });
+test.beforeEach(() => { Thing.clear(); ItemCatalogue.clear(); Globals.config = { formulas: { items: { value: 'base_price * (5 + level) / (5 + base_level)' } } }; });
+test.afterEach(() => { Thing.clear(); ItemCatalogue.clear(); Globals.config = oldConfig; });
 
 test('native PUT rejects late invalid edits and intrinsic legacy mutations before changing live item or catalogue', async () => {
     const thing = new Thing({ id: 'put_item', name: 'Old Lantern', description: 'An old lantern.', thingType: 'item', rarity, level: 1, count: 2, metadata: { ownerId: 'player' } });
@@ -61,7 +63,7 @@ test('native PUT rematerializes rarity and level and rejects same-name intrinsic
     const tiers = Thing.getAllRarityDefinitions().slice(0, 2).map(entry => entry.key);
     const variants = tiers.map((rarityKey, index) => ({ name: 'Test Device', rarity: rarityKey, itemOrScenery: 'item', description: `Design ${index}`, unscaledAttributeBonuses: [{ attribute: 'strength', bonus: index + 1 }] }));
     const [family] = ItemCatalogue.commitFamilies([{ name: 'Test Device', minimumRarity: tiers[0], maximumRarity: tiers[1], rarities: tiers, variants }]);
-    const data = CanonicalItemFamilyService.materialize({ family, rarity: tiers[0], absoluteLevel: 1, instance: { id: 'bound_put', count: 1, metadata: { ownerId: 'player' } }, scaleBonuses: bonuses => bonuses });
+    const data = CanonicalItemFamilyService.materialize({ family, rarity: tiers[0], absoluteLevel: 1, instance: { id: 'bound_put', count: 2, metadata: { ownerId: 'player' } }, scaleBonuses: bonuses => bonuses });
     const thing = Thing.fromJSON(data); const items = new Map([[thing.id, thing]]), call = routeFor(items);
     const before = thing.toJSON(), catalogue = ItemCatalogue.toJSON();
     const bad = await call(thing.id, { description: 'Forged new mechanics' });
@@ -73,4 +75,131 @@ test('native PUT rematerializes rarity and level and rejects same-name intrinsic
     assert.equal(thing.description, 'Design 1'); assert.equal(thing.metadata.itemFamilyId, family.id);
     assert.deepEqual(thing.attributeBonuses, [{ attribute: 'strength', bonus: 2 }]);
     assert.equal(thing.metadata.ownerId, 'player');
+});
+
+function observedScenery(overrides = {}) {
+    return new Thing({
+        id: 'scenery_lamp', name: 'Observed Lamp', description: 'A brass lamp.',
+        thingType: 'scenery', rarity: 'Rare', level: 11, count: 9,
+        imageId: 'lamp-image', metadata: { locationId: 'room_1', value: 125 },
+        attributeBonuses: [{ attribute: 'strength', bonus: 2 }],
+        unscaledAttributeBonuses: [{ attribute: 'strength', bonus: 2 }],
+        ...overrides
+    });
+}
+
+test('PUT converts observed scenery into a canonical item family without losing its instance state', async () => {
+    const thing = observedScenery();
+    const before = thing.toJSON();
+    const response = await routeFor(new Map([[thing.id, thing]]))(thing.id, { thingType: 'item' });
+    assert.equal(response.status, 200, response.body.error);
+    assert.equal(thing.thingType, 'item');
+    assert.equal(thing.name, before.name);
+    assert.equal(thing.rarity, 'rare');
+    assert.equal(thing.level, 11);
+    assert.equal(thing.count, 9);
+    assert.equal(thing.imageId, 'lamp-image');
+    assert.equal(thing.metadata.locationId, 'room_1');
+    assert.equal(thing.metadata.value, 125);
+    assert.deepEqual(thing.attributeBonuses, before.attributeBonuses);
+    const family = ItemCatalogue.getFamilyById(thing.metadata.itemFamilyId);
+    assert.ok(family);
+    assert.equal(family.name, thing.name);
+    assert.deepEqual(family.rarities, ['rare']);
+    assert.deepEqual(family.valueAnchors.rare, { basePrice: 125, baseLevel: 11 });
+});
+
+test('PUT binds compatible scenery to an existing family and rejects an incompatible name collision atomically', async () => {
+    const thing = observedScenery();
+    const [family] = ItemCatalogue.commitFamilies([{ name: thing.name, minimumRarity: 'rare', maximumRarity: 'rare', rarities: ['rare'], valueAnchors: { rare: { basePrice: 125, baseLevel: 11 } }, imageByRarity: { rare: 'lamp-image' }, variants: [{ name: thing.name, description: thing.description, value: 125, rarity: 'rare', itemOrScenery: 'item', unscaledAttributeBonuses: [{ attribute: 'strength', bonus: 2 }] }] }]);
+    const call = routeFor(new Map([[thing.id, thing]]));
+    const response = await call(thing.id, { thingType: 'item' });
+    assert.equal(response.status, 200, response.body.error);
+    assert.equal(thing.metadata.itemFamilyId, family.id);
+    assert.equal(ItemCatalogue.getFamilies().length, 1);
+
+    const conflict = observedScenery({ id: 'other_lamp', description: 'A different design.' });
+    const conflictBefore = conflict.toJSON(), catalogueBefore = ItemCatalogue.toJSON();
+    const rejected = await routeFor(new Map([[conflict.id, conflict]]))(conflict.id, { thingType: 'item' });
+    assert.equal(rejected.status, 400);
+    assert.deepEqual(conflict.toJSON(), conflictBefore);
+    assert.deepEqual(ItemCatalogue.toJSON(), catalogueBefore);
+});
+
+test('PUT rolls back a proposed family when the item commit fails', async () => {
+    const thing = observedScenery();
+    const before = thing.toJSON(), catalogueBefore = ItemCatalogue.toJSON();
+    const mutationService = new ThingMutationService();
+    mutationService.commitUpdate = () => { throw new Error('injected commit rejection'); };
+    const result = await routeFor(new Map([[thing.id, thing]]), mutationService)(thing.id, { thingType: 'item' });
+    assert.equal(result.status, 400);
+    assert.match(result.body.error, /injected commit rejection/);
+    assert.deepEqual(thing.toJSON(), before);
+    assert.deepEqual(ItemCatalogue.toJSON(), catalogueBefore);
+});
+
+
+test('PUT converts scenery with the observed API metadata and string price', async () => {
+    const thing = observedScenery({ id: 'observed_shape', itemTypeDetail: null,
+        metadata: { locationId: 'room_1', itemType: 'scenery', value: '250' }, isSalvageable: true,
+        attributeBonuses: [], unscaledAttributeBonuses: [] });
+    const response = await routeFor(new Map([[thing.id, thing]]))(thing.id, { thingType: 'item' });
+    assert.equal(response.status, 200, response.body.error);
+    assert.equal(thing.thingType, 'item');
+    assert.equal(thing.metadata.locationId, 'room_1');
+    assert.equal(Number(thing.metadata.value), 250);
+    assert.equal(thing.isSalvageable, true);
+    assert.ok(ItemCatalogue.getFamilyById(thing.metadata.itemFamilyId));
+});
+
+
+test('PUT edits a singleton canonical tier in place with combined rarity, level and harvestability', async () => {
+    const tiers = Thing.getAllRarityDefinitions().slice(0, 2).map(entry => entry.key);
+    const variants = tiers.map((rarityKey, index) => ({ name: 'Singleton Device', rarity: rarityKey, itemOrScenery: 'item', description: `Design ${index}`, value: 20 + index, unscaledAttributeBonuses: [] }));
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Singleton Device', minimumRarity: tiers[0], maximumRarity: tiers[1], rarities: tiers, variants,
+        imageByRarity: { [tiers[0]]: 'art-a', [tiers[1]]: 'art-b' }, valueAnchors: { [tiers[0]]: { basePrice: 20, baseLevel: 1 }, [tiers[1]]: { basePrice: 21, baseLevel: 1 } } }]);
+    const beforeFamily = structuredClone(family);
+    const data = CanonicalItemFamilyService.materialize({ family, rarity: tiers[0], absoluteLevel: 1,
+        instance: { id: 'singleton_put', count: 1, metadata: { ownerId: 'player' } }, scaleBonuses: bonuses => bonuses });
+    const thing = Thing.fromJSON(data), call = routeFor(new Map([[thing.id, thing]]));
+    const beforeThing = thing.toJSON(), beforeCatalogue = ItemCatalogue.toJSON();
+    const invalid = await call(thing.id, { rarity: tiers[1], level: 3, isHarvestable: true, shortDescription: 42 });
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(thing.toJSON(), beforeThing); assert.deepEqual(ItemCatalogue.toJSON(), beforeCatalogue);
+    const result = await call(thing.id, { rarity: tiers[1], level: 3, isHarvestable: true });
+    assert.equal(result.status, 200, result.body.error);
+    assert.equal(thing.id, 'singleton_put'); assert.equal(thing.metadata.itemFamilyId, family.id);
+    assert.equal(thing.rarity, tiers[1]); assert.equal(thing.level, 3); assert.equal(thing.isHarvestable, true);
+    assert.equal(thing.description, 'Design 1'); assert.equal(thing.metadata.value, 28);
+    const updated = ItemCatalogue.getFamilyById(family.id);
+    assert.deepEqual(updated.imageByRarity, beforeFamily.imageByRarity);
+    assert.deepEqual(updated.valueAnchors, beforeFamily.valueAnchors);
+    assert.deepEqual(updated.variants.find(variant => variant.rarity === tiers[0]), beforeFamily.variants.find(variant => variant.rarity === tiers[0]));
+    const future = CanonicalItemFamilyService.materialize({ family: updated, rarity: tiers[1], absoluteLevel: 3,
+        instance: { id: 'future', count: 1, metadata: {} }, scaleBonuses: bonuses => bonuses });
+    assert.equal(future.isHarvestable, true); assert.equal(future.metadata.itemFamilyId, family.id);
+});
+
+test('singleton family and Thing remain unchanged if direct edit commit fails', async () => {
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Rollback Lantern', minimumRarity: rarity, maximumRarity: rarity, rarities: [rarity],
+        variants: [{ name: 'Rollback Lantern', rarity, itemOrScenery: 'item', description: 'A lamp.', unscaledAttributeBonuses: [] }] }]);
+    const data = CanonicalItemFamilyService.materialize({ family, rarity, absoluteLevel: 1, instance: { id: 'rollback_singleton', count: 1, metadata: {} }, scaleBonuses: bonuses => bonuses });
+    const thing = Thing.fromJSON(data), before = thing.toJSON(), catalogueBefore = ItemCatalogue.toJSON();
+    const mutation = new ThingMutationService();
+    mutation.commitUpdate = () => { throw new Error('injected singleton commit failure'); };
+    const response = await routeFor(new Map([[thing.id, thing]]), mutation)(thing.id, { isHarvestable: true });
+    assert.equal(response.status, 400); assert.match(response.body.error, /injected singleton commit failure/);
+    assert.deepEqual(thing.toJSON(), before); assert.deepEqual(ItemCatalogue.toJSON(), catalogueBefore);
+});
+
+test('PUT retains the distinct-family guard when another instance shares the family', async () => {
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Shared Lantern', minimumRarity: rarity, maximumRarity: rarity, rarities: [rarity],
+        variants: [{ name: 'Shared Lantern', rarity, itemOrScenery: 'item', description: 'A lamp.', unscaledAttributeBonuses: [] }] }]);
+    const make = id => Thing.fromJSON(CanonicalItemFamilyService.materialize({ family, rarity, absoluteLevel: 1,
+        instance: { id, count: 1, metadata: {} }, scaleBonuses: bonuses => bonuses }));
+    const first = make('shared_1'), second = make('shared_2');
+    const before = first.toJSON(), catalogueBefore = ItemCatalogue.toJSON();
+    const response = await routeFor(new Map([[first.id, first], [second.id, second]]))(first.id, { isHarvestable: true });
+    assert.equal(response.status, 400); assert.match(response.body.error, /canonicalBase|distinct|family/i);
+    assert.deepEqual(first.toJSON(), before); assert.deepEqual(ItemCatalogue.toJSON(), catalogueBefore);
 });

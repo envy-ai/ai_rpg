@@ -20,6 +20,23 @@ The owner validates known projection paths and value types. Unknown fields and u
 
 See the [operative frozen-context plan](../superpowers/plans/2026-11-16-frozen-base-context-append-only-updates.md) for projection, readiness, lifecycle and transport requirements.
 
+The `item-details` notification carries up to ten distinct family IDs selected
+for the active player action. The native projection resolves them against the
+turn's frozen visible holder records and appends one `<expandedItemDetails>`
+occurrence. Empty selections require no journal text. [ActionItemDetails](ActionItemDetails.md)
+describes the selection and scope.
+
 `ContextEntityReadiness` coordinates requested native generation cohorts. Failed required initialization discards unpublished readiness. If initialization succeeded but final scope projection or append fails, it retains the committed cohort/operation and completed handles; `retryPending()` retries publication only, and the base-context entrypoint invokes it before another dependent prompt. Errors preserve their cause and identify committed entities. Direct installed-entity publication keeps its latest receipt weakly by canonical entity so its caller can replay the same notification without inventing another completion handle. Runtime reset clears pending derived state. This notification recovery never reruns a generator or rolls back its accepted entities.
+
+The private `createCompletionHandle` options can mark a native world entity as
+`knownAbsentBefore`. The turn owner passes that fact to the projection for the
+matching `entity-ready` change only. Native changes staged with the handle
+still use their own before-state captures.
+
+`isCompletionPublished(handle)` reads the existing private handle state and
+rejects unknown or foreign-runtime handles. Native Thing retirement uses it to
+remove only unpublished dead births; a published operation retains its exact
+notification identity for duplicate replay after cleanup failure. This does not
+redirect entity IDs or relax scope validation.
 
 Turn/scene summaries, history rollover and generated short descriptions are representation changes rather than new facts. Summary-only setters do not publish them; component coverage compares original source descriptions/technique identities where native rendering uses summaries, so an unrelated refresh cannot smuggle a summary-only change into the journal. When a precommit-captured canonical source edit leaves its current concise wording unchanged, the native adapter retains an epoch-local marker. A later summary setter may then publish the newly visible wording for that accepted source edit exactly once. The next admitted base captures the new concise representation and clears that marker.

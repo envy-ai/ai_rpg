@@ -19,6 +19,7 @@ const ClineBridgeClient = require('./ClineBridgeClient.js');
 const KimiBridgeClient = require('./KimiBridgeClient.js');
 const LlamaCppRouterClient = require('./LlamaCppRouterClient.js');
 const { resolveImageGenerationHandoff, resolveStrataCacheGuard } = require('./ImageGenerationHandoff.js');
+const { trackAdamantPromptProgress } = require('./AdamantPromptProgress.js');
 const StrataImageContextCache = require('./StrataImageContextCache.js');
 const { resolveStrataRuntimeConfiguration } = require('./StrataRuntime.js');
 const { getPlayerActionToolDefinitions } = require('./ChatToolPolicy.js');
@@ -1983,14 +1984,17 @@ class LLMClient {
         resolveStrataCacheGuard(aiConfig);
         const value = aiConfig?.shared_prefix_cache;
         if (value === undefined || value === null) return null;
+        const localProvider = aiConfig.local_llm_provider;
+        if ((localProvider === 'adamant' && value.provider === 'strata')
+            || (localProvider === 'strata' && value.provider === 'adamant')) return null;
         if (!LLMClient.#isPlainObject(value)
             || Object.keys(value).some(key => key !== 'provider' && key !== 'endpoint' && key !== 'prime_base_context')
             || (value.prime_base_context !== undefined && typeof value.prime_base_context !== 'boolean')
-            || value.provider !== 'strata'
+            || !['strata', 'adamant'].includes(value.provider)
             || typeof value.endpoint !== 'string'
             || !value.endpoint.trim()) {
             throw LLMClient.#configurationError(
-                'AI shared_prefix_cache must be null or { provider: "strata", endpoint: "<Strata chat endpoint>", prime_base_context?: boolean }.'
+                'AI shared_prefix_cache must be null or { provider: "strata" or "adamant", endpoint: "<chat endpoint>", prime_base_context?: boolean }.'
             );
         }
         let url;
@@ -2011,7 +2015,8 @@ class LLMClient {
                 'AI shared_prefix_cache.endpoint must match the effective AI endpoint; clear or update it in endpoint overrides.'
             );
         }
-        return { provider: 'strata', endpoint, primeBaseContext: value.prime_base_context !== false };
+        return { provider: value.provider, endpoint,
+            primeBaseContext: value.provider === 'strata' && value.prime_base_context !== false };
     }
 
     // Strata resumes a recurrent-state model only from checkpoints: the pinned
@@ -3248,8 +3253,10 @@ class LLMClient {
     }
 
     static #isTrackedStrataAttempt(attemptRuntime) {
-        if (!attemptRuntime || LLMClient.#isCliBridgeBackend(attemptRuntime.backend)) return false;
+        if (!attemptRuntime || attemptRuntime.adamantSlotsEndpoint
+            || LLMClient.#isCliBridgeBackend(attemptRuntime.backend)) return false;
         const capability = LLMClient.resolveSharedPrefixCacheConfiguration(attemptRuntime.aiConfig);
+        if (capability?.provider === 'adamant') return false;
         return capability?.endpoint === attemptRuntime.resolvedEndpoint
             || LLMClient.#heldStrataSession?.endpoint === attemptRuntime.resolvedEndpoint
             || LLMClient.#lastCanonicalStrataSession?.endpoint === attemptRuntime.resolvedEndpoint;
@@ -3276,15 +3283,30 @@ class LLMClient {
     static #markStrataTransportStarted(attemptRuntime, recoveryOwner) {
         if (LLMClient.#isTrackedStrataAttempt(attemptRuntime)) {
             const canonicalIdentity = LLMClient.#canonicalStrataIdentity(attemptRuntime);
+            const runtimeContext = Globals.getTurnPromptContext();
             LLMClient.#heldStrataSession = {
                 kind: 'unknown', endpoint: attemptRuntime.resolvedEndpoint,
                 model: attemptRuntime.resolvedModel,
                 recoveryOwner,
                 recoveryScope: LLMClient.#protectedStrataWorkflowContext.getStore(),
-                runtimeGeneration: canonicalIdentity?.runtimeGeneration ?? null,
-                compatibility: canonicalIdentity
-                    ? LLMClient.#strataTransportCompatibility(attemptRuntime) : null
+                runtimeContext,
+                canonical: Boolean(canonicalIdentity),
+                runtimeGeneration: canonicalIdentity?.runtimeGeneration ?? runtimeContext?.runtimeGeneration ?? null,
+                compatibility: LLMClient.#strataTransportCompatibility(attemptRuntime),
+                intentionalContinuation: false
             };
+        }
+    }
+
+    static #markStrataControlledContinuation(recoveryOwner) {
+        const held = LLMClient.#heldStrataSession;
+        const scope = LLMClient.#protectedStrataWorkflowContext.getStore();
+        if (held.kind === 'unknown' && scope?.active
+            && held.recoveryOwner === recoveryOwner && held.recoveryScope === scope) {
+            // This receipt belongs only to a validated native continuation. The
+            // next real dispatch replaces it, so a later failed transport does
+            // not inherit permission to resume an ambiguous held session.
+            held.intentionalContinuation = true;
         }
     }
 
@@ -3375,104 +3397,127 @@ class LLMClient {
         if (held.canonical) LLMClient.#lastCanonicalStrataSession = held;
     }
 
-    static async #admitProtectedStrataAttempt(attemptRuntime, signal, recoveryOwner) {
-        const scope = LLMClient.#protectedStrataWorkflowContext.getStore();
-        if (!scope?.active || scope.release || LLMClient.#isCliBridgeBackend(attemptRuntime.backend)) return;
-        const held = LLMClient.#heldStrataSession;
-        const endpoint = attemptRuntime.resolvedEndpoint;
-        const canonicalIdentity = LLMClient.#canonicalStrataIdentity(attemptRuntime);
-        const compatibleBase = Boolean(canonicalIdentity);
-        const compatibility = LLMClient.#strataTransportCompatibility(attemptRuntime);
-        const strata = LLMClient.resolveSharedPrefixCacheConfiguration(attemptRuntime.aiConfig);
-        const knownEndpoint = held.endpoint || LLMClient.#lastCanonicalStrataSession?.endpoint;
-        if (held.kind === 'held' && held.canonical
-            && (held.model !== attemptRuntime.resolvedModel || held.endpoint !== endpoint)
-            && LLMClient.resolveUnloadModelOnSwitch()) {
-            LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'model or endpoint switch',
-                'A model or endpoint switch could displace the protected Strata session; native restoration requires the original owned model to remain loaded.');
-            return;
-        }
-        if ((endpoint !== strata?.endpoint && endpoint !== knownEndpoint)
-            || (held.kind === 'cold' && compatibleBase)
-            || (held.kind === 'held' && held.canonical && compatibleBase
-            && held.endpoint === endpoint && held.model === attemptRuntime.resolvedModel
-            && held.runtimeGeneration === canonicalIdentity.runtimeGeneration
-            && held.compatibility === compatibility)) return;
-        if (held.kind === 'held' && held.endpoint !== endpoint) {
-            // Independent endpoints leave Strata's held session alone. Switching
-            // a managed model/instance is handled only by its own explicit owner.
-            if (LLMClient.resolveUnloadModelOnSwitch()) {
-                LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'model switch',
-                    'Cannot preserve the protected Strata canonical session across this model switch.');
-            }
-            return;
-        }
-        if (held.kind === 'held' && held.canonical && held.model !== attemptRuntime.resolvedModel) {
-            LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'loaded model switch',
-                'Cannot protect the canonical Strata session while changing its loaded model.');
-            return;
-        }
-        if (held.kind === 'unknown') {
-            // A live token correction deliberately aborts its own HTTP stream.
-            // That same completion may resume its canonical base without a
-            // cache diagnostic. Other requests abandon the ambiguous receipt;
-            // a successful transport establishes fresh held provenance.
-            if (held.recoveryOwner === recoveryOwner && held.recoveryScope === scope
-                && canonicalIdentity && held.runtimeGeneration === canonicalIdentity.runtimeGeneration
-                && held.endpoint === endpoint && held.model === attemptRuntime.resolvedModel
-                && held.compatibility === compatibility) return;
-            LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'failed transport',
-                'Strata held-session provenance is unknown after a failed transport; continuing without preserving its cached session.');
-            return;
-        }
-        if (held.kind === 'held' && !held.canonical && LLMClient.#lastCanonicalStrataSession) {
-            LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'canonical session displaced',
-                'Strata canonical session was displaced before a protected workflow could save it.');
-            return;
-        }
-        if (held.kind === 'held' && held.canonical) {
-            const target = held.cacheTarget;
-            let targetEndpointMatches = false;
-            if (typeof target?.endpoint === 'string') {
-                try { targetEndpointMatches = LLMClient.resolveChatEndpoint(target.endpoint) === held.endpoint; }
-                catch (_) { /* An unparseable captured target has no proven cache provenance. */ }
-            }
-            const usableTarget = target && targetEndpointMatches
-                && target.model === held.model
-                && typeof target.contextCacheDirectory === 'string' && path.isAbsolute(target.contextCacheDirectory)
-                && typeof target.ensureRuntimeReady === 'function';
-            if (!usableTarget) {
-                LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'no verified managed elastic cache target',
-                    'Protected Strata session has no captured managed elastic cache target for its canonical endpoint/model.');
-                return;
-            }
-        }
-        // Acquire after the prompt's native queue permit and before any model
-        // switching or HTTP transport. The owner remains active through retries.
+    static async #admitProtectedStrataAttempt(attemptRuntime, signal, recoveryOwner,
+        { requiresExclusive = false } = {}) {
         const inheritedExclusive = LLMClient.hasExclusiveModelLifecycle();
-        const release = inheritedExclusive
-            ? () => {}
-            : await LLMClient.#modelLifecycleGate.acquireExclusive({ signal });
-        scope.release = release;
-        if (!inheritedExclusive) LLMClient.#exclusiveModelLifecycleContext.getStore().active = true;
+        let exclusive = inheritedExclusive || requiresExclusive;
+        let release = inheritedExclusive ? null : (exclusive
+            ? await LLMClient.#modelLifecycleGate.acquireExclusive({ signal })
+            : await LLMClient.#modelLifecycleGate.acquireShared({ signal }));
         try {
-            if (held.kind === 'held' && held.canonical) {
-                scope.cache = new StrataImageContextCache({ ...held.cacheTarget });
-                const snapshot = await scope.cache.save();
-                if (snapshot.saved) scope.savedSession = held;
-                else {
-                    LLMClient.#heldStrataSession = { kind: 'cold' };
-                    LLMClient.#lastCanonicalStrataSession = null;
+            while (true) {
+                const scope = LLMClient.#protectedStrataWorkflowContext.getStore();
+                if (!scope?.active || scope.cache?.hasSavedSnapshot || attemptRuntime.adamantSlotsEndpoint
+                    || LLMClient.#isCliBridgeBackend(attemptRuntime.backend)) return release;
+                const strata = LLMClient.resolveSharedPrefixCacheConfiguration(attemptRuntime.aiConfig);
+                if (strata?.provider === 'adamant') return release;
+                const held = LLMClient.#heldStrataSession;
+                const endpoint = attemptRuntime.resolvedEndpoint;
+                const canonicalIdentity = LLMClient.#canonicalStrataIdentity(attemptRuntime);
+                const compatibleBase = Boolean(canonicalIdentity);
+                const compatibility = LLMClient.#strataTransportCompatibility(attemptRuntime);
+                const knownEndpoint = held.endpoint || LLMClient.#lastCanonicalStrataSession?.endpoint;
+                if (held.kind === 'held' && held.canonical
+                    && (held.model !== attemptRuntime.resolvedModel || held.endpoint !== endpoint)
+                    && LLMClient.resolveUnloadModelOnSwitch()) {
+                    LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'model or endpoint switch',
+                        'A model or endpoint switch could displace the protected Strata session; native restoration requires the original owned model to remain loaded.');
+                    return release;
                 }
+                if ((endpoint !== strata?.endpoint && endpoint !== knownEndpoint)
+                    || (held.kind === 'cold' && compatibleBase)
+                    || (held.kind === 'held' && held.canonical && compatibleBase
+                    && held.endpoint === endpoint && held.model === attemptRuntime.resolvedModel
+                    && held.runtimeGeneration === canonicalIdentity.runtimeGeneration
+                    && held.compatibility === compatibility)) return release;
+                if (held.kind === 'held' && held.endpoint !== endpoint) {
+                    // Independent endpoints leave Strata's held session alone. Switching
+                    // a managed model/instance is handled only by its own explicit owner.
+                    if (LLMClient.resolveUnloadModelOnSwitch()) {
+                        LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'model switch',
+                            'Cannot preserve the protected Strata canonical session across this model switch.');
+                    }
+                    return release;
+                }
+                if (held.kind === 'held' && held.canonical && held.model !== attemptRuntime.resolvedModel) {
+                    LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'loaded model switch',
+                        'Cannot protect the canonical Strata session while changing its loaded model.');
+                    return release;
+                }
+                if (held.kind === 'unknown') {
+                    // A validated native continuation may resume its own partial
+                    // canonical or no-base conversation. Owner identity alone
+                    // never admits a retry after an actual failed transport.
+                    const runtimeContext = Globals.getTurnPromptContext();
+                    if (held.intentionalContinuation === true
+                        && held.recoveryOwner === recoveryOwner && held.recoveryScope === scope
+                        && held.runtimeContext === runtimeContext
+                        && held.canonical === compatibleBase
+                        && held.runtimeGeneration === (canonicalIdentity?.runtimeGeneration ?? runtimeContext?.runtimeGeneration ?? null)
+                        && held.endpoint === endpoint && held.model === attemptRuntime.resolvedModel
+                        && held.compatibility === compatibility) return release;
+                    LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'failed transport',
+                        'Strata held-session provenance is unknown after a failed transport; continuing without preserving its cached session.');
+                    return release;
+                }
+                if (held.kind === 'held' && !held.canonical && LLMClient.#lastCanonicalStrataSession) {
+                    LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'canonical session displaced',
+                        'Strata canonical session was displaced before a protected workflow could save it.');
+                    return release;
+                }
+                if (held.kind === 'held' && held.canonical) {
+                    const target = held.cacheTarget;
+                    let targetEndpointMatches = false;
+                    if (typeof target?.endpoint === 'string') {
+                        try { targetEndpointMatches = LLMClient.resolveChatEndpoint(target.endpoint) === held.endpoint; }
+                        catch (_) { /* An unparseable captured target has no proven cache provenance. */ }
+                    }
+                    const usableTarget = target && targetEndpointMatches
+                        && target.model === held.model
+                        && typeof target.contextCacheDirectory === 'string' && path.isAbsolute(target.contextCacheDirectory)
+                        && typeof target.ensureRuntimeReady === 'function';
+                    if (!usableTarget) {
+                        LLMClient.#handleStrataProvenanceFailure(attemptRuntime.aiConfig, 'no verified managed elastic cache target',
+                            'Protected Strata session has no captured managed elastic cache target for its canonical endpoint/model.');
+                        return release;
+                    }
+                }
+                if (!exclusive) {
+                    // Never inspect provenance while another protected owner is
+                    // restoring it. Upgrade without retaining a reader lease,
+                    // then reread the held session after exclusive admission.
+                    release();
+                    release = null;
+                    release = await LLMClient.#modelLifecycleGate.acquireExclusive({ signal });
+                    exclusive = true;
+                    continue;
+                }
+                // Transfer this native admission to the bounded workflow. An
+                // already retained scope may still need its first snapshot if a
+                // canonical child completed after the workflow began cold.
+                if (!scope.release) {
+                    scope.release = release || (() => {});
+                    release = null;
+                    if (!inheritedExclusive) LLMClient.#exclusiveModelLifecycleContext.getStore().active = true;
+                }
+                try {
+                    if (held.kind === 'held' && held.canonical) {
+                        scope.cache = new StrataImageContextCache({ ...held.cacheTarget });
+                        const snapshot = await scope.cache.save();
+                        if (snapshot.saved) scope.savedSession = held;
+                        else {
+                            LLMClient.#heldStrataSession = { kind: 'cold' };
+                            LLMClient.#lastCanonicalStrataSession = null;
+                        }
+                    }
+                } catch (error) {
+                    if (!StrataImageContextCache.isRecoverableError(error)) throw error;
+                    LLMClient.recoverStrataCacheFailure(error, { phase: 'save' });
+                }
+                return release;
             }
         } catch (error) {
-            if (StrataImageContextCache.isRecoverableError(error)) {
-                LLMClient.recoverStrataCacheFailure(error, { phase: 'save' });
-                return;
-            }
-            if (!inheritedExclusive) LLMClient.#exclusiveModelLifecycleContext.getStore().active = false;
-            scope.release = null;
-            release();
+            release?.();
             throw error;
         }
     }
@@ -6121,6 +6166,10 @@ class LLMClient {
         } catch (error) {
             throw new Error(`Failed to clone AI configuration: ${error.message}`);
         }
+        // Adamant releases VRAM on the root GPU regardless of which model writes the image prompt.
+        if (aiConfig.image_generation_handoff?.provider === 'adamant') {
+            delete aiConfig.image_generation_handoff;
+        }
 
         const { overrides, profiles } = LLMClient.#resolveAiModelOverrides(metadataLabel, globalConfig);
         let overrideCustomArgs;
@@ -6181,7 +6230,7 @@ class LLMClient {
         const resolved = LLMClient.#resolveEffectiveAiConfiguration(metadataLabel, Globals?.config);
         const aiConfig = resolved.aiConfig;
         const handoff = resolveImageGenerationHandoff(aiConfig);
-        if (!handoff) throw new Error(`Strata image handoff is not enabled for prompt label "${metadataLabel}".`);
+        if (handoff?.provider !== 'strata') throw new Error(`Strata image handoff is not enabled for prompt label "${metadataLabel}".`);
         const model = typeof aiConfig.model === 'string' ? aiConfig.model.trim() : '';
         if (!model) throw new Error('Strata image handoff requires a configured AI model.');
         const target = await LLMClient.#buildOpenAICompatibleManagementTarget({
@@ -6203,6 +6252,15 @@ class LLMClient {
             };
         }
         return { ...target, minFreeVramMiB: handoff.min_free_vram_mib, handoffMode: handoff.mode, ...cache };
+    }
+
+    static async resolveAdamantManagementTarget(configOverride = Globals?.config) {
+        const aiConfig = configOverride?.ai;
+        const model = typeof aiConfig?.model === 'string' ? aiConfig.model.trim() : '';
+        if (!model) throw new Error('Adamant model management requires a configured AI model.');
+        return LLMClient.#buildOpenAICompatibleManagementTarget({
+            aiConfig, model, managementLabel: 'Adamant model management'
+        });
     }
 
     static async resolveRouterPreloadTarget(configOverride = Globals?.config) {
@@ -6626,10 +6684,24 @@ class LLMClient {
         return '';
     }
 
-    static #configureContextProgress(payload, { backend, aiConfig, endpoint, configurationSources }) {
+    static #matchesRootChatRoute(endpoint) {
+        const configured = Globals?.config?.ai?.endpoint;
+        return typeof configured === 'string' && Boolean(configured.trim())
+            && LLMClient.resolveChatEndpoint(configured) === endpoint;
+    }
+
+    static #configureContextProgress(payload, { backend, aiConfig, endpoint, configurationSources, adamantSlotsEndpoint }) {
         if (backend !== 'openai_compatible' || payload.stream !== true) {
             delete payload.return_progress;
             return false;
+        }
+        if (adamantSlotsEndpoint) {
+            if (payload.return_progress !== undefined && typeof payload.return_progress !== 'boolean') {
+                throw new TypeError('AI custom_args.return_progress must be true or false for context progress.');
+            }
+            const enabled = payload.return_progress !== false;
+            delete payload.return_progress;
+            return enabled;
         }
         const capabilityKinds = [
             config => typeof config?.local_startup_script_path === 'string' && Boolean(config.local_startup_script_path.trim()),
@@ -6638,10 +6710,9 @@ class LLMClient {
             config => config?.shared_prefix_cache?.provider === 'strata',
             config => config?.unload_during_image_generation === true
         ];
-        const rootEndpoint = Globals?.config?.ai?.endpoint;
-        const knownRouterRoute = Globals?.config?.unload_model_on_switch === true
-            && typeof rootEndpoint === 'string' && LLMClient.resolveChatEndpoint(rootEndpoint) === endpoint;
-        const managedRoute = knownRouterRoute || configurationSources.some(({ config: source, endpoint: sourceEndpoint }) => {
+        const knownRootRoute = (Globals?.config?.unload_model_on_switch === true
+            || aiConfig?.local_llm_provider === 'strata') && LLMClient.#matchesRootChatRoute(endpoint);
+        const managedRoute = knownRootRoute || configurationSources.some(({ config: source, endpoint: sourceEndpoint }) => {
             if (!source || typeof source !== 'object') return false;
             return capabilityKinds.some((identifies, index) => {
                 if (!identifies(source) || !identifies(aiConfig)) return false;
@@ -8143,9 +8214,23 @@ class LLMClient {
                 const resolvedEndpoint = isCliBridgeBackend
                     ? null
                     : LLMClient.resolveChatEndpoint(endpoint || aiConfig.endpoint);
+                const adamantSlotsEndpoint = resolvedBackend === 'openai_compatible'
+                    && aiConfig.local_llm_provider === 'adamant' && LLMClient.#matchesRootChatRoute(resolvedEndpoint)
+                    ? new URL('../../slots', resolvedEndpoint).href
+                    : null;
+                if (adamantSlotsEndpoint) {
+                    delete payload.thinking;
+                    if (aiConfig.reasoning === false) {
+                        const template = payload.chat_template_kwargs;
+                        if (template != null && !LLMClient.#isPlainObject(template)) {
+                            throw LLMClient.#configurationError('Adamant chat_template_kwargs must be an object.');
+                        }
+                        payload.chat_template_kwargs = { ...template, enable_thinking: false };
+                    }
+                }
                 const contextProgressEnabled = LLMClient.#configureContextProgress(payload, {
                     backend: resolvedBackend, aiConfig, endpoint: resolvedEndpoint,
-                    configurationSources: contextProgressConfigurations
+                    configurationSources: contextProgressConfigurations, adamantSlotsEndpoint
                 });
                 payload = LLMClient.applySharedPrefixCachePolicy(payload, {
                     aiConfig,
@@ -8270,6 +8355,7 @@ class LLMClient {
                     aiConfig,
                     effectiveBaseContext: baseContext,
                     contextProgressEnabled,
+                    adamantSlotsEndpoint,
                     bridgeConfig: null,
                     payload,
                     requestMessages,
@@ -8354,6 +8440,8 @@ class LLMClient {
                 let attemptAllModelsSemaphorePermit = null;
                 let attemptModelLifecycleRelease = null;
                 let attemptRuntime = null;
+                let adamantProgress = null;
+                let refreshAdamantStartTimeout = null;
                 let payload = null;
                 let requestMessages = messages;
                 let resolvedPrefill = null;
@@ -8602,15 +8690,12 @@ class LLMClient {
                         const unloadModelOnSwitch = LLMClient.resolveUnloadModelOnSwitch();
                         const managesLocalModel = attemptRuntime.aiConfig
                             ?.terminate_during_image_generation === true;
-                        await LLMClient.#admitProtectedStrataAttempt(attemptRuntime, controller.signal, strataTransportRecoveryOwner);
-                        // A retained no-base/image workflow already owns the exclusive
-                        // lifecycle lease. Its awaited child completions join that lease;
-                        // reacquiring either mode here would deadlock behind itself.
-                        attemptModelLifecycleRelease = LLMClient.hasExclusiveModelLifecycle()
-                            ? null
-                            : (unloadModelOnSwitch || managesLocalModel
-                                ? await LLMClient.#modelLifecycleGate.acquireExclusive({ signal: controller.signal })
-                                : await LLMClient.#modelLifecycleGate.acquireShared({ signal: controller.signal }));
+                        // Admission returns the ordinary per-attempt lease, or
+                        // transfers exclusive ownership to a protected workflow.
+                        // Provenance checks and dispatch share that same lease.
+                        attemptModelLifecycleRelease = await LLMClient.#admitProtectedStrataAttempt(
+                            attemptRuntime, controller.signal, strataTransportRecoveryOwner,
+                            { requiresExclusive: unloadModelOnSwitch || managesLocalModel });
                         LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                         if (LLMClient.#managedLocalLlmGuard) {
                             await LLMClient.#managedLocalLlmGuard({ attemptRuntime, signal: controller.signal });
@@ -8824,12 +8909,40 @@ class LLMClient {
                                     LLMClient.#broadcastProgress(false, { force: true });
                                 }
                             }
+                            if (attemptRuntime.adamantSlotsEndpoint) {
+                                refreshAdamantStartTimeout = resetStartTimer;
+                                adamantProgress = trackAdamantPromptProgress({
+                                    endpoint: attemptRuntime.adamantSlotsEndpoint,
+                                    model: resolvedModel,
+                                    headers: axiosOptions.headers,
+                                    signal: controller.signal,
+                                    enabled: attemptRuntime.contextProgressEnabled,
+                                    onProgress: progress => {
+                                        LLMClient.#trackStreamContextProgress(streamTrackerId, progress);
+                                        if (progress.processed > 0) refreshAdamantStartTimeout();
+                                    },
+                                    onUnavailable: () => {
+                                        const entry = LLMClient.#streamProgress.active.get(streamTrackerId);
+                                        if (entry?.contextProgress) {
+                                            entry.contextProgress = null;
+                                            entry.contextProgressFraction = null;
+                                            LLMClient.#renderStreamProgress();
+                                        }
+                                    },
+                                    onError: error => console.warn('Adamant prefill progress unavailable:', error.stack)
+                                });
+                                await adamantProgress.prepare();
+                                LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+                            }
                             resetStartTimer();
                             // Any request on this endpoint replaces Strata's live session.
                             LLMClient.recordSharedPrefixRequestSent(sharedPrefixPrime);
                             markTransportStarted(Boolean(payload.stream));
-                            response = await axios.post(resolvedEndpoint, payload, axiosOptions);
+                            const pendingResponse = axios.post(resolvedEndpoint, payload, axiosOptions);
+                            adamantProgress?.start();
+                            response = await pendingResponse;
                             if (!payload.stream) {
+                                adamantProgress?.finish();
                                 completionObservation.observeResponse(response?.data);
                                 if ((response.status === undefined || response.status < 400)
                                     && LLMClient.#hasGeneratedOutput(response?.data?.choices?.[0]?.message, resolvedPrefill)) {
@@ -8851,6 +8964,7 @@ class LLMClient {
                         // On any 5xx response, wait waitAfterError seconds and then retry
                         if (!LLMClient.#isCliBridgeBackend(resolvedBackend)
                             && (response.status == 429 || (response.status >= 500 && response.status < 600))) {
+                            adamantProgress?.finish();
                             errorLog(`Server error from LLM (status ${response.status}) on attempt ${attempt + 1}.`);
                             const retryWaitSeconds = response.status == 429
                                 ? waitAfterRateLimitErrorSeconds
@@ -8914,6 +9028,7 @@ class LLMClient {
 
                         const finishStream = async () => {
                             if (settled) return;
+                            adamantProgress?.stop();
                             clear();
                             if (inspectTerminalTokens && !streamTerminalInspected && !liveSchemaCompletion) {
                                 streamTerminalInspected = true;
@@ -8929,6 +9044,7 @@ class LLMClient {
                                 }
                             }
                             settled = true;
+                            adamantProgress?.finish();
                             clear();
                             removeStreamListeners();
                             LLMClient.#trackStreamEnd(streamId);
@@ -8956,6 +9072,7 @@ class LLMClient {
                                 return;
                             }
                             settled = true;
+                            adamantProgress?.finish();
                             clear();
                             removeStreamListeners();
                             LLMClient.#trackStreamEnd(streamId);
@@ -9066,7 +9183,8 @@ class LLMClient {
                                     continue;
                                 }
 
-                                if (attemptRuntime.contextProgressEnabled && !streamGeneratedOutputStarted
+                                if (attemptRuntime.contextProgressEnabled && !attemptRuntime.adamantSlotsEndpoint
+                                    && !streamGeneratedOutputStarted
                                     && Object.prototype.hasOwnProperty.call(parsed || {}, 'prompt_progress')) {
                                     LLMClient.#trackStreamContextProgress(streamId, parsed.prompt_progress);
                                     if (parsed.prompt_progress.cache !== undefined) {
@@ -9081,6 +9199,7 @@ class LLMClient {
                                 const delta = LLMClient.#extractTextContent(deltaPayload?.content);
                                 if ((delta || deltaPayload?.tool_calls?.length) && !Object.hasOwn(firstChoice?.logprobs || {}, 'terminal')) streamTerminal = null;
                                 if (LLMClient.#hasGeneratedOutput(deltaPayload, '', { streaming: true })) {
+                                    if (!streamGeneratedOutputStarted) adamantProgress?.stop();
                                     streamGeneratedOutputStarted = true;
                                     LLMClient.#trackStreamGeneratedOutput(streamId, streamContinueTimeoutMs);
                                     resetTimer(streamContinueTimeoutMs);
@@ -9223,6 +9342,9 @@ class LLMClient {
                         response.data.on('data', handleData);
                         response.data.on('end', handleEnd);
                         response.data.on('error', handleError);
+                        if (adamantProgress) {
+                            refreshAdamantStartTimeout = () => resetTimer(streamStartTimeoutMs);
+                        }
                         if (!settled) {
                             resetTimer(streamStartTimeoutMs);
                         }
@@ -9465,6 +9587,8 @@ class LLMClient {
                                 `Token-chunked live completion accepted ${liveTokenRecords.length} tokens; `
                                 + 'continuing from assistant prefill.'
                             );
+                            LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+                            LLMClient.#markStrataControlledContinuation(strataTransportRecoveryOwner);
                             attemptOutcome = 'continuation';
                             continue;
                         }
@@ -9738,6 +9862,7 @@ class LLMClient {
                     break;
 
                 } catch (error) {
+                    adamantProgress?.finish();
                     completionObservation.transportFinished();
                     if (!LLMClient.#isCliBridgeBackend(resolvedBackend)) {
                         completionObservation.observeResponse(error?.response?.data);
@@ -9822,6 +9947,8 @@ class LLMClient {
                             + `from prompt "${normalizedMetadataLabel}" and requested "continue" `
                             + `(${xmlRepetitionContinuations}/${activeXmlRepetitionFix.maxContinuations}).`
                         );
+                        LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+                        LLMClient.#markStrataControlledContinuation(strataTransportRecoveryOwner);
                         continue;
                     }
                     if (error?.isLiveStreamBranchCorrection) {
@@ -9860,6 +9987,8 @@ class LLMClient {
                         });
                         livePrefillOverride = nextPrefill;
                         liveDisableTools = decision.disableTools === true || liveDisableTools;
+                        LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+                        LLMClient.#markStrataControlledContinuation(strataTransportRecoveryOwner);
                         attemptOutcome = 'retry';
                         log(
                             `Live stream correction rewound to response offset ${decision.rewindOffset} `
@@ -9978,6 +10107,8 @@ class LLMClient {
                                 message: fallbackMessage
                             }));
                         }
+                        LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+                        LLMClient.#markStrataControlledContinuation(strataTransportRecoveryOwner);
                         retryAttemptAtFront = true;
                         attemptOutcome = 'retry';
                         continue;
@@ -10126,6 +10257,10 @@ class LLMClient {
                         previousFailedValidationResponse = undefined;
                     }
                     if (willRetryAttempt) {
+                        if (error?.isResponseValidationError === true || error?.isToolCallPolicyError === true) {
+                            LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+                            LLMClient.#markStrataControlledContinuation(strataTransportRecoveryOwner);
+                        }
                         resetLiveAttemptBudget();
                         retryAttemptAtFront = true;
                         attemptOutcome = 'retry';
@@ -10141,6 +10276,7 @@ class LLMClient {
                         return '';
                     }
                 } finally {
+                    adamantProgress?.finish();
                     completionObservation.finishAttempt({ outcome: attemptOutcome });
                     if (streamTrackerId && payload?.stream === false
                         && !LLMClient.#isCliBridgeBackend(resolvedBackend)

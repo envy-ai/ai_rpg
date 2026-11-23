@@ -162,6 +162,7 @@ Notes:
 - `causeStatusEffect` is treated as a compatibility payload and mapped internally when provided.
 - All edits, including metadata, charge, status and registered fields, are applied to a detached native Thing first. The mutation service and canonical family gate validate the complete candidate before one registered-object commit; a late rejection leaves every original field unchanged.
 - Same-name intrinsic edits must match the canonical level/rarity design; use a distinct family name for a different permanent design. Instance state retains its native compatibility rules. Family errors include the offending field and corrective guidance.
+- Changing scenery to an item automatically registers its current design as a canonical family at that rarity, or binds it to a compatible existing tier. The conversion keeps the same Thing and placement. See [ThingMutationService](../classes/ThingMutationService.md).
 - Registered Thing fields are written through the detached candidate's `setExtensionField(...)` when available.
 - Registered Thing fields with `clearThingSlotWhenPresent` clear `slot` when they are provided with a meaningful value.
 

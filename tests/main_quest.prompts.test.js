@@ -5,15 +5,35 @@ const nunjucks = require('nunjucks');
 
 const MainQuest = require('../MainQuest.js');
 const Service = require('../MainQuestService.js');
+const ScheduledEvent = require('../ScheduledEvent.js');
+const { createScheduledEventScheduler } = require('../scheduled_event_runtime.js');
 
 const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts')), { autoescape: false });
 
+const regions = [
+    { id: 'region_harbor', name: 'Harbor', locationIds: ['loc_docks'] },
+    { id: 'region_ironroot_settlement', name: 'Ironroot Settlement', locationIds: [] },
+    { id: 'region_filtration_plant_interior', name: 'Filtration Plant Interior', locationIds: ['loc_main_pump_bay'] }
+];
+const locations = [
+    { id: 'loc_docks', name: 'Docks', regionId: 'region_harbor' },
+    { id: 'loc_main_pump_bay', name: 'Main Pump Bay', regionId: 'region_filtration_plant_interior' }
+];
+const { resolveTarget } = createScheduledEventScheduler({
+    Region: { get: id => regions.find(region => region.id === id), getAll: () => regions },
+    Location: { get: id => locations.find(location => location.id === id), getAll: () => locations },
+    ScheduledEvent
+});
 const resolvers = {
     findNpcByName: name => ({ Vey: { id: 'char_vey', name: 'Vey', isNPC: true }, Ghost: { id: 'char_ghost', name: 'Ghost', isDead: true } })[name] || null,
-    findFactionByName: name => (name === 'Ashen Guild' ? { id: 'faction_ashen', name: 'Ashen Guild' } : null)
+    findFactionByName: name => (name === 'Ashen Guild' ? { id: 'faction_ashen', name: 'Ashen Guild' } : null),
+    resolveDeadlineTarget: resolveTarget
 };
 
 test.afterEach(() => MainQuest.clear());
+
+const deadlineXml = (region, location, duration = '7 days') =>
+    `<deadline><in>${duration}</in><event>Impeller housing failure</event><region>${region}</region><location>${location}</location></deadline>`;
 
 const stageXml = n => Array.from({ length: n }, (_, index) =>
     `<stage><title>S${index + 1}</title><outline>O${index + 1}</outline><exitCondition>E${index + 1}</exitCondition></stage>`).join('');
@@ -43,6 +63,12 @@ test('generate parser validates counts, names and auto mode', () => {
     assert.throws(() => Service.parseGenerateResponse(generateXml({
         pressure: '<pressure><deadline><in>soon</in><event>x</event><region>r</region><location>l</location></deadline></pressure>'
     }), ctx), /not a valid duration/);
+    assert.throws(() => Service.parseGenerateResponse(generateXml({
+        pressure: `<pressure>${deadlineXml('Harbor', 'Docks', '0')}</pressure>`
+    }), ctx), /positive duration/);
+    assert.throws(() => Service.parseGenerateResponse(generateXml({
+        pressure: '<pressure><deadline><location>Docks</location></deadline></pressure>'
+    }), ctx), /Supply all four fields or omit the deadline/);
     const noPressure = Service.parseGenerateResponse(generateXml({
         pressure: '<pressure><deadline><in>soon</in><event>x</event></deadline></pressure>'
     }), { ...ctx, pressureEnabled: false });
@@ -70,6 +96,10 @@ test('stage parser requires next-stage detail only when a stage follows and chec
     assert.equal(parsed.quest.giver, 'Vey');
     assert.throws(() => Service.parseStageResponse(`<mainQuestStage>${detail('currentStage')}<quest><summary>x</summary></quest></mainQuestStage>`, ctx), /needs <nextStage>/);
     assert.throws(() => Service.parseStageResponse(`<mainQuestStage>${detail('currentStage')}${detail('nextStage')}<roleBindings><binding><role>traitor</role><type>npc</type><name>Vey</name></binding></roleBindings><quest><summary>x</summary></quest></mainQuestStage>`, ctx), /not a role of this main quest/);
+    assert.throws(() => Service.parseStageResponse(`<mainQuestStage>${detail('currentStage')}${detail('nextStage')}
+<prose>A bell tolls.</prose><quest><summary>Find the bells.</summary></quest>
+<pressure>${deadlineXml('Ironroot Settlement', 'Main Pump Bay')}</pressure></mainQuestStage>`, ctx),
+    /Location "Main Pump Bay" is not in region "Ironroot Settlement"/);
 });
 
 test('check parser enforces the final-stage rule, replan counts and ending ids', () => {
@@ -77,6 +107,9 @@ test('check parser enforces the final-stage rule, replan counts and ending ids',
     const ctx = { mainQuest, resolvers, pressureEnabled: true };
     const none = Service.parseCheckResponse('<mainQuestCheck><progress>none</progress></mainQuestCheck>', ctx);
     assert.equal(none.progress, 'none');
+    assert.throws(() => Service.parseCheckResponse(`<mainQuestCheck><progress>none</progress>
+<pressure>${deadlineXml('Unknown Region', 'Main Pump Bay')}</pressure></mainQuestCheck>`, ctx),
+    /No region matches "Unknown Region".*omit the deadline/);
     assert.throws(() => Service.parseCheckResponse('<mainQuestCheck><progress>stage-complete</progress></mainQuestCheck>', ctx), /<stageOutcome> is required/);
     assert.throws(() => Service.parseCheckResponse(`<mainQuestCheck><progress>none</progress><replan><stages>${stageXml(1)}</stages></replan></mainQuestCheck>`, ctx), /exactly 2 stages/);
     const replanned = Service.parseCheckResponse(`<mainQuestCheck><progress>none</progress><replan><stages>${stageXml(2)}</stages></replan></mainQuestCheck>`, ctx);
@@ -143,7 +176,7 @@ test('prompt templates render main quest state, block and tasks', () => {
     assert.match(wrapup, /has ended: Silenced\./);
 });
 
-async function runTinyBrainProgram(programTemplateName, variables, responses, sectionContext) {
+async function runTinyBrainProgram(programTemplateName, variables, responses, sectionContext, retryAttempts = 0) {
     const { TinyBrainPromptExtension, TinyBrainPromptRunner } = require('../TinyBrainPromptRunner.js');
     const promptEnv = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts'), { noCache: true }), { autoescape: false });
     promptEnv.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
@@ -155,7 +188,7 @@ async function runTinyBrainProgram(programTemplateName, variables, responses, se
     const runner = new TinyBrainPromptRunner({
         promptEnv,
         parseXMLTemplate: program => ({ systemPrompt: 'system', generationPrompt: program }),
-        retryAttempts: 0,
+        retryAttempts,
         toolDefinitions: [],
         metadataLabel: 'main_quest_test',
         logPrefix: 'main_quest_test',
@@ -215,6 +248,32 @@ test('TinyBrain check program branches on progress and replan answers', async ()
     ], ctx);
     assert.deepEqual(ended.seen, ['main_quest_section:progress', 'main_quest_section:updates', 'main_quest_section:ending', 'main_quest_section:pressure']);
     assert.deepEqual(Service.parseCheckResponse(ended.result.aiResponse, ctx).ending, { endingId: null, description: 'A truce.' });
+});
+
+test('TinyBrain check retries only the pressure checkpoint when a region is given as the deadline location', async () => {
+    const mainQuest = activeQuest();
+    const ctx = { mainQuest, resolvers, pressureEnabled: true };
+    const { result, seen, capturedMessages } = await runTinyBrainProgram('_includes/main-quest-check.tinybrain.njk', {
+        mainQuestFull: Service.buildFullPromptView(mainQuest), mainQuestCheckReason: 'stage-quest-completed',
+        mainQuestPressureEnabled: true
+    }, [
+        '<mainQuestProgress><progress>stage-complete</progress><stageOutcome>Installed the seal.</stageOutcome></mainQuestProgress>',
+        '<mainQuestUpdates><newLockedFacts><fact>The seal is installed.</fact></newLockedFacts></mainQuestUpdates>',
+        'no',
+        `<mainQuestPressure>${deadlineXml('Ironroot Settlement', 'Filtration Plant Interior')}</mainQuestPressure>`,
+        `<mainQuestPressure>${deadlineXml('region_filtration_plant_interior', 'loc_main_pump_bay')}</mainQuestPressure>`
+    ], ctx, 1);
+
+    assert.deepEqual(seen, [
+        'main_quest_section:progress', 'main_quest_section:updates', 'yes_no',
+        'main_quest_section:pressure', 'main_quest_section:pressure'
+    ]);
+    assert.match(capturedMessages.join('\n'), /No location matches "Filtration Plant Interior".*omit the deadline/);
+    const parsed = Service.parseCheckResponse(result.aiResponse, ctx);
+    assert.equal(parsed.progress, 'stage-complete');
+    assert.deepEqual(parsed.newLockedFacts, ['The seal is installed.']);
+    assert.equal(parsed.pressure.deadline.location, 'loc_main_pump_bay');
+    assert.equal(ScheduledEvent.getAll().length, 0, 'validating a deadline never schedules it');
 });
 
 test('prominence rises with turns since progress', () => {

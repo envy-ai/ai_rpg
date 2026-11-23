@@ -954,6 +954,108 @@ test('TinyBrain resolution batch reports an ignored disabled technique and conti
     });
 });
 
+test('TinyBrain plan settles insufficient mana through native preview and execution and continues', async () => {
+    await withTechniqueWorld(async ({ player }) => {
+        const fs = require('node:fs');
+        const prompt = require('../TechniquePrompt.js');
+        const { createPlayerTechniqueSession } = require('../PlayerTechniqueIntent.js');
+        const definition = addDefinition('tiny-insufficient-mana', mechanics({
+            costs: [{ resource: 'need', needId: 'mana', direction: 'decrease', amount: 130 }],
+            check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' },
+            effects: [{ id: 'heal', kind: 'healing', amount: 2 }]
+        }));
+        learn(player, definition.id);
+        player.setNeedBarValue('mana', 90);
+        const before = player.health;
+        const session = createPlayerTechniqueSession({ resolveActor: () => player });
+        const xml = `<resolutionPlan><technique><actor>${player.name}</actor><intent>Cast.</intent><techniqueId>${definition.id}</techniqueId><targets><targetId>${player.id}</targetId></targets></technique><check><type>unopposed</type><actor>${player.name}</actor><intent>Observe.</intent><skill>Athletics</skill><difficulty>Easy</difficulty></check></resolutionPlan>`;
+        const actions = session.parsePlan(xml, { checkpointId: 1 }).value;
+        const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
+        const executorStart = source.indexOf('        async function executeTechniqueOperation(');
+        const executorEnd = source.indexOf('        async function resolveTechniqueBeforeNarration(', executorStart);
+        const validationStart = source.indexOf('                const validatePlannedResolution = action => {');
+        const validationEnd = source.indexOf('                const requestOptions = {', validationStart);
+        assert.ok(executorStart >= 0 && executorEnd > executorStart && validationStart >= 0 && validationEnd > validationStart);
+        let rolls = 0;
+        const validatePreview = () => {};
+        const nativeExecute = new Function('TechniqueService', 'resolveTechniqueActor', 'resolveTechniqueAttemptIdentity', 'ignoredTechniqueInvocation', 'receiptInvocation', 'withTechniqueDestinationContext', 'assertTechniqueTarget', 'prepareTechniqueCheck', 'prepareTechniqueTeleportDestinations', 'validateTechniquePreviewReferences', `${source.slice(executorStart, executorEnd)}; return executeTechniqueOperation;`)(
+            TechniqueService, () => player, prompt.resolveTechniqueAttemptIdentity, prompt.ignoredTechniqueInvocation, prompt.receiptInvocation, value => value,
+            () => {}, () => { rolls++; throw new Error('Insufficient mana must not roll'); }, options => TechniqueService.preview(options), validatePreview
+        );
+        const validate = new Function('TechniqueService', 'resolveTechniqueActor', 'resolveTechniqueAttemptIdentity', 'techniqueTurnId', 'validatePlayerActionResolutionReferences', 'resolveChatToolActor', 'resolveSkillDefinition', 'resolveActorAttributeKey', 'assertActorCanInitiateAttack', 'playerTechniqueSession', 'assertTechniqueTarget', 'validateTechniquePreviewReferences', `${source.slice(validationStart, validationEnd)}; return validatePlannedResolution;`)(
+            TechniqueService, () => player, prompt.resolveTechniqueAttemptIdentity, 'tiny-mana-turn', () => {}, () => player, () => ({}), () => 'Strength', () => {}, session, () => {}, validatePreview
+        );
+        const state = createResolutionPlanExecutionState('tiny-mana-run');
+        const options = { state, checkpointId: 'first', validateAction: validate, executeAction: async call => {
+            if (call.functionName !== 'useTechnique') return { content: 'Observation completed.', metadata: {} };
+            const result = await nativeExecute(call.argumentsObject, { operationId: call.id, turnId: 'tiny-mana-turn', assessDamageEffectiveness: async () => [] });
+            session.commit(call.techniqueAttemptKey);
+            return result;
+        } };
+        const result = await executePlayerActionResolutionPlan(actions, options);
+        session.assertComplete();
+        assert.equal(result.invocations.length, 2);
+        assert.equal(result.invocations[0].metadata.techniqueReceipt.failure.kind, 'insufficient_resources');
+        assert.match(result.invocations[1].content, /Observation completed/);
+        assert.match(formatPlayerActionResolutionResults(result.invocations), /insufficient_resources[\s\S]*Observation completed/);
+        assert.equal(player.getNeedBarValue('mana'), 90);
+        assert.equal(player.health, before);
+        assert.equal(rolls, 0);
+        assert.equal(TechniqueService.getReceiptsForTurn('tiny-mana-turn').length, 1);
+        const replay = await executePlayerActionResolutionPlan(actions, options);
+        assert.deepEqual(replay.invocations, result.invocations);
+        assert.equal(TechniqueService.getReceiptsForTurn('tiny-mana-turn').length, 1);
+    }, { includeMana: true });
+});
+
+test('TinyBrain plan corrects a dead-target technique to rejection and continues its ordered suffix', async () => {
+    await withTechniqueWorld(async ({ player, target }) => {
+        const prompt = require('../TechniquePrompt.js');
+        const { createPlayerTechniqueSession } = require('../PlayerTechniqueIntent.js');
+        const definition = addDefinition('tiny-reject-target', mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' },
+            costs: [{ resource: 'health', amount: 1 }], effects: [{ id: 'strike', kind: 'damage', amount: 2, damageMode: 'technique' }] }));
+        learn(player, definition.id);
+        target.isDead = true; target.setHealth(0);
+        const health = player.health, known = JSON.stringify(player.techniques);
+        const session = createPlayerTechniqueSession({ resolveActor: name => [player, target].find(actor => actor.name === name || actor.id === name) });
+        const check = `<check><type>unopposed</type><actor>${player.name}</actor><intent>Observe.</intent><skill>Athletics</skill><difficulty>Easy</difficulty></check>`;
+        const initial = session.parsePlan(`<resolutionPlan><technique><actor>${player.name}</actor><intent>Strike.</intent><techniqueId>${definition.id}</techniqueId><targets><targetId>${target.id}</targetId></targets></technique>${check}</resolutionPlan>`, { checkpointId: 1 }).value;
+        const source = require('node:fs').readFileSync(require.resolve('../api.js'), 'utf8');
+        const executorStart = source.indexOf('        async function executeTechniqueOperation('), executorEnd = source.indexOf('        async function resolveTechniqueBeforeNarration(', executorStart);
+        const validationStart = source.indexOf('                const validatePlannedResolution = action => {'), validationEnd = source.indexOf('                const requestOptions = {', validationStart);
+        const nativeExecute = new Function('TechniqueService', 'resolveTechniqueActor', 'resolveTechniqueAttemptIdentity', 'ignoredTechniqueInvocation', 'receiptInvocation', 'withTechniqueDestinationContext', 'assertTechniqueTarget', 'prepareTechniqueCheck', 'prepareTechniqueTeleportDestinations', 'validateTechniquePreviewReferences', `${source.slice(executorStart, executorEnd)}; return executeTechniqueOperation;`)(
+            TechniqueService, () => player, prompt.resolveTechniqueAttemptIdentity, prompt.ignoredTechniqueInvocation, prompt.receiptInvocation, value => value,
+            () => {}, () => { throw new Error('Must not roll'); }, options => TechniqueService.preview(options), () => {});
+        const validate = new Function('TechniqueService', 'resolveTechniqueActor', 'resolveTechniqueAttemptIdentity', 'techniqueTurnId', 'validatePlayerActionResolutionReferences', 'resolveChatToolActor', 'resolveSkillDefinition', 'resolveActorAttributeKey', 'assertActorCanInitiateAttack', 'playerTechniqueSession', 'assertTechniqueTarget', 'validateTechniquePreviewReferences', `${source.slice(validationStart, validationEnd)}; return validatePlannedResolution;`)(
+            TechniqueService, () => player, prompt.resolveTechniqueAttemptIdentity, 'tiny-reject-turn', () => {}, () => player, () => ({}), () => 'Strength', () => {}, session, () => {}, () => {});
+        const state = createResolutionPlanExecutionState('tiny-reject-run');
+        const options = { state, checkpointId: 'first', validateAction: validate, executeAction: async call => {
+            if (call.functionName !== 'useTechnique') return { content: 'Observation completed.', metadata: {} };
+            if (call.argumentsObject.reject === true) {
+                const result = session.rejectionResult(call.techniqueAttemptKey, call.id);
+                session.commit(call.techniqueAttemptKey);
+                return result;
+            }
+            const result = await nativeExecute(call.argumentsObject, { operationId: call.id, turnId: 'tiny-reject-turn' });
+            session.commit(call.techniqueAttemptKey);
+            return result;
+        } };
+        await assert.rejects(executePlayerActionResolutionPlan(initial, options), /dead/i);
+        assert.throws(() => session.parsePlan('<resolutionPlan><technique><reject>true</reject><reason>invented</reason></technique></resolutionPlan>', { checkpointId: 1 }));
+        const corrected = session.parsePlan(`<resolutionPlan><technique><reject>true</reject></technique>${check}</resolutionPlan>`, { checkpointId: 1 }).value;
+        const result = await executePlayerActionResolutionPlan(corrected, options);
+        session.assertComplete();
+        assert.equal(result.invocations[0].metadata.rejected, true);
+        assert.match(result.invocations[0].content, /dead/i);
+        assert.match(result.invocations[1].content, /Observation completed/);
+        assert.equal(TechniqueService.getReceiptsForTurn('tiny-reject-turn').length, 0);
+        assert.equal(player.health, health);
+        assert.equal(target.health, 0);
+        assert.equal(JSON.stringify(player.techniques), known);
+        assert.deepEqual((await executePlayerActionResolutionPlan(corrected, options)).invocations, result.invocations);
+    });
+});
+
 test('ordered technique plan assesses each command after earlier committed effects and does not replay committed prefix on failure', async () => {
     await withTechniqueWorld(async ({ player, target }) => {
         const heal = addDefinition('technique-plan-target-heal', mechanics({ target: 'single', effects: [{ id: 'heal', kind: 'healing', amount: 3 }] }));

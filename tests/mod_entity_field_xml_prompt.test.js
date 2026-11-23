@@ -51,8 +51,11 @@ function loadParseThingsXml() {
         getDefaultRarityLabel: () => 'Common'
     };
     vm.createContext(context);
+    const normalizerStart = source.indexOf('function normalizeRegisteredThingFieldValue(');
+    const normalizerEnd = source.indexOf('\nfunction getThingExtensionFieldInputsFromSource(', normalizerStart);
+    assert.ok(normalizerStart >= 0 && normalizerEnd > normalizerStart);
     vm.runInContext(
-        `${source.slice(start, end)}
+        `${source.slice(normalizerStart, normalizerEnd)}\n${source.slice(start, end)}
 this.parseThingsXml = parseThingsXml;`,
         context
     );
@@ -490,5 +493,76 @@ test('thing XML parser accepts only the registered nested module-slot structure'
     } finally {
         Globals.modExtensionRegistry = previousRegistry;
         Globals.config = previousConfig;
+    }
+});
+
+test('bundled module slot XML infers only a sole configured type and persists its canonical ID', async () => {
+    const Thing = require('../Thing.js');
+    const registry = new ModExtensionRegistry();
+    const loader = new ModLoader(path.join(__dirname, '..'), { config: { mods: { modules: { enabled: true } } } });
+    let types = [{ id: 'core', label: 'Core' }];
+    const scope = loader.createModScope('modules', path.join(__dirname, '..', 'mods', 'modules'), {
+        modExtensionRegistry: registry, getCurrentPlayer: () => null,
+        currentSetting: { getModSetting: (_namespace, key) => key === 'slotTypes' ? types : undefined }
+    }, { mod: {}, modConfig: {} });
+    require('../mods/modules/mod.js').register(scope);
+    const previousRegistry = Globals.modExtensionRegistry, previousConfig = Globals.config;
+    Globals.modExtensionRegistry = registry; Globals.config = { ...(previousConfig || {}), strictXMLParsing: false };
+    const xml = content => `<items><item><name>Socketed Carbine</name><description>A socketed carbine.</description><itemOrScenery>item</itemOrScenery><type>weapon</type><slot>hand</slot>${content}</item></items>`;
+    try {
+        const parse = loadParseThingsXml();
+        for (const slot of ['<moduleSlot/>', '<moduleSlot><type/></moduleSlot>', '<moduleSlot><type></type></moduleSlot>', '<moduleSlot><type>  </type></moduleSlot>', '<moduleSlot><type>core</type></moduleSlot>']) {
+            const [parsed] = await parse(xml(`<moduleSlots>${slot}</moduleSlots>`));
+            assert.deepEqual(JSON.parse(JSON.stringify(parsed.moduleSlots)), [{ type: 'core' }]);
+            const persisted = Thing.fromJSON(parsed, { register: false }).toJSON();
+            assert.deepEqual(persisted.moduleSlots, [{ type: 'core' }]);
+            assert.ok(!persisted.moduleType);
+        }
+        const [plain] = await parse(xml('<moduleSlots/>'));
+        assert.deepEqual(JSON.parse(JSON.stringify(plain.moduleSlots)), []);
+        assert.ok(!plain.moduleType);
+        for (const value of ['unknown', 'edge']) await assert.rejects(parse(xml(`<moduleSlots><moduleSlot><type>${value}</type></moduleSlot></moduleSlots>`)), error => /moduleSlots\[0\]\.type/i.test(error.message) && /core/i.test(error.message));
+        types = [{ id: 'core', label: 'Core' }, { id: 'edge', label: 'Edge' }];
+        await assert.rejects(parse(xml('<moduleSlots><moduleSlot/></moduleSlots>')), error => /moduleSlots\[0\]\.type/i.test(error.message) && /core/i.test(error.message) && /edge/i.test(error.message));
+        const [explicit] = await parse(xml('<moduleSlots><moduleSlot><type>edge</type></moduleSlot></moduleSlots>'));
+        assert.equal(explicit.moduleSlots[0].type, 'edge');
+        for (const slots of [[{}], [{ type: 'unknown' }], [null], ['malformed']]) {
+            const raw = structuredClone(slots);
+            const legacy = Thing.fromJSON({ name: 'Legacy socket', description: 'A legacy item.', thingType: 'item', slot: 'hand', moduleSlots: slots }, { register: false });
+            assert.deepEqual(legacy.toJSON().moduleSlots, raw);
+            assert.deepEqual(slots, raw);
+            assert.throws(() => registry.validateEntity('thing', legacy), /moduleSlots|module slot/i);
+        }
+    } finally { Globals.modExtensionRegistry = previousRegistry; Globals.config = previousConfig; Thing.clear(); }
+});
+
+test('registered field normalizers receive detached input and their result must keep the registered type', () => {
+    const Thing = require('../Thing.js');
+    const registry = new ModExtensionRegistry(), previous = Globals.modExtensionRegistry;
+    registry.registerEntityField({ modName: 'fixture', entityType: 'thing', fieldName: 'normalizedSlots', type: 'array',
+        normalizeValue: value => { value.push('normalized'); return value; } });
+    registry.registerEntityField({ modName: 'fixture', entityType: 'thing', fieldName: 'invalidSlots', type: 'array',
+        normalizeValue: () => ({ invalid: true }) });
+    Globals.modExtensionRegistry = registry;
+    try {
+        const original = ['source'];
+        const candidate = Thing.fromJSON({ name: 'Fixture', description: 'Fixture item.', thingType: 'item', normalizedSlots: original }, { register: false });
+        assert.deepEqual(original, ['source']);
+        assert.deepEqual(candidate.toJSON().normalizedSlots, ['source', 'normalized']);
+        assert.throws(() => Thing.fromJSON({ name: 'Broken', description: 'Broken item.', thingType: 'item', invalidSlots: [] }, { register: false }), /invalidSlots.*array/i);
+    } finally { Globals.modExtensionRegistry = previous; Thing.clear(); }
+});
+
+test('fresh item and scenery parsing requires a nonblank short description while manual imports remain optional', async () => {
+    const parse = loadParseThingsXml();
+    const xml = (kind, short) => `<items><item><name>Fresh ${kind}</name><description>A newly generated ${kind}.</description><itemOrScenery>${kind}</itemOrScenery>${short}</item></items>`;
+    for (const kind of ['item', 'scenery']) {
+        for (const blank of ['', '<shortDescription/>', '<shortDescription></shortDescription>', '<shortDescription> \n </shortDescription>']) {
+            await assert.rejects(parse(xml(kind, blank), { strictXml: true, requireShortDescription: true }), /shortDescription/i);
+        }
+        const [valid] = await parse(xml(kind, '<shortDescription>A compact description.</shortDescription>'), { strictXml: true, requireShortDescription: true });
+        assert.equal(valid.shortDescription, 'A compact description.');
+        const [manual] = await parse(xml(kind, ''), { strictXml: true });
+        assert.ok(!manual.shortDescription);
     }
 });

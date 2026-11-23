@@ -1,18 +1,31 @@
 'use strict';
 
+const { appliedStatusRows } = require('./applied_status_markdown.js');
+
 const key = value => String(value ?? '').trim().normalize('NFC').toLowerCase();
-const listEntryNames = { statusEffects: 'effect', attributeBonuses: 'bonus',
+const listEntryNames = { attributeBonuses: 'bonus',
     causeStatusEffects: 'effect', causeStatusEffectsOnTarget: 'effect',
     causeStatusEffectsOnEquipper: 'effect', techniqueGrants: 'grant', installedModuleIds: 'itemId' };
-const fields = ['equippedSlot', 'chargePool', 'ammoType', 'statusEffects', 'attributeBonuses',
+const fields = ['equippedSlot', 'chargePool', 'ammoType', 'attributeBonuses',
     'causeStatusEffects', 'causeStatusEffectsOnTarget', 'causeStatusEffectsOnEquipper',
     'techniqueGrants', 'weight', 'properties', 'isScenery', 'isVehicle', 'isContainer',
     'requiresCheckToOpen', 'hiddenFromPlayer', 'discoveryDifficulty', 'installedModuleIds',
     'itemFamilyId', 'familyId'];
+const isInstalled = item => !['', 'n/a', 'none', 'null'].includes(key(item.moduleInstalledOnItemId));
+const isScenery = item => item.isScenery || key(item.thingType) === 'scenery';
+const hasFamilyId = item => typeof item.itemFamilyId === 'string' && item.itemFamilyId.length > 0
+    && item.itemFamilyId === item.itemFamilyId.trim();
+
+function isSummarizableFamilyItem(item) {
+    return Boolean(item && hasFamilyId(item) && !isInstalled(item) && !item.hiddenFromPlayer && !isScenery(item)
+        && typeof item.rarity === 'string' && item.rarity.trim() && Number.isSafeInteger(item.level)
+        && !item.containerContents?.length);
+}
 
 /** XML prompt projection only. It never rewrites Things or combines holders. */
 class ItemContextProjection {
-    static render(items, { useShortDescriptions = true, rarityDefinitions = [], currencyName = 'coin', currencyNamePlural = '', rowTerms = null } = {}) {
+    static render(items, { useShortDescriptions = true, itemFamilySummaryOnly = false, rarityDefinitions = [],
+        currencyName = 'coin', currencyNamePlural = '', rowTerms = null } = {}) {
         if (rowTerms !== null && !(rowTerms instanceof Map)) throw new TypeError('Item context rowTerms must be a Map.');
         const { escapeXmlText } = require('./nunjucks_filters.js');
         const escape = value => escapeXmlText(String(value));
@@ -26,6 +39,17 @@ class ItemContextProjection {
             return `${compactText(amount)} ${Number(amount) === 1 ? currency : pluralCurrency}`;
         };
         const stack = new Set();
+        const statusByItem = new WeakMap();
+        const statusRows = item => {
+            if (!statusByItem.has(item)) statusByItem.set(item, appliedStatusRows(item.statusEffects));
+            return statusByItem.get(item);
+        };
+        const statusXml = item => {
+            const rows = statusRows(item);
+            if (!rows.length) return '';
+            return `<statusEffects>\n${rows.map(row => row.text).join('\n')}\n</statusEffects>`;
+        };
+        const statusMarkdown = (item, indent) => statusRows(item).map(row => `\n${indent}${row.text}`).join('');
         const xml = (tag, value) => {
             if (value === undefined || value === null) return '';
             if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(tag)) throw new Error(`Item context has an invalid XML field name: ${tag}.`);
@@ -49,7 +73,7 @@ class ItemContextProjection {
             return records.every(record => JSON.stringify(project(record)) === JSON.stringify(value))
                 ? { shared: true, value } : { shared: false };
         };
-        const renderRecords = (records, depth = 0) => {
+        const renderRecords = (records, depth = 0, summarizeFamilies = itemFamilySummaryOnly === true && useShortDescriptions) => {
             if (!Array.isArray(records)) throw new Error('Item context items must be an array from one holder.');
             if (stack.has(records)) throw new Error('Item context container contents contain a cycle.');
             stack.add(records);
@@ -57,8 +81,8 @@ class ItemContextProjection {
             const ordered = [];
             for (const item of records) {
                 if (!item || typeof item !== 'object') throw new Error('Item context requires item records.');
-                if (!['', 'n/a', 'none', 'null'].includes(key(item.moduleInstalledOnItemId))) continue;
-                if (item.hiddenFromPlayer || item.isScenery || key(item.thingType) === 'scenery') {
+                if (isInstalled(item)) continue;
+                if (item.hiddenFromPlayer || isScenery(item)) {
                     ordered.push({ standalone: item });
                     continue;
                 }
@@ -74,8 +98,15 @@ class ItemContextProjection {
                     ordered.push({ standalone: item, unrecordedCanonicalFields: true });
                     continue;
                 }
-                let group = groups.get(key(item.name));
-                if (!group) { group = { name: item.name, items: [] }; groups.set(key(item.name), group); ordered.push(group); }
+                const summarize = summarizeFamilies && isSummarizableFamilyItem(item);
+                const groupKey = summarize ? `summary:${item.itemFamilyId}`
+                    : summarizeFamilies && hasFamilyId(item) ? `family:${item.itemFamilyId}` : `name:${key(item.name)}`;
+                let group = groups.get(groupKey);
+                if (!group) {
+                    group = { name: item.name, items: [], summaryFamilyId: summarize ? item.itemFamilyId : null };
+                    groups.set(groupKey, group);
+                    ordered.push(group);
+                }
                 group.items.push(item);
             }
             const recordXml = (item, { sharedDescription = false, sharedValue = false, includeKnownIdentity = false } = {}) => {
@@ -83,11 +114,12 @@ class ItemContextProjection {
                 let body = (includeKnownIdentity ? xml('name', item.name) + xml('rarity', item.rarity) + xml('level', item.level) : '') + xml('id', item.id) + xml('count', item.count);
                 if (!sharedDescription) body += xml('description', description(item));
                 if (!sharedValue) body += xml('value', item.value);
+                body += statusXml(item);
                 for (const field of fields) body += xml(field, item[field]);
                 if (item.causeStatusEffectsOnTarget === undefined) body += xml('causeStatusEffectOnTarget', item.causeStatusEffectOnTarget);
                 if (item.causeStatusEffectsOnEquipper === undefined) body += xml('causeStatusEffectOnEquipper', item.causeStatusEffectOnEquipper);
                 if (item.containerContents !== undefined) {
-                    const contents = renderRecords(item.containerContents);
+                    const contents = renderRecords(item.containerContents, 0, summarizeFamilies && !item.hiddenFromPlayer);
                     body += contents ? `<containerContents>${contents}</containerContents>` : '<containerContents/>';
                 }
                 // Mod-owned prompt fragments are already generated XML, just as in the native full context.
@@ -120,7 +152,8 @@ class ItemContextProjection {
                 if (Array.isArray(item.installedModuleIds) && item.installedModuleIds.length) {
                     parts.installedModuleIds = `installed modules ${item.installedModuleIds.map(compactText).join(', ')}`;
                 }
-                if (item.isContainer) parts.isContainer = item.containerContents?.length ? 'container' : 'container empty';
+                if (item.isContainer) parts.isContainer = item.containerContents?.length || item.hasUnexpandedContents
+                    ? 'container' : 'container empty';
                 if (item.requiresCheckToOpen) parts.requiresCheckToOpen = 'requires check to open';
                 return parts;
             };
@@ -129,7 +162,7 @@ class ItemContextProjection {
                 return notes.length ? ` (${notes.join('; ')})` : '';
             };
             const compactContents = (item, indent) => item.containerContents?.length
-                ? `\n${indent}  - contents of ${compactText(item.id)}:\n${renderRecords(item.containerContents, depth + 2)}` : '';
+                ? `\n${indent}  - contents of ${compactText(item.id)}:\n${renderRecords(item.containerContents, depth + 2, summarizeFamilies)}` : '';
             const recordId = item => {
                 if (typeof item.id !== 'string' || !item.id.trim()) throw new Error(`Item context ${item.name || 'item'}.id is required; provide the actual Thing ID.`);
                 return compactText(item.id);
@@ -145,6 +178,7 @@ class ItemContextProjection {
                     state: recordState(item),
                     stateParts: recordStateParts(item),
                     chargeParts: chargeParts(item.chargePool),
+                    statusRows: statusRows(item),
                     fullRecord: useShortDescriptions ? null : recordXml(item, { includeKnownIdentity: true })
                 });
             };
@@ -156,20 +190,21 @@ class ItemContextProjection {
                         const indent = '  '.repeat(depth);
                         if (item.hiddenFromPlayer) {
                             recordId(item);
-                            const contents = item.containerContents?.length ? renderRecords(item.containerContents, depth + 1) : '';
-                            return `${indent}<hiddenThing>${xml('id', item.id)}${xml('name', item.name)}${xml('count', item.count)}${xml('type', item.thingType)}${xml('rarity', item.rarity)}${xml('level', item.level)}${xml('ammoType', item.ammoType)}${xml('chargePool', item.chargePool)}${xml('description', item.description)}${xml('discoveryDifficulty', item.discoveryDifficulty)}${xml('isContainer', item.isContainer)}${xml('requiresCheckToOpen', item.requiresCheckToOpen)}${contents ? `<containerContents>\n${contents}\n${indent}</containerContents>` : '<containerContents/>'}<hidden>true</hidden></hiddenThing>`;
+                            const contents = item.containerContents?.length ? renderRecords(item.containerContents, depth + 1, false) : '';
+                            return `${indent}<hiddenThing>${xml('id', item.id)}${xml('name', item.name)}${xml('count', item.count)}${xml('type', item.thingType)}${xml('rarity', item.rarity)}${xml('level', item.level)}${xml('ammoType', item.ammoType)}${xml('chargePool', item.chargePool)}${xml('description', item.description)}${xml('discoveryDifficulty', item.discoveryDifficulty)}${xml('isContainer', item.isContainer)}${xml('requiresCheckToOpen', item.requiresCheckToOpen)}${statusXml(item)}${contents ? `<containerContents>\n${contents}\n${indent}</containerContents>` : '<containerContents/>'}<hidden>true</hidden></hiddenThing>`;
                         }
-                        const kind = item.isScenery || key(item.thingType) === 'scenery' ? 'scenery; ' : '';
+                        const kind = isScenery(item) ? 'scenery; ' : '';
                         const detail = description(item) ? ` — ${compactText(description(item))}` : '';
                         const valueDetail = valueSummary(item.value) ? `; ${valueSummary(item.value)}` : '';
-                        return `${indent}* ${compactText(item.name)} (${kind}${rarityLevel(item)} x${item.count}) — ${recordId(item)} x${item.count}${valueDetail}${detail}${recordState(item)}${compactContents(item, indent)}`;
+                        return `${indent}* ${compactText(item.name)} (${kind}${rarityLevel(item)} x${item.count}) — ${recordId(item)} x${item.count}${valueDetail}${detail}${recordState(item)}${statusMarkdown(item, indent + '  ')}${compactContents(item, indent)}`;
                     }
                     if (group.unrecordedCanonicalFields) return recordXml(item, { includeKnownIdentity: true });
                     return `<${item.hiddenFromPlayer ? 'hiddenThing' : 'sceneThing'}>${xml('name', item.name)}${xml('rarity', item.rarity)}${xml('level', item.level)}${recordXml(item)}</${item.hiddenFromPlayer ? 'hiddenThing' : 'sceneThing'}>`;
                 }
                 const variants = new Map();
                 group.items.forEach(item => {
-                    collectRowTerms(item);
+                    if (group.summaryFamilyId) recordId(item);
+                    else collectRowTerms(item);
                     const variantKey = `${key(item.rarity)}:${item.level}`;
                     if (!variants.has(variantKey)) variants.set(variantKey, { rarity: item.rarity, level: item.level, items: [], count: 0 });
                     const variant = variants.get(variantKey);
@@ -178,11 +213,14 @@ class ItemContextProjection {
                 });
                 const sorted = [...variants.values()].sort((a, b) =>
                     (ranks.get(key(a.rarity)) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(key(b.rarity)) ?? Number.MAX_SAFE_INTEGER) || a.level - b.level);
+                const indent = '  '.repeat(depth);
+                if (group.summaryFamilyId) {
+                    const counts = sorted.map(variant => `${compactText(variant.rarity)} L.${variant.level} x${variant.count}`).join(', ');
+                    return `${indent}* ${compactText(group.name)} [${escape(group.summaryFamilyId)}] (${counts})`;
+                }
                 const sharedDescription = common(group.items, description);
                 const sharedValue = common(group.items, item => item.value);
-                const summary = `* ${group.name} (${sorted.map(variant => `${variant.rarity} L.${variant.level} x${variant.count}`).join(', ')})`;
                 if (useShortDescriptions) {
-                    const indent = '  '.repeat(depth);
                     const groupDetail = sharedDescription.shared && sharedDescription.value
                         ? ` — ${compactText(sharedDescription.value)}` : '';
                     const groupValue = sharedValue.shared && valueSummary(sharedValue.value) ? `; ${valueSummary(sharedValue.value)}` : '';
@@ -198,12 +236,16 @@ class ItemContextProjection {
                             const ownValue = !variantValue.shared && valueSummary(item.value) ? `; ${valueSummary(item.value)}` : '';
                             return `${recordId(item)} x${item.count}${recordState(item)}${ownDescription}${ownValue}`;
                         }).join(', ');
-                        const contents = variant.items.map(item => compactContents(item, indent + '  ')).join('');
-                        return `${indent}  - ${compactText(variant.rarity)} L.${variant.level} x${variant.count}: ${members}${variantDetail}${valueDetail}${contents}`;
+                        const details = variant.items.map(item => {
+                            const effects = statusMarkdown(item, indent + '      ');
+                            const statuses = effects ? `\n${indent}    - ${recordId(item)} status effects:${effects}` : '';
+                            return `${statuses}${compactContents(item, indent + '  ')}`;
+                        }).join('');
+                        return `${indent}  - ${compactText(variant.rarity)} L.${variant.level} x${variant.count}: ${members}${variantDetail}${valueDetail}${details}`;
                     });
-                    return `${indent}${compactText(summary)}${groupDetail}${groupValue}\n${variantLines.join('\n')}`;
+                    return `${indent}* ${compactText(group.name)}${groupDetail}${groupValue}\n${variantLines.join('\n')}`;
                 }
-                return `<itemGroup>${xml('name', group.name)}${xml('summary', summary)}` +
+                return `<itemGroup>${xml('name', group.name)}` +
                     (sharedDescription.shared ? xml('description', sharedDescription.value) : '') +
                     (sharedValue.shared ? xml('value', sharedValue.value) : '') + '<variants>' + sorted.map(variant => {
                         const variantDescription = sharedDescription.shared ? sharedDescription : common(variant.items, description);
@@ -223,3 +265,4 @@ class ItemContextProjection {
 }
 
 module.exports = ItemContextProjection;
+module.exports.isSummarizableFamilyItem = isSummarizableFamilyItem;

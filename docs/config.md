@@ -39,6 +39,41 @@ standalone benchmark inputs. `ai.sysprompt_append` remains a separate transport
 option. A server running cached helper/template code needs a user-approved
 restart before this newly connected setting can take effect.
 
+## Minimum new region level
+
+The root-level `minimum_new_region_level` formula floors newly calculated region
+absolute levels. The shipped default preserves ordinary level calculation:
+
+```yaml
+minimum_new_region_level: "1"
+```
+
+`level` is the current player's level at the calculation, so `"level - 2"`
+keeps new regions at least two levels below the player. Native
+[FormulaEvaluator](classes/FormulaEvaluator.md) arithmetic and functions are
+available; no other variables are accepted. Without a current player, region
+creation uses its existing level-1 context. An invalid populated player level
+fails explicitly. The formula must return a finite integer; use `floor`, `ceil`
+or `round` explicitly for fractional expressions. Zero and negative minima are
+valid, including `level - 2` at player levels 1 and 2; regions retain their
+existing positive-level rule. No additional rounding is applied.
+
+The server computes its ordinary absolute level (including an explicit supplied
+average or captured source average plus offset), then raises it only if below
+the configured minimum. This covers direct/starting generation and pending
+region entry stubs, including generated connections and huge vehicles. Pending
+records preserve their original source anchor and offset; expansion adds the
+offset once and evaluates the minimum using the player's level at expansion.
+Location/NPC relative offsets remain independent.
+
+Existing generated regions, save hydration and manual region edits are not
+retuned. Startup and configuration reload validate at level 1, and each new
+absolute calculation validates at its actual player level. Formula failures
+identify `minimum_new_region_level` and preserve evaluator causes. Normal merged
+config layers apply. See [minimum-new-region-level](utils/minimum-new-region-level.md)
+for the shared helper contract. Loading the new JavaScript requires a separately
+authorized server restart.
+
 ## Region secrets
 
 `regions.secrets_enabled` is a boolean and defaults to `false` in `config.default.yaml`. It is also editable under System Configuration → World Generation → Region Secrets.
@@ -92,11 +127,15 @@ available. The LED starts dark; use the header LLM button to start the configure
 manager explicitly. The flag neither adopts nor stops an externally running
 instance. Default startup behavior is unchanged when omitted.
 
+With `ai.local_llm_provider: adamant`, the flag skips model loading at startup
+and blocks AI RPG prompts to Adamant until the LLM button is turned on. The
+header reports the external model's current loaded state.
+
 While intentionally off, managed router preload and the default character's
 optional background inventory prompt are skipped; the character is still created.
 Local prompts fail through the existing off guard, and image work cannot restart
 the model. Prewritten images and explicit remote-provider requests retain their
-normal behavior. Remote-only/external-only profiles keep their existing startup
+normal behavior. Remote and unmanaged external profiles keep their existing startup
 preload and inventory generation. An explicit `--load-game` that genuinely needs
 local missing-data generation can fail clearly until the model is turned on; no
 placeholder data or deferred loading is introduced.
@@ -166,7 +205,25 @@ These are test controls, not normal gameplay settings. A replay startup profile 
 
 ## Pause AI Model During Image Generation
 
-The image model lifecycle coordinates GPU ownership with ComfyUI. Router mode uses `unload_during_image_generation`; locally managed process mode uses `terminate_during_image_generation`; optional `image_generation_handoff` selects Strata elastic cache resizing or full RAM standby. These choices are mutually exclusive. Each mode flushes image-prompt writing immediately, waits for active text requests, holds the exclusive model-lifecycle gate during the complete render batch, and requires `ai.backend: openai_compatible` plus `imagegen.engine: comfyui`.
+The image model lifecycle coordinates GPU ownership with ComfyUI. Router mode uses `unload_during_image_generation`. Locally managed process mode uses `terminate_during_image_generation`. The optional `image_generation_handoff` selects elastic expert-cache resizing for Adamant or Strata, or RAM standby for Strata. These choices are mutually exclusive. Each mode flushes image-prompt writing immediately, waits for active text requests, and holds the exclusive model-lifecycle gate during the complete render batch. The managed LLM endpoint uses the `openai_compatible` backend and `imagegen.engine` must be `comfyui`.
+
+### Adamant elastic VRAM handoff
+
+```yaml
+ai:
+  local_llm_provider: adamant
+  backend: openai_compatible
+  endpoint: http://127.0.0.1:8080/v1/chat/completions
+  model: your-exact-adamant-model-id
+  image_generation_handoff:
+    provider: adamant
+    mode: elastic
+    min_free_vram_mib: 12288
+```
+
+Configure the handoff in the root `ai` profile. That profile identifies the Adamant instance sharing the GPU with ComfyUI. A prompt override can choose a separate image-prompt writer. `elastic` is the only Adamant mode and the default. `min_free_vram_mib` defaults to 12288 and must be a positive integer of total free MiB. Set the handoff to null to disable it.
+
+Start Adamant with elastic VRAM enabled and `--vram-elastic-ssd` to use SSD-backed expert weights. AI RPG verifies the loaded model, asks Adamant to release as much expert-cache VRAM as it can, and checks Adamant's measured free memory before rendering. After ComfyUI cleanup, AI RPG restores Adamant's startup VRAM reserve. A verified restore resumes play with the recovered expert slots and logs a warning if the cache has at least 15% fewer slots than before rendering. The same recovery runs if rendering fails or is cancelled. Adamant keeps its model, KV state, and prompt checkpoints resident throughout the cycle. See [AdamantVramClient](classes/AdamantVramClient.md).
 
 ### Strata elastic VRAM handoff
 
@@ -189,8 +246,8 @@ router_preload_model: null
 
 The effective `image_prompt_generation` profile supplies this configuration,
 including prompt-specific endpoint/model/authentication overrides. The optional
-handoff object defaults to null, preserving existing profiles. Only provider
-`strata` is supported; its omitted minimum defaults to 12288. The minimum is a
+handoff object defaults to null. Select provider
+`strata` for this mode. The omitted minimum defaults to 12288. The minimum is a
 positive integer of **total free VRAM in MiB** required before rendering.
 AIRPG asks Strata to reserve the GPU's total MiB, allowing its elastic cache to
 shrink as far as Strata permits, then checks actual free VRAM against that minimum.
@@ -287,16 +344,38 @@ The enabled setting requires `ai.backend: openai_compatible` and `imagegen.engin
 
 The System Configuration page exposes this setting as **Unload During Image Generation** in the AI section.
 
-### Local LLM header control
+### Local LLM provider and header control
 
-A configured game-owned Strata or llama startup manager exposes the shared header
-LLM toggle. It waits for active prompts/images before changing the model and
-retains manual-off intent until explicitly turned on. The state belongs to this
-server session, not a game save or configuration file; a server restart restores
-the configured automatic startup behavior unless `--no-llm-autostart` is present.
-External endpoints expose no control.
-See [ManagedLocalLlmController](classes/ManagedLocalLlmController.md) for status,
-error recovery and API contracts.
+Set `ai.local_llm_provider` in the startup profile to select Strata or Adamant
+for the root OpenAI-compatible endpoint. The [DavidAU profile](../config.yaml.strata-davidau)
+contains the Strata settings and defaults to `strata`. To use it with an existing
+Adamant server on the same endpoint and model, change the setting to `adamant`
+and restart AI RPG with that profile. Managed Strata needs its configured port
+to be free before AI RPG can launch it.
+
+```yaml
+ai:
+  backend: openai_compatible
+  local_llm_provider: adamant
+  endpoint: http://127.0.0.1:8080/v1/chat/completions
+  model: qwen3.8-flash-next-davidau-turbo-brilliance-iq3_s-plain
+  reasoning: false
+```
+
+- `null` or omission retains legacy capability detection.
+- `strata` uses the existing Strata progress stream and enables native process
+  ownership when `ai.strata_runtime` is configured.
+- `adamant` uses Adamant's existing model load/unload API and single-slot prefill
+  counts. AI RPG controls the named model while the independently launched Adamant
+  server stays available. `reasoning: false` disables Adamant's thinking template.
+  The profile can retain its Strata process and image-handoff settings for the
+  next Strata start. Prefix pinning uses the [selected provider's capability](#shared-context-prefix-caching).
+
+The LLM button waits for active prompts and images before acting, and AI RPG
+honors manual-off intent for the rest of its server session. The Adamant prefill
+meter is for a single slot dedicated to AI RPG, since `/slots` has no request ID.
+Changes to the provider require an AI RPG restart. See [ManagedLocalLlmController](classes/ManagedLocalLlmController.md)
+for status, recovery and API contracts.
 
 ### Live XML closing-tag guard
 
@@ -1006,7 +1085,7 @@ ai:
   reasoning_effort: ""
 ```
 
-Blank or omitted `reasoning_effort` preserves the current request payload shape: `LLMClient` does not send `reasoning` or `reasoning_effort` just because `config.ai.reasoning` is `false`. When `reasoning_effort` is a non-empty string, `LLMClient.chatCompletion()` sends `reasoning: true` and `reasoning_effort: "<value>"`. Per-call `LLMClient.chatCompletion({ reasoningEffort })` takes precedence over the merged AI config value.
+Blank or omitted `reasoning_effort` preserves the generic OpenAI-compatible payload shape. When `reasoning_effort` is a non-empty string, `LLMClient.chatCompletion()` sends `reasoning: true` and `reasoning_effort: "<value>"`. Per-call `LLMClient.chatCompletion({ reasoningEffort })` takes precedence over the merged AI config value. With `ai.local_llm_provider: adamant`, the selected endpoint also receives `chat_template_kwargs.enable_thinking: false` when the effective `ai.reasoning` is `false`.
 
 The field must be a string when provided. It can also be set through `ai_model_overrides` for selected prompt labels. This is separate from `ai.codex_bridge.reasoning_effort`, which controls Codex app-server `turn/start.effort`.
 
@@ -1160,6 +1239,7 @@ ai:
     player_action_open_container: true
     scene_summarize: true
     while_you_were_away: true
+    while_you_were_crafting: true
     scheduled_event_resolution: true
     scheduled_event_interruption_rewrite: true
 ```
@@ -1269,7 +1349,7 @@ Enabled mode requires the effective prompt backend to be `openai_compatible`. Ro
 
 ## Shared context prefix caching
 
-`ai.shared_prefix_cache` defaults to `null`. To explicitly enable the existing Strata prefix-pinning API for a known compatible OpenAI endpoint:
+`ai.shared_prefix_cache` defaults to `null`. Set the provider and endpoint to opt a known compatible OpenAI endpoint into shared-prefix pinning:
 
 ```yaml
 ai:
@@ -1278,11 +1358,13 @@ ai:
     endpoint: http://127.0.0.1:8080/v1/chat/completions
 ```
 
-Only `provider`, `endpoint` and the optional boolean `prime_base_context` (default `true`) are accepted. The endpoint must be an absolute HTTP(S) URL without embedded credentials and must match the effective `ai.endpoint` after chat-completion path normalization. Endpoint/backend overrides must update the capability or clear it with `shared_prefix_cache: null`; incompatible backends, malformed settings, mismatched direct endpoint arguments, and a manually supplied `strata_prefix` alongside this capability fail explicitly. No server is identified by its hostname or model name.
+Use `provider: adamant` for Adamant/Basalt on the same API path. Both providers accept `strata_prefix`. An explicit local provider switch leaves the other provider's capability inactive. Adamant creates the pin during the real request's prefill, using serial serving and at least three prompt checkpoints (`--prompt-cache 3` or greater).
 
-With `prime_base_context` on, a base-context prompt whose shared part (everything before its task message) has no confirmed Strata checkpoint is preceded by a priming request: the same messages up to the task, `max_tokens: 1`, non-streamed, inside the same request permit. Strata takes its turn checkpoint there, so later prompts with the same shared part (location, NPC, inventory, ability and housekeeping prompts in one turn) re-read only their task instead of falling back to the pinned stable prefix or a 16K-step checkpoint. The prime is skipped while the last prompt with that shared part reported `cached_tokens` reaching the primed checkpoint, and repeated when Strata reports it resumed earlier (the checkpoint was evicted) or reports no usage. It is never sent with `cachebuster: true`. It is also never sent when the request has the same messages through its task message as the previous request (a later TinyBrain checkpoint, retry, XML-guard continuation or tool step, even when an earlier assistant turn was rewritten), because that request resumes from the end of Strata's live session and a prime would rewind it; with `strata_prefix` Strata does not park the branch it leaves. Priming failures propagate like any other transport error.
+Only `provider`, `endpoint` and the optional boolean `prime_base_context` are accepted. Priming defaults to enabled for Strata and applies to its message-count pins. The endpoint must be an absolute HTTP(S) URL without embedded credentials and must match the effective `ai.endpoint` after chat-completion path normalization. Endpoint/backend overrides must update the capability or clear it with `shared_prefix_cache: null`. Incompatible backends, malformed settings, mismatched direct endpoint arguments, and a manually supplied `strata_prefix` alongside the active capability fail explicitly.
 
-Caching-enabled, non-generic shared-base prompts pin the message boundary after older history, NPC/world index and factions, before scene-specific mod references/current region. Item-family prompts use the same shared base context and pin; their definitions, owner/scene/lore context and request follow the base-context end marker. (A separate reduced item-family context used to move Strata's single pin and evict the main conversation, costing a ~65k-token re-read after each family.) The final leading-message count includes system append messages and remains valid through TinyBrain checkpoints, tool rounds and retries. Images, generic editing prompts, prompts without base context and shared-context caching-disabled renders receive no automatically generated Strata argument. This leaves other providers unchanged by default and does not increase any RAM/VRAM budget. Earlier changing content still prevents prefix reuse, and CPU conversation parking capacity remains a separate backend setting. See [LLMClient](classes/LLMClient.md#internal-prompt-message-boundaries).
+For message-count pins on Strata, `prime_base_context` can establish a checkpoint at the task boundary with a single-token priming request. The client skips a prime when cached-token reporting confirms the checkpoint, when `cachebuster` is enabled, or when the request continues the same task transcript. Priming failures propagate like any other transport error.
+
+Both providers pin a frozen base immediately before `</contextUpdate>`. A shared base without a frozen journal can pin the stable message boundary before the scene-specific mod references and current region. Both forms use the final request messages and remain valid through TinyBrain checkpoints, tool rounds and retries. Automatic hints apply to compatible text-only, non-generic shared-base prompts. Prefix reuse depends on exact formatted tokens. See [LLMClient](classes/LLMClient.md#internal-prompt-message-boundaries).
 
 ### Disk snapshot around Strata image rendering
 
@@ -2124,3 +2206,11 @@ Rules:
 - The threshold does not filter individual NPC candidates; once the destination qualifies, all current-location reunion candidates are listed for possible `<characterUpdate>` entries.
 - The LLM response must include a complete `<response>...</response>` wrapper before `LLMClient` returns it to the while-you-were-away parser, so truncated completed responses trigger the configured retry flow.
 - When it runs, it blocks the arrival flow long enough to apply returned need-bar percentage values, optional NPC travel destinations, optional `<itemSceneryMoves>` item/scenery relocation entries, store the hidden `while-you-were-away` internal history entry, and optionally append a visible `while-you-were-away-player` assistant chat entry when the prompt returns non-empty `<proseForPlayer>`. Need-bar values strip nonnumeric text before parsing, clamp parsed out-of-range percentages to `0..100`, and ignore blank/`N/A` values for that bar. Item/scenery relocation only moves existing things that are at the pre-arrival origin location and not in a character inventory; other listed names warn and are ignored. If `slop_buster` is enabled and `ai.live_deslop` is not true, that visible prose is run through the shared post-generation slop-removal pipeline before storage. With live deslop enabled, that shared function preserves the input unchanged.
+
+## While-you-were-crafting duration threshold
+
+```yaml
+while_you_were_crafting_threshold_minutes: 30
+```
+
+The `while_you_were_crafting` prompt runs when a prose-mode crafting action spends at least this many in-game minutes and other eligible characters are present at the work site. The default is `30`. The value must be a non-negative integer, and `0` allows any duration. `ai.tinybrain_prompts.while_you_were_crafting` controls staged execution when TinyBrain is enabled. The direct prompt and TinyBrain stages share the `while_you_were_crafting` metadata label. See the [crafting action lifecycle](api/crafting.md#chat-events-and-time) for how the interlude is applied.

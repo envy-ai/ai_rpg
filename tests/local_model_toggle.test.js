@@ -286,3 +286,26 @@ test('inconclusive status does not clear an earlier genuine failure until verifi
     const inconclusive = await h.controller.getStatus(); assert.equal(inconclusive.state, 'error'); assert.match(inconclusive.error.message, /identity mismatch/);
     const ready = await h.controller.getStatus(); assert.equal(ready.state, 'running'); assert.equal(ready.error, null);
 });
+
+test('external Adamant off intent observes the model and blocks prompts without stopping the service at startup', async () => {
+    let running = true;
+    const calls = [];
+    const controller = new ManagedLocalLlmController({
+        desiredOn: false, observeWhileOff: true,
+        resolveConfiguration: () => ({ kind: 'adamant' }),
+        inspect: async () => { calls.push('inspect'); return running; },
+        isPresent: () => running,
+        start: async () => { calls.push('load'); running = true; },
+        stop: async () => { calls.push('unload'); running = false; },
+        withExclusiveModelLifecycle: async task => task()
+    });
+    const initial = await controller.getStatus();
+    assert.equal(initial.desiredOn, false);
+    assert.throws(() => controller.assertPromptAllowed(), /switched off/i);
+    assert.deepEqual(calls, ['inspect']);
+    await controller.setEnabled(true);
+    assert.doesNotThrow(() => controller.assertPromptAllowed());
+    await controller.setEnabled(false);
+    assert.ok(calls.includes('unload'));
+    assert.throws(() => controller.assertPromptAllowed(), /switched off/i);
+});

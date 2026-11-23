@@ -256,6 +256,23 @@ Use this when an item is handed, traded, or given from one actor to another. The
 </transferItem>
 ```
 
+### `equip_item`
+
+Use `equipItem` for an NPC's explicitly completed equip or removal. Emit it
+alongside a transfer if the NPC receives the item and then puts it on. The
+event resolves an item from the NPC's inventory, or from their currently
+equipped items for removal. An item that cannot be equipped or removed leaves
+the equipment state as it was.
+
+```xml
+<equipItem>
+  <npcName>Existing NPC name or ID</npcName>
+  <fullItemName>Item name, family ID, or exact Thing ID</fullItemName>
+  <action>equip or unequip</action>
+  <slotName>Optional exact gear slot name</slotName>
+</equipItem>
+```
+
 ### `consume_item`
 
 Use this when an item or scenery object is completely used up, destroyed, eaten, drunk, spent, aggregated, or assembled into something else. Do not use this for harvesting or gathering alone, and use `alterItem` instead when only a meaningful portion or state of the source changes.

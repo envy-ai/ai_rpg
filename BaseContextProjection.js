@@ -4,6 +4,9 @@
  * target DTO builders used by its ordinary base. No prompt path scans a world. */
 const ItemContextProjection = require('./ItemContextProjection.js');
 const { projectMarkdownRows, renderCompactItemCharge } = require('./BaseContextMarkdownRows.js');
+const { appliedStatusRows } = require('./applied_status_markdown.js');
+const { indexActionItemFamilies, indexRemoteActionItemFamilies, renderRemoteActionItemLines,
+  renderActionItemDetails } = require('./ActionItemDetails.js');
 
 const TAGS = Object.freeze({
   actor: { name: 'name', description: 'description', shortDescription: 'description', class: 'class', race: 'race', disposition: 'disposition', isDead: 'isDead', hiddenFromPlayer: 'hidden', personalityType: 'type', personalityTraits: 'traits', personalityNotes: 'notes', goals: 'goals', aiNotes: 'aiNotes', relationships: 'relationships', dispositionsTowardsPlayer: 'dispositionsTowardsPlayer', selectedImportantMemories: 'importantMemories', skills: 'skills', abilities: 'abilities', techniques: 'techniques', statusEffects: 'statusEffects', inventory: 'inventory', needs: 'needs', modStatusSections: 'modStatus', playerGuidance: 'playerGuidance', currency: 'currency', activeQuestCount: 'activeQuestCount' },
@@ -23,13 +26,13 @@ const READY_PROJECTIONS = Object.freeze({ npc: 'actor', location: 'location', re
 const CONTINUITY_GUIDANCE = Object.freeze({ mainQuest: 'main-quest', factionPlan: 'faction-plan', plotSummary: 'plot-summary', plotExpander: 'plot-expander', tonalEvaluation: 'tonal-evaluation' });
 const MAIN_QUEST_TAGS = Object.freeze(['title', 'premise', 'currentStage', 'stageExitCondition', 'hiddenDirection', 'possibleHooks', 'castRoles', 'establishedFacts', 'pressure', 'instructions']);
 const MAIN_QUEST_ROW_TAGS = Object.freeze({ possibleHooks: 'hook', castRoles: 'role', establishedFacts: 'fact' });
-const ITEM_COMPACT_FIELDS = new Set(['name', 'shortDescription', 'description', 'quantity', 'rarity', 'level', 'value', 'equippedSlot', 'isContainer', 'containerContents', 'charge', 'ammoType', 'installedModuleIds', 'requiresCheckToOpen', 'hiddenFromPlayer', 'discoveryDifficulty']);
+const ITEM_COMPACT_FIELDS = new Set(['name', 'shortDescription', 'description', 'quantity', 'rarity', 'level', 'value', 'equippedSlot', 'isContainer', 'containerContents', 'statusEffects', 'charge', 'ammoType', 'installedModuleIds', 'requiresCheckToOpen', 'hiddenFromPlayer', 'discoveryDifficulty']);
 const REGISTERED_FIELD_TYPES = Object.freeze({ string: 'text', number: 'number', integer: 'integer', boolean: 'boolean', array: 'list', object: 'object' });
 const XML_ROW_TAGS = Object.freeze({
-  actor: { goals: 'goal', dispositionsTowardsPlayer: 'dispositionTowardsPlayer', statusEffects: 'effect', abilities: 'ability', inventory: 'item' },
+  actor: { goals: 'goal', dispositionsTowardsPlayer: 'dispositionTowardsPlayer', abilities: 'ability', inventory: 'item' },
   location: { exits: 'exit', npcs: 'npc', statusEffects: 'effect' },
   region: { secrets: 'secret', locations: 'locationName' },
-  item: { containerContents: 'containedItem', statusEffects: 'effect' },
+  item: { containerContents: 'containedItem' },
   quest: { objectives: 'objective', rewards: 'benefit', rewardNotes: 'note' },
   faction: { tags: 'tag', goals: 'goal' },
   mystery: { constraints: 'constraint', boxes: 'mysteryBox' },
@@ -397,6 +400,17 @@ function minimalNativeRow(previous, current) {
   if (identityChild && !changed.includes(identityChild)) changed.unshift(identityChild);
   return `${next.opening}${changed.join('')}</${next.name}>`;
 }
+function isAppliedStatusField(projection, field) {
+  return field === 'statusEffects' && (projection === 'actor' || projection === 'item');
+}
+
+function wrapAppliedStatus(projection, target, fragment) {
+  if (projection === 'item' && target.dto.hiddenFromPlayer) {
+    return `<hiddenThing id="${escapeXml(target.id)}">${fragment}</hiddenThing>`;
+  }
+  return wrapComponent(projection, target, fragment);
+}
+
 function rowDeltaText(projection, target, current, prior, parentTag, separator = '') {
   if (!Array.isArray(prior)) throw new Error(`Native ${projection} row coverage must be a list.`);
   const before = new Map(prior.map(row => [row.identity, row]));
@@ -416,8 +430,11 @@ function rowDeltaText(projection, target, current, prior, parentTag, separator =
     if (!now.has(row.identity)) add(row.sectionTag || parentTag,
       `<remove identity="${escapeXml(row.identity)}"/>`);
   }
+  const appliedStatus = isAppliedStatusField(projection, parentTag);
+  const padding = appliedStatus ? '\n' : '';
   let inner = [...sections].map(([section, fragments]) =>
-    `<${section}>${fragments.join(separator)}</${section}>`).join('');
+    `<${section}>${padding}${fragments.join(separator)}${padding}</${section}>`).join('');
+  if (appliedStatus) return wrapAppliedStatus(projection, target, inner);
   if (projection === 'actor' && parentTag === 'goals') inner = `<personality>${inner}</personality>`;
   if (projection === 'rights' && parentTag !== 'repeatableFavors') {
     inner = `<characterPropertyAndIndividualServices>${inner}</characterPropertyAndIndividualServices>`;
@@ -591,7 +608,7 @@ function wrapComponent(projection, target, fragment) {
   return `<${root} id="${escapeXml(target.id)}">${fragment}</${root}>`;
 }
 
-function createBaseContextProjection({ promptEnv, context, resolveTarget, resolveTaskScope }) {
+function createBaseContextProjection({ promptEnv, context, resolveTarget, resolveTaskScope, findRemoteActionItemFamilies }) {
   if (!promptEnv || typeof promptEnv.render !== 'function') throw new TypeError('Native projection needs the active Nunjucks prompt environment.');
   if (typeof resolveTarget !== 'function') throw new TypeError('Native projection needs the shared live target resolver.');
   if (typeof resolveTaskScope !== 'function') throw new TypeError('Native projection needs the focused task-scope resolver.');
@@ -601,6 +618,9 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
     ...Object.fromEntries(Object.keys(registeredActorFields).map(name => [name, name])) });
   const beforeByOperation = new Map();
   const pendingSummarySources = new Map();
+  let actionItemFamilies;
+  let remoteActionItemFamilies = new Map();
+  const getActionItemFamilies = () => actionItemFamilies ??= indexActionItemFamilies(context);
   let summaryNotificationVersion = 0;
   const operationKey = (operationId, operationVersion) => `${operationId.length}:${operationId}${operationVersion.length}:${operationVersion}`;
   function renderFactionPlan(sourceId, plans = context.Globals.getFactionHousekeepingState().factionPlans) {
@@ -784,6 +804,7 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
     if (!['local-actor', 'party-actor', 'player', 'location', 'region', 'item', 'quest', 'faction', 'mystery', 'tracker', 'rights', 'world'].includes(kind)) return null;
     return promptEnv.render('_includes/base-context-projection.njk', {
       ...context,
+      itemFamilySummaryOnly: false,
       targetKind: kind,
       target: target.dto,
       targetVehicle: projection === 'world' ? target.currentVehicle : null,
@@ -822,7 +843,7 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
       && !(projection === 'world' && !['time', 'date', 'weather', 'season', 'vehicle'].includes(field))
       && !((projection === 'region' || projection === 'location') && target.scope === 'remote' && !['name', 'description'].includes(field))
       && !((projection === 'region' || projection === 'location') && target.scope === 'remote' && field === 'description' && !target.dto.description));
-    const nativeXml = !fields.some(field => field !== 'playerGuidance')
+    const nativeXml = !fields.some(field => field !== 'playerGuidance' && !isAppliedStatusField(projection, field))
       || target.scope === 'remote' && ['actor', 'location', 'region'].includes(projection)
       ? null : renderTarget(projection, target);
     return fields.map(field => {
@@ -867,6 +888,19 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
           : semantic(value),
         text: `${projection === 'location' ? 'Location' : 'Region'} ${escapeXml(target.id)} ${field}: ${escapeXml(value)}`
       };
+      if (isAppliedStatusField(projection, field)) {
+        const rows = appliedStatusRows(value);
+        const nativeRows = normalizeNativeRows({ parentTag: field, separator: '\n', rows }, projection, field);
+        const component = {
+          key: componentKey(projection, target, field),
+          value: nativeRows.value,
+          ...(rows.length ? { text: wrapAppliedStatus(projection, target,
+            `<statusEffects>\n${rows.map(row => row.text).join('\n')}\n</statusEffects>`) }
+            : { coveredOnly: true })
+        };
+        Object.defineProperty(component, 'nativeRows', { value: nativeRows });
+        return component;
+      }
       const tag = supported[field];
       const root = projection === 'actor' ? ROOTS.actor[target.scope] : ROOTS[projection];
       const parentTag = projection === 'actor' && ['goals', 'aiNotes', 'personalityType', 'personalityTraits', 'personalityNotes'].includes(field) ? 'personality'
@@ -1106,7 +1140,7 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
 
   function projectChange(change, { runtimeGeneration, turnToken, operationId, operationVersion,
     isCovered = () => false, getCoveredValue = () => undefined,
-    projectionState = null, stageProjectionEffect = null } = {}) {
+    projectionState = null, stageProjectionEffect = null, knownAbsentBefore = false } = {}) {
     const markerGet = key => projectionState?.has(key)
       ? projectionState.get(key) : pendingSummarySources.get(key);
     const markerSet = (key, value) => {
@@ -1135,6 +1169,11 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
         : change.evidenceKind === 'native-receipt' ? 'committedReceipt'
           : change.evidenceKind === 'offscreen-report' ? 'offscreenReport' : 'publishedPassage';
       return { occurrences: [{ id: change.evidenceId, text: `<${label}>${escapeXml(change.text)}</${label}>` }] };
+    }
+    if (change.type === 'item-details') {
+      if (!turnToken || !context.itemFamilySummaryOnly) throw new Error('Expanded item details require the active action context.');
+      const text = renderActionItemDetails(context, getActionItemFamilies(), change.familyIds, remoteActionItemFamilies);
+      return { occurrences: text ? [{ id: `item-details:${turnToken}`, text }] : [] };
     }
     if (change.type === 'guidance') {
       const label = { 'plot-summary': 'plotSummary', 'plot-expander': 'plotExpander', 'tonal-evaluation': 'tonalScaleEvaluation', 'faction-plan': 'factionPlan', 'main-quest': 'mainQuest' }[change.guidanceKind];
@@ -1393,6 +1432,10 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
       const coveredRows = typeof covered === 'string' ? JSON.parse(covered) : covered;
       const beforeRows = before?.get(component.key);
       const prior = component.rowPriorOverride ?? beforeRows ?? coveredRows;
+      if (isAppliedStatusField(projection, rowProjection.parentTag) && component.coveredOnly) {
+        if (!prior?.length) continue;
+        delete component.coveredOnly;
+      }
       if (beforeRows && Array.isArray(beforeRows) && Array.isArray(coveredRows)
         && stableValue(beforeRows) === stableValue(rowProjection.value)
         && stableValue(coveredRows) !== stableValue(rowProjection.value)
@@ -1532,7 +1575,10 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
         });
       }
     }
-    if (turnToken === null && !before) throw new Error(`Native projection before-capture is required for ${operationId} version ${operationVersion} without a turn epoch.`);
+    const cohortBirth = change.type === 'entity-ready' && !definitionField && knownAbsentBefore;
+    if (turnToken === null && !before && !cohortBirth) {
+      throw new Error(`Native projection before-capture is required for ${operationId} version ${operationVersion} without a turn epoch.`);
+    }
     const fullNative = (change.type === 'entity-ready' && !definitionField) || holderChanged || newlyVisible || scopeChanged
       ? (projection === 'actor' && target.scope === 'remote'
           ? `- ${escapeXml(target.dto.name)}: ${escapeXml(target.dto.description || '')}`
@@ -1624,10 +1670,19 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
   }
 
   return Object.freeze({ captureBaseline, captureBefore, renderFactionPlan, renderMainQuest, resolveReadyScope,
+    prepareActionItemSelection(action) {
+      const local = getActionItemFamilies();
+      if (context.itemFamilySummaryOnly && Number(context.Globals.saveFileSaveVersion) >= 1 && findRemoteActionItemFamilies) {
+        remoteActionItemFamilies = indexRemoteActionItemFamilies(local, findRemoteActionItemFamilies(action));
+      }
+      return { familyIds: [...local.keys(), ...remoteActionItemFamilies.keys()],
+        remoteLines: renderRemoteActionItemLines(context, remoteActionItemFamilies) };
+    },
     notifySummaryFinalized,
     releaseBefore: ({ operationId, operationVersion }) => beforeByOperation.delete(operationKey(operationId, operationVersion)),
     projectChange, refreshTaskContext: (baseContext, options = {}) => {
-      const task = resolveTaskScope(options.locationOverride || null);
+      const locationOverride = options.locationOverride || null;
+      const task = resolveTaskScope(locationOverride);
       plain(task, 'Native task location projection');
       const playerId = baseContext.Globals.currentPlayer?.id;
       if (!playerId) throw new Error('Native task refresh requires the current player.');
@@ -1645,6 +1700,7 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
       if (!currentWorld?.dto || !currentRights?.dto) throw new Error('Native task refresh cannot resolve current conditions or rights.');
       const refreshed = {
         ...baseContext,
+        itemFamilySummaryOnly: false,
         currentPlayer: currentPlayerTarget.dto,
         party,
         partyMemberIds: partyIds,
@@ -1662,7 +1718,7 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
           ...partyTargets.reduce((result, target) => Object.assign(result, target?.techniqueSummaries || {}), {}),
           ...(task.techniqueSummaries || {})
         },
-        taskLocationOverrideActive: Boolean(options.locationOverride),
+        taskLocationOverrideActive: Boolean(locationOverride && locationOverride.id !== baseContext.Globals.location?.id),
         sharedLocationScope: baseContext.sharedLocationScope
       };
       if (baseContext.nativeHistoryProjection) Object.defineProperty(refreshed, 'nativeHistoryProjection', {

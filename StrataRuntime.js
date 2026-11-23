@@ -14,6 +14,7 @@ function apiBaseUrl(endpoint) {
 }
 
 function resolveStrataRuntimeConfiguration(aiConfig) {
+    if (aiConfig?.local_llm_provider === 'adamant') return null;
     const value = aiConfig?.strata_runtime;
     if (value === undefined || value === null) return null;
     if (typeof value !== 'object' || Array.isArray(value)) throw new Error('ai.strata_runtime must be an object or null.');

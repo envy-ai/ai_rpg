@@ -1,0 +1,12 @@
+### `equip_item`
+
+Use this when the current passage depicts an NPC putting on, equipping, or taking off a specific item. Record only completed changes. Receiving, carrying, inspecting, offering, or planning to use an item does not establish that it was equipped. If the NPC receives an item and then puts it on, emit both the acquisition and this event. Taking equipment off leaves it in the NPC's inventory. Use an existing item name, family ID, or exact Thing ID. Include `slotName` only if the passage identifies a particular gear slot.
+
+```xml
+<equipItem>
+  <npcName>Exact NPC name or ID</npcName>
+  <fullItemName>Item name, family ID, or Thing ID</fullItemName>
+  <action>equip or unequip</action>
+  <slotName>Optional exact gear slot name</slotName>
+</equipItem>
+```

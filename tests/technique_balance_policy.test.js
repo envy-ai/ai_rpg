@@ -230,3 +230,60 @@ test('legacy managed healing retains its original v1 snapshot digest and improve
     assert.equal(upgraded.balance.schemaVersion, 1);
     assert.equal(Balance.validateManagedRevision(upgraded, target), true);
 });
+
+test('weapon damage recipes preserve the canonical formula as a bonus through improvement and mixed components', () => {
+    const target = actor(), policy = Balance.resolvePolicy({});
+    const base = { recipeId: 'standard-damage', skillName: 'Spellcasting', attributeName: 'Intelligence', resourceProfileId: 'mana' };
+    const check = { kind: 'attack', skill: 'Spellcasting', attribute: 'Intelligence', toughnessAttribute: 'Strength' };
+    const revision = { revision: 1, target: { kind: 'single' }, check };
+    const standalone = Balance.compileDamageRecipe({ proposal: base, actor: target, policy, revision });
+    const weapon = Balance.compileDamageRecipe({ proposal: { ...base, damageMode: 'weapon' }, actor: target, policy, revision });
+    assert.equal(standalone.effects[0].damageMode, 'technique');
+    assert.equal(weapon.effects[0].damageMode, 'weapon');
+    assert.equal(weapon.effects[0].multiplier, 1);
+    assert.deepEqual(weapon.effects[0].bonus, standalone.effects[0].amount);
+    assert.equal(weapon.effects[0].amount, undefined);
+    assert.equal(weapon.balance.selections.damageMode, 'weapon');
+    const improved = Balance.compilePersonalImprovement({ learned: weapon, proposal: { stepId: 'power' }, actor: target });
+    assert.equal(improved.effects[0].damageMode, 'weapon');
+    assert.equal(improved.effects[0].multiplier, 1);
+    assert.ok(amount(improved.effects[0].bonus, target) > amount(weapon.effects[0].bonus, target));
+    assert.equal(Balance.validateManagedRevision(improved, target), true);
+    assert.ok(!Object.hasOwn(standalone.balance.selections, 'damageMode'));
+    assert.equal(Balance.validateManagedRevision(standalone, target), true);
+    for (const absent of [null, '', '  ']) {
+        const compiled = Balance.compileDamageRecipe({ proposal: { ...base, damageMode: absent }, actor: target, policy, revision });
+        assert.equal(compiled.effects[0].damageMode, 'technique');
+        assert.equal(Object.hasOwn(compiled.balance.selections, 'damageMode'), false);
+    }
+    for (const invalid of ['weapon ', 'other']) {
+        assert.throws(() => Balance.compileDamageRecipe({ proposal: { ...base, damageMode: invalid }, actor: target, policy, revision }), /damageMode/);
+    }
+    assert.equal(Balance.compileDamageRecipe({ proposal: { ...base, damageMode: 'technique' }, actor: target, policy, revision }).effects[0].damageMode, 'technique');
+    const healing = { kind: 'healing', skillName: 'Spellcasting', attributeName: 'Intelligence', resourceProfileId: 'mana', effectId: 'heal' };
+    const damage = { ...healing, kind: 'damage', effectId: 'strike', damageMode: 'weapon' };
+    const mixed = Balance.compileComponentsRecipe({ proposal: { components: [healing, damage] }, actor: target, policy, revision });
+    assert.equal(mixed.effects[1].damageMode, 'weapon');
+    assert.equal(mixed.effects[1].multiplier, 1);
+    assert.deepEqual(mixed.effects[1].bonus, standalone.effects[0].amount);
+    const mixedImproved = Balance.compilePersonalImprovement({ learned: mixed, proposal: { stepId: 'power', effectId: 'strike' }, actor: target });
+    assert.equal(mixedImproved.effects[1].damageMode, 'weapon');
+    assert.equal(Balance.validateManagedRevision(mixedImproved, target), true);
+    const { DOMImplementation } = require('@xmldom/xmldom');
+    const { writeTechniqueXmlValue, parseTechniqueCandidateXml, candidateSchema } = require('../TechniqueXml.js');
+    const document = new DOMImplementation().createDocument(null, 'candidate', null);
+    writeTechniqueXmlValue(document.documentElement, { revisions: [mixedImproved] }, candidateSchema);
+    const parsed = parseTechniqueCandidateXml(document.documentElement).revisions[0];
+    assert.deepEqual(parsed.balance, mixedImproved.balance);
+    assert.deepEqual(parsed.effects, mixedImproved.effects);
+    assert.equal(Balance.validateManagedRevision(parsed, target), true);
+    assert.throws(() => Balance.compileDamageRecipe({ proposal: { ...base, damageMode: 'weapon' }, actor: target, policy, revision: { ...revision, check: { kind: 'skill', skill: 'Spellcasting', difficulty: 'Easy' } } }), /attack|toughness/i);
+});
+
+test('shared technique XML preserves optional weapon selector in single and mixed recipes', () => {
+    const Utils = require('../Utils.js'), { parseTechniqueCandidateXml } = require('../TechniqueXml.js');
+    const parse = recipe => parseTechniqueCandidateXml(Utils.parseXmlDocumentStrict(`<candidate><revisions><revision><recipe>${recipe}</recipe></revision></revisions></candidate>`).documentElement).revisions[0].recipe;
+    assert.equal(parse('<kind>damage</kind><damageMode>weapon</damageMode>').damageMode, 'weapon');
+    assert.equal(parse('<components><component><kind>damage</kind><damageMode>weapon</damageMode></component></components>').components[0].damageMode, 'weapon');
+    for (const empty of ['<damageMode/>', '<damageMode></damageMode>', '<damageMode>  </damageMode>']) assert.equal(parse(`<kind>damage</kind>${empty}`).damageMode, undefined);
+});

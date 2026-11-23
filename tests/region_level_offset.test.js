@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { parseRegionLevelOffsetResponse } = require('../RegionLevelOffset.js');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { applyMinimumNewRegionLevel } = require('../utils/minimum-new-region-level.js');
 
 test('new region offset accepts exactly one plain XML integer from one through four', () => {
     for (const value of [1, 2, 3, 4]) assert.equal(parseRegionLevelOffsetResponse(`<regionLevelOffset>${value}</regionLevelOffset>`), value);
@@ -50,6 +51,7 @@ function createStubHarness() {
     let serial = 0, calls = 0, request = async () => 2;
     const normal = value => String(value || '').trim().toLowerCase();
     const context = { console, pendingRegionStubs: pending, gameLocations: locations, regions, currentPlayer: { level: 30 }, runtimeGenerationId: 1,
+        config: { minimum_new_region_level: '1' }, applyMinimumNewRegionLevel,
         Globals: { registerContextGeneratedEntity() {}, markContextGenerationFailure() {} },
         commitCurrentRegionConnectionChange: (_id, callback) => callback(),
         normalizeDuplicateName: normal, clampLevel: value => Math.max(1, Math.round(value)),
@@ -89,6 +91,17 @@ test('new region captures source level before selection and sibling doorways ret
     assert.equal(fixture.calls(), 1, 'pending sibling must not ask for another offset');
 });
 
+test('pending region keeps its source anchor and offset when the creation minimum raises the doorway level', async () => {
+    const fixture = createStubHarness();
+    fixture.context.config.minimum_new_region_level = 'level - 2';
+    fixture.context.currentPlayer.level = 12;
+    const origin = fixture.origin('source', 3);
+    const entry = await fixture.context.create({ name: 'Far Harbor', originLocation: origin.location, relativeLevel: 2, createOriginExit: false });
+    assert.equal(entry.baseLevel, 10);
+    assert.equal(entry.stubMetadata.regionAverageLevel, 3);
+    assert.equal(entry.stubMetadata.targetRegionRelativeLevel, 2);
+});
+
 test('explicit zero and already-known region never request a new offset', async () => {
     const fixture = createStubHarness();
     const origin = fixture.origin('source', 4);
@@ -108,4 +121,20 @@ test('stale origin during offset selection aborts without creating a pending reg
     fixture.setRequest(async () => { fixture.locations.delete(origin.location.id); return 2; });
     await assert.rejects(fixture.context.create({ name: 'Far Harbor', originLocation: origin.location, createOriginExit: false }), /origin changed|cancelled/i);
     assert.equal(fixture.pending.size, 0);
+});
+
+test('pending expansion adds its saved offset once and applies the current minimum at materialization', () => {
+    const source = fs.readFileSync(require.resolve('../server.js'), 'utf8');
+    const start = source.indexOf('            const baseAverageLevel = Number.isFinite(pendingInfo?.regionAverageLevel)');
+    const end = source.indexOf('\n            let existingRegionFactionId', start);
+    assert.ok(start >= 0 && end > start, 'pending expansion level calculation exists');
+    const calculate = vm.runInNewContext(`(pendingInfo, metadata, combinedRelativeLevel, currentPlayer, config) => {
+        let regionAverageLevel;
+        const targetRegionId = 'pending';
+        ${source.slice(start, end)}
+        return regionAverageLevel;
+    }`, { Number, applyMinimumNewRegionLevel, clampLevel: value => Math.max(1, Math.round(value)), console: { log() {}, trace() {} } });
+    const pending = { regionAverageLevel: 3 }, metadata = { regionAverageLevel: 3 };
+    assert.equal(calculate(pending, metadata, 2, { level: 4 }, { minimum_new_region_level: 'level - 2' }), 5);
+    assert.equal(calculate(pending, metadata, 2, { level: 12 }, { minimum_new_region_level: 'level - 2' }), 10);
 });

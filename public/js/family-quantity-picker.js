@@ -38,6 +38,17 @@
         const rows = rowsFor(items, rarityDefinitions);
         const stack = window.AIRPG_MODAL_STACK;
         if (!stack || !window.ItemSelectionService) throw new Error('The native family quantity selection services are unavailable. Reload the page after starting the updated server.');
+        function allocate(quantities) {
+            return rows.flatMap((row, index) => {
+                const quantity = quantities[index]; if (!quantity) return [];
+                const allocations = window.ItemSelectionService.resolve({ items: row.items, thingIds: row.items.map(thing => thing.id), ...(row.exact ? {} : { rarity: row.rarity, level: row.level }), quantity, rarityDefinitions });
+                return allocations.map(allocation => ({ thing: items.find(thing => thing.id === allocation.thingId), quantity: allocation.count }));
+            });
+        }
+        if (rows.length === 1 && rows[0].maximum === 1) {
+            validate();
+            return Promise.resolve(allocate([1]));
+        }
         const backdrop = element('div', 'modal-backdrop family-quantity-backdrop');
         const root = element('div', 'modal family-quantity-modal barter-quantity-modal');
         root.hidden = true; backdrop.hidden = true;
@@ -114,12 +125,7 @@
                 try {
                     update(); if (apply.disabled || !form.reportValidity()) return;
                     validate();
-                    const members = rows.flatMap((row, index) => {
-                        const quantity = Number(inputs[index].value); if (!quantity) return [];
-                        const allocations = window.ItemSelectionService.resolve({ items: row.items, thingIds: row.items.map(thing => thing.id), ...(row.exact ? {} : { rarity: row.rarity, level: row.level }), quantity, rarityDefinitions });
-                        return allocations.map(allocation => ({ thing: items.find(thing => thing.id === allocation.thingId), quantity: allocation.count }));
-                    });
-                    finish(members);
+                    finish(allocate(inputs.map(input => Number(input.value))));
                 } catch (failure) { error.textContent = failure.message; error.hidden = false; window.AIRPG_PAGE_FEEDBACK.showError(failure); }
             });
             stack.rememberFocus(root); stack.setVisible(root, true); update(); inputs[0].focus(); inputs[0].select();

@@ -1,0 +1,19 @@
+<response>
+  <salvageResults>
+    <result>
+      <level>Selected degree of success or failure</level>
+      <itemsConsumed optional="true">
+        <item optional="true" multiple="true">
+          <thingId>Exact selected source ID</thingId>
+          <quantity>Full selected quantity for this source</quantity>
+        </item>
+      </itemsConsumed>
+      <itemsRecovered optional="true">
+        <item ref="salvage-batch-output-roster-v4.schema.xml" optional="true" multiple="true"/>
+      </itemsRecovered>
+      <timeTaken optional="true">Whole-batch duration; omission inherits the base result</timeTaken>
+      <other optional="true">Additional effect for a critical outcome</other>
+      <abilities ref="craft-degree-abilities.schema.xml" optional="true"/>
+    </result>
+  </salvageResults>
+</response>

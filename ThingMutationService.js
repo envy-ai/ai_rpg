@@ -255,6 +255,11 @@ class ThingMutationService {
         }
     }
 
+    hasPendingUpdate(existingThing, prepared) {
+        const pending = ThingMutationService.#pendingContextNotifications.get(existingThing);
+        return Boolean(pending && pending.prepared === prepared);
+    }
+
     commitUpdate(existingThing, prepared, { operation = 'update' } = {}) {
         this.#requireLiveThing(existingThing, operation);
         const retried = ThingMutationService.#retryContextNotification(existingThing);

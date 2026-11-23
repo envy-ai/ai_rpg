@@ -215,6 +215,8 @@ Action suggestions render `base-context.xml.njk` with `promptType: "action-sugge
 
 **Task-only references.** Event XML schemas (including mod schemas) render once after the end marker in both standard and TinyBrain event prompts, ahead of task scene/prose inputs. TinyBrain retains that schema in its fixed task prefix and replaces the exact declared prelude during sequential refresh, without duplicating schemas or discarding accepted transcript messages. Inventory roster rarity/family catalogues likewise render once after the end marker, before task locations and characters. No schema/catalogue bulk is added to ordinary shared context. Standalone includes retain their own guarded references.
 
+**Detached item-name repair.** The shared production item-session adapter uses the native bounded/logged `item-name-regen` base-context program before matching/authoring new portable proposals. Its conditional names-only [repair insert](classes/ItemReuseService.md) asks only IDs and candidate names, preserving immutable seed/roster data and explicit original/repaired/canonical mappings. Standard and TinyBrain retain the existing owner and accepted roster; saved family identities remain authoritative. Inventory, containers, locations, named items, crafting and separation use this boundary rather than aborting at a premature new-name guard.
+
 
 **World index per turn.** `<allNpcs>` and `<worldOutline>` are frozen for the rest of a player turn (`freezeBaseContextWorldIndex`, keyed by `getBaseContextTurnKey()`), so NPCs and locations generated mid-turn do not change the cached prefix; follow-up prompts describe them in their task sections, and the next turn includes them.
 
@@ -323,6 +325,14 @@ attributes, equipment slots, owner/location/lore context (`<itemFamilyContext>`)
 and request after the base-context end marker, so it shares the cached prefix
 instead of evicting it; see [ItemReuseService](classes/ItemReuseService.md). Background plot analysis uses
 a direct tool-free completion; it cannot create trackers, events or relationships.
+
+Standard and TinyBrain item-roster and location-generation tasks render family
+input references through one shared Markdown include, with one row such as
+`* itemfamily_1: Item Name (junk, common, uncommon)`. Supplied IDs, names and
+family/rarity ordering are retained; uncommitted families without IDs omit the
+ID and colon. The rows escape dynamic XML text, remain in their existing task
+reference positions, and do not repeat during scenery expansion. Response XML
+schemas and family resolution rules are unchanged.
 
 Caching-enabled history now uses one normal entry projection across ordinary,
 crafting/harvest, improvement and generic base-context requests. Craft/event

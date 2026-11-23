@@ -22,7 +22,7 @@ const escapeXml = value => String(value).replaceAll('&', '&amp;').replaceAll('<'
 const actorNode = (actor, disciplines) => `<actor><actorId>${actor.id}</actorId><disciplines>${disciplines}</disciplines></actor>`;
 const knownTechnique = id => `<discipline><disciplineId>${TechniqueService.getDefinition(id)?.disciplineId || 'discipline-integration'}</disciplineId><techniques><technique><techniqueId>${id}</techniqueId></technique></techniques></discipline>`;
 const responseFor = (...actors) => `<startingTechniques>${actors.join('')}</startingTechniques>`;
-const itemTag = { aliases: 'alias', revisions: 'revision', acquisitionRequirements: 'requirement', useRequirements: 'requirement', accessRequirements: 'requirement', costs: 'cost', effects: 'effect', attributes: 'attribute', skills: 'skill', needBars: 'needBar' };
+const itemTag = { components: 'component', aliases: 'alias', revisions: 'revision', acquisitionRequirements: 'requirement', useRequirements: 'requirement', accessRequirements: 'requirement', costs: 'cost', effects: 'effect', attributes: 'attribute', skills: 'skill', needBars: 'needBar' };
 function xmlObject(value) {
     return Object.entries(value).map(([key, child]) => {
         if (Array.isArray(child)) {
@@ -238,6 +238,34 @@ test('starting-technique roster parser strictly validates actors, required field
         rosterActor(two, [], { includeId: false })
     ), { actors: [one, two] }), /actorId/);
 });
+
+for (const invalidKind of ['placeholder', 'missing-technique', 'missing-discipline']) {
+    test(`TinyBrain corrects ${invalidKind} in the roster before generating a technique`, async () => withWorld(async () => {
+        const actor = new Player({ id: `correct-${invalidKind}`, name: 'Mara', description: 'A newly arrived mage.', class: 'Mage', race: 'Elf' });
+        const good = startingTechniquePlan(rosterActor(actor, [rosterTechnique('Wilderness Medicine', 'Field Ward')], { includeId: false }));
+        const bad = invalidKind === 'placeholder'
+            ? good.replace('<name>Field Ward</name>', '<name>TECHNIQUE_NAME</name>')
+            : good.replace('<accessRequirements/>', `<accessRequirements><requirement><kind>${invalidKind === 'missing-technique' ? 'technique' : 'discipline'}</kind><id>missing_reference</id></requirement></accessRequirements>`);
+        const child = techniqueChild(candidate({ semanticKey: `field-ward-${invalidKind}`, name: 'Field Ward', disciplineName: 'Wilderness Medicine' }));
+        const captured = {}, beforeWorld = TechniqueService.toJSON(), beforeActor = actor.techniques.slice();
+        const restore = mockLlm([bad, good, () => {
+            assert.deepEqual(actor.techniques, beforeActor, 'roster correction has not committed actor mechanics');
+            assert.deepEqual(TechniqueService.toJSON(), beforeWorld, 'roster correction has not committed catalogue changes');
+            return child;
+        }], captured, { logPath: path.resolve(__dirname, '../tmp/starting-roster-correction.log') });
+        try {
+            await generateStartingTechniques({ actors: [actor], config: { ai: { tinybrain: true, retryAttempts: 1 } } });
+        } finally { restore(); }
+        assert.deepEqual(captured.calls.map(call => call.xmlSchema), [
+            'starting-technique-plan.schema.xml', 'starting-technique-plan.schema.xml', 'starting-technique.schema.xml'
+        ]);
+        const feedback = captured.calls[1].messages.at(-1).content;
+        assert.match(feedback, invalidKind === 'placeholder' ? /TECHNIQUE_NAME|placeholder/i : /missing_reference/);
+        assert.equal(beforeActor.length, 0);
+        assert.equal(actor.techniques.length, 1, 'one corrected roster commits one technique');
+        assert.notDeepEqual(TechniqueService.toJSON(), beforeWorld);
+    }));
+}
 
 test('starting-technique TinyBrain routing inherits the master setting and follows the effective per-prompt override', () => {
     assert.equal(isTinyBrainPromptEnabled({ ai: { tinybrain: true } }, 'starting_techniques'), true);
@@ -990,3 +1018,44 @@ for (const tinybrain of [false, true]) test(`completed actor is skipped in a mix
     assert.doesNotMatch(task, /Completed Copy|mixed-complete/);
     assert.ok(TechniqueService.getReceipt(operationIdFor(pending)));
 }));
+
+for (const tinybrain of [false, true]) {
+    test(`starting mixed weapon strike inherits revision attack toughness, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+        const actor = new Player({ name: 'Crowd Guard', description: 'A practiced combatant.', class: 'Mage', race: 'Human', level: 3 });
+        actor.setSkillValue('Spellcasting', 3);
+        const proposal = candidate({ semanticKey: `crowd-control-${tinybrain}`, name: 'Crowd Control Strike',
+            check: { kind: 'attack', skill: 'Spellcasting', attribute: 'Intelligence', toughnessAttribute: 'Strength', damageEffectiveness: 3 },
+            recipe: { components: [
+                { kind: 'damage', skillName: 'Spellcasting', attributeName: 'Intelligence', resourceProfileId: 'mana', effectId: 'strike', damageMode: 'weapon' },
+                { kind: 'debuff', skillName: 'Spellcasting', resourceProfileId: 'mana', effectId: 'hinder',
+                    statusStatKind: 'attribute', statusStatName: 'Strength', statusModifierKind: 'fixed', statusName: 'Off Balance', statusDescription: 'Unsteady.' }
+            ] } })
+            .replace('<target><kind>self</kind>', '<target><kind>single</kind>');
+        const replies = tinybrain ? [startingTechniquePlan(rosterActor(actor, [rosterTechnique('Arcane Practice', 'Crowd Control Strike')])), proposal]
+            : [responseFor(actorNode(actor, proposal))];
+        const restore = mockLlm(replies, {}, { logPath: path.resolve(__dirname, '../tmp/starting-crowd-strike.log') });
+        try { await generateStartingTechniques({ actors: [actor], config: { ai: { tinybrain, retryAttempts: 0 } }, setting: {} }); }
+        finally { restore(); }
+        assert.equal(actor.techniques.length, 1);
+        const revision = TechniqueService.getDefinition(actor.techniques[0].techniqueId).revisions[0];
+        assert.equal(revision.check.toughnessAttribute.toLowerCase(), 'strength');
+        assert.deepEqual(revision.effects.map(effect => effect.kind), ['damage', 'debuff']);
+        assert.equal(revision.effects[0].damageMode, 'weapon');
+    }, { includeMana: true }));
+
+    test(`starting strike rejects an unknown toughness attribute atomically, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+        const actor = new Player({ name: 'Invalid Guard', description: 'A combatant.', class: 'Mage', race: 'Human', level: 3 });
+        actor.setSkillValue('Spellcasting', 3);
+        const before = TechniqueService.toJSON();
+        const proposal = candidate({ semanticKey: `invalid-toughness-${tinybrain}`, name: 'Invalid Strike',
+            check: { kind: 'attack', skill: 'Spellcasting', attribute: 'Intelligence', toughnessAttribute: 'ImaginaryAttribute' },
+            effects: [{ id: 'strike', kind: 'damage', damageMode: 'weapon', multiplier: 1, bonus: 0 }] })
+            .replace('<target><kind>self</kind>', '<target><kind>single</kind>');
+        const replies = tinybrain ? [startingTechniquePlan(rosterActor(actor, [rosterTechnique('Arcane Practice', 'Invalid Strike')])), proposal]
+            : [responseFor(actorNode(actor, proposal))];
+        const restore = mockLlm(replies, {}, { logPath: path.resolve(__dirname, '../tmp/starting-invalid-toughness.log') });
+        try { await assert.rejects(generateStartingTechniques({ actors: [actor], config: { ai: { tinybrain, retryAttempts: 0 } }, setting: {} }), /ImaginaryAttribute/i); }
+        finally { restore(); }
+        assert.equal(actor.techniques.length, 0); assert.deepEqual(TechniqueService.toJSON(), before);
+    }, { includeMana: true }));
+}

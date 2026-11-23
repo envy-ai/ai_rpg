@@ -315,6 +315,29 @@ class Globals {
     return result;
   }
 
+  /** Undo transient notification bookkeeping if its existing native stage rolls back. */
+  static registerContextRollback(callback) {
+    if (typeof callback !== 'function') throw new TypeError('Context rollback continuation must be a function.');
+    const stage = Globals.#contextUpdateStage.getStore();
+    if (!stage?.active) return false;
+    if (!Globals.#turnPromptContext || stage.runtimeGeneration !== Globals.#turnPromptContext.runtimeGeneration) {
+      throw new Error('Context rollback continuation belongs to a replaced world runtime.');
+    }
+    stage.rollbackCallbacks.push(callback);
+    return true;
+  }
+
+  static #runContextRollbackCallbacks(stage, start = 0) {
+    const errors = [];
+    for (const callback of stage.rollbackCallbacks.splice(start).reverse()) {
+      try {
+        const result = callback();
+        if (result && typeof result.then === 'function') throw new TypeError('Context rollback continuation must be synchronous.');
+      } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Context rollback bookkeeping failed.', { cause: errors[0] });
+  }
+
   static #runStagedContextCommitCallbacks(pending) {
     const callbacks = pending.postCommitCallbacks || [];
     while (pending.nextPostCommitCallback < callbacks.length) {
@@ -357,23 +380,23 @@ class Globals {
       }
       const start = parent.changes.length;
       const callbackStart = parent.postCommitCallbacks.length;
+      const rollbackStart = parent.rollbackCallbacks.length;
+      const rollback = error => {
+        parent.changes.length = start;
+        parent.postCommitCallbacks.length = callbackStart;
+        try { Globals.#runContextRollbackCallbacks(parent, rollbackStart); }
+        catch (undoError) { throw new AggregateError([error, undoError], 'Native mutation and context rollback bookkeeping failed.', { cause: error }); }
+        throw error;
+      };
       try {
         const result = callback();
         return result && typeof result.then === 'function'
-          ? Promise.resolve(result).catch(error => {
-            parent.changes.length = start;
-            parent.postCommitCallbacks.length = callbackStart;
-            throw error;
-          })
+          ? Promise.resolve(result).catch(rollback)
           : result;
-      } catch (error) {
-        parent.changes.length = start;
-        parent.postCommitCallbacks.length = callbackStart;
-        throw error;
-      }
+      } catch (error) { return rollback(error); }
     }
     const stage = { active: true, runtimeGeneration, operationId, operationVersion,
-      changes: [], captured: false, released: false, postCommitCallbacks: [] };
+      changes: [], captured: false, released: false, postCommitCallbacks: [], rollbackCallbacks: [] };
     if (changes.length) {
       if (typeof Globals.captureContextBefore !== 'function'
         || typeof Globals.releaseContextBefore !== 'function') {
@@ -390,6 +413,7 @@ class Globals {
     };
     const finish = result => {
       stage.active = false;
+      stage.rollbackCallbacks.length = 0;
       const pending = { runtimeGeneration, operationId, operationVersion,
         changes: [...stage.changes], captured: stage.captured, published: false,
         released: !stage.captured, postCommitCallbacks: [...stage.postCommitCallbacks],
@@ -416,8 +440,10 @@ class Globals {
       stage.active = false;
       stage.changes.length = 0;
       stage.postCommitCallbacks.length = 0;
-      try { releaseBefore(); }
-      catch (releaseError) { throw new AggregateError([error, releaseError], 'Native mutation failed and context before-capture cleanup failed.', { cause: error }); }
+      const errors = [error];
+      try { Globals.#runContextRollbackCallbacks(stage); } catch (undoError) { errors.push(undoError); }
+      try { releaseBefore(); } catch (releaseError) { errors.push(releaseError); }
+      if (errors.length > 1) throw new AggregateError(errors, 'Native mutation failed and context rollback bookkeeping or cleanup failed.', { cause: error });
       throw error;
     };
     return Globals.#contextUpdateStage.run(stage, () => {

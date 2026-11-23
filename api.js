@@ -9,12 +9,21 @@ const ItemCatalogue = require('./ItemCatalogue.js');
 const CanonicalItemFamilyService = require('./CanonicalItemFamilyService.js');
 const CanonicalItemOutputBatch = require('./CanonicalItemOutputBatch.js');
 const { commitCraftingItems } = require('./CraftingItemCommit.js');
+const {
+    CRAFTING_INTERLUDE_XML_ROOT,
+    DEFAULT_CRAFTING_INTERLUDE_THRESHOLD_MINUTES,
+    getCraftingInterludeParticipants,
+    parseCraftingInterludeResponse,
+    parseCraftingInterludeMotives,
+    parseCraftingInterludeInitiatives
+} = require('./CraftingInterlude.js');
 const { commitItemSeparation } = require('./ItemSeparationTransaction.js');
 const { parseItemBatchPlan } = require('./ItemBatchGenerationPlan.js');
 const { getThingGenerationSchemaExtensions } = require('./ThingGenerationSchema.js');
 const Technique = require('./Technique.js');
 const TechniqueService = require('./TechniqueService.js');
 const TechniqueSelectionContext = require('./TechniqueSelectionContext.js');
+const { buildActionItemSelectionTask, parseActionItemSelection } = require('./ActionItemDetails.js');
 const { resolveActionIconTarget } = require('./ActionIconTarget.js');
 const { generateStartingTechniques } = require('./StartingTechniques.js');
 const { authorNewAbilityAttachments, generateAbilityAttachmentDraft, requireOwnedAbility } = require('./AbilityAttachmentAuthoring.js');
@@ -76,6 +85,36 @@ async function completeWithValidatedResponse(options, parseResponse) {
     });
     if (!validated) throw new Error(`Prompt "${options.metadataLabel || 'unknown'}" returned without response validation.`);
     return { response, parsed };
+}
+
+async function expandActionItemDetails(action, { turnToken, runtimeGeneration, clientId }) {
+    if (!action.trim()) return;
+    const { familyIds, remoteLines } = Globals.prepareActionItemSelection(action);
+    const available = new Set(familyIds);
+    if (!available.size) return;
+    const metadataLabel = 'player_action_item_selection';
+    const { systemPrompt, generationPrompt } = await Globals.renderBaseContextTaskPrompt({
+        taskPrompt: buildActionItemSelectionTask(action, remoteLines)
+    });
+    let response = '';
+    try {
+        const result = await completeWithValidatedResponse({
+            messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: generationPrompt }],
+            metadataLabel, metadata: { clientId }, xmlOutput: true, expectedXmlRootTag: 'itemFamilySelection',
+            additionalPayload: { tool_choice: 'none' }, nativeToolMutationsRequired: false
+        }, text => {
+            response = text;
+            return parseActionItemSelection(text, available);
+        });
+        const owner = Globals.getTurnPromptContext();
+        if (owner?.turnToken !== turnToken || owner.runtimeGeneration !== runtimeGeneration) {
+            throw new Error('The player action changed while selecting item families. Retry the action in the current game.');
+        }
+        if (result.parsed.length) Globals.appendContextUpdate({ runtimeGeneration, operationId: `${turnToken}:item-details`,
+            operationVersion: '1', changes: [{ type: 'item-details', familyIds: result.parsed }] });
+    } finally {
+        LLMClient.logPrompt({ prefix: metadataLabel, metadataLabel, systemPrompt, generationPrompt, response });
+    }
 }
 const PromptAuditLog = require('./PromptAuditLog.js');
 const { shouldExcludeEntryFromPromptHistory, filterPromptHistoryEntries } = require('./base_context_history.js');
@@ -5727,7 +5766,8 @@ module.exports = function registerApiRoutes(scope) {
             'npc-action',
             'quest-reward',
             'random-event',
-            'while-you-were-away-player'
+            'while-you-were-away-player',
+            'while-you-were-crafting'
         ]);
         const slopHistoryRefresh = new SlopHistoryRefresh();
         const markFatalLiveSlopPreparationError = error => {
@@ -9801,6 +9841,8 @@ module.exports = function registerApiRoutes(scope) {
                         stream,
                         locationOverride: resolvedLocation,
                         suppressMoveEvents: true,
+                        // Arrival movement is committed; return updates may still introduce Things.
+                        allowMoveTurnAppearances: true,
                         suppressTimeAdvance: true,
                         suppressNeedBarEventChecks: true,
                         suppressHousekeeping: true,
@@ -9871,6 +9913,196 @@ module.exports = function registerApiRoutes(scope) {
                     movedItemScenery
                 }
                 : hiddenEntry;
+        }
+
+        async function runWhileYouWereCraftingPrompt({
+            location,
+            actor,
+            mode,
+            elapsedMinutes,
+            craftSummary,
+            parentEntryId,
+            initialNpcIds,
+            noProse,
+            clientId,
+            requestId,
+            protectedConsumptionThingIds
+        }) {
+            const threshold = Globals.config?.while_you_were_crafting_threshold_minutes
+                ?? DEFAULT_CRAFTING_INTERLUDE_THRESHOLD_MINUTES;
+            if (noProse || elapsedMinutes < threshold || !initialNpcIds.length) return null;
+
+            const player = currentPlayer;
+            const locationId = location?.id;
+            const excludedActorIds = new Set([actor.id, player.id]);
+            const getParticipants = () => getCraftingInterludeParticipants({
+                actors: initialNpcIds.map(id => players.get(id)),
+                locationId,
+                excludedActorIds
+            });
+            const participants = getParticipants();
+            if (!participants.length) return null;
+
+            const family = 'while_you_were_crafting';
+            const templateContext = {
+                ...await prepareBasePromptContext({ locationOverride: location }),
+                promptType: 'while-you-were-crafting',
+                craftingInterlude: { actorName: actor.name, mode, elapsedMinutes, summary: craftSummary, participants }
+            };
+            const useTinyBrain = isTinyBrainPromptEnabled(Globals.config, family);
+            const tinyBrain = useTinyBrain ? configureTinyBrainPromptContext(templateContext, family) : null;
+            const rendered = promptEnv.render('base-context.xml.njk', templateContext);
+            const parsedTemplate = parseXMLTemplate(rendered);
+            if (!parsedTemplate?.systemPrompt || !parsedTemplate?.generationPrompt) {
+                throw new Error('While-you-were-crafting prompt template is missing prompts.');
+            }
+
+            const allowedActorIds = participants.map(({ id }) => id);
+            const parseResponse = response => parseCraftingInterludeResponse(response, allowedActorIds);
+            const requestOptions = {
+                messages: [
+                    { role: 'system', content: parsedTemplate.systemPrompt },
+                    { role: 'user', content: parsedTemplate.generationPrompt }
+                ],
+                metadataLabel: family,
+                validateXML: false,
+                expectedXmlRootTag: CRAFTING_INTERLUDE_XML_ROOT
+            };
+            if (typeof parsedTemplate.temperature === 'number') {
+                requestOptions.temperature = parsedTemplate.temperature;
+            }
+
+            let activities;
+            if (useTinyBrain) {
+                const { result } = await runTinyBrainNarrativePrompt({
+                    family,
+                    initialRenderedTemplate: rendered,
+                    templateContext,
+                    tinyBrain,
+                    metadataLabel: family,
+                    parsers: {
+                        crafting_interlude_motives: response => ({ value: parseCraftingInterludeMotives(response, allowedActorIds) }),
+                        crafting_interlude_initiatives: response => ({ value: parseCraftingInterludeInitiatives(response, allowedActorIds) })
+                    },
+                    parserOutputContracts: {
+                        crafting_interlude_motives: { xmlOutput: false },
+                        crafting_interlude_initiatives: { xmlOutput: false }
+                    },
+                    finalParser: response => ({ value: parseResponse(response) }),
+                    finalOutputContract: { xmlOutput: true, expectedXmlRootTag: CRAFTING_INTERLUDE_XML_ROOT },
+                    requestOptions
+                });
+                activities = parseResponse(result.aiResponse);
+            } else {
+                const { response, parsed } = await completeWithValidatedResponse(requestOptions, parseResponse);
+                activities = parsed;
+                LLMClient.logPrompt({
+                    prefix: family,
+                    metadataLabel: family,
+                    systemPrompt: parsedTemplate.systemPrompt,
+                    generationPrompt: parsedTemplate.generationPrompt,
+                    response
+                });
+            }
+            if (!activities.length) return null;
+
+            let prose = activities.map(activity => activity.prose).join('\n\n');
+            if (Globals.config?.slop_buster === true) {
+                prose = await applySlopRemoval(prose);
+            }
+            const stillPresent = new Set(getParticipants().map(({ id }) => id));
+            if (currentPlayer !== player || player.currentLocation !== locationId || actor.currentLocation !== locationId
+                || activities.some(({ actorId }) => !stillPresent.has(actorId))) {
+                throw new Error('The player or an acting character changed location or availability while preparing the crafting interlude.');
+            }
+
+            const eventReplay = { version: 1, playerId: player.id, passes: [] };
+            const entry = pushChatEntry({
+                role: 'assistant',
+                type: 'while-you-were-crafting',
+                content: prose,
+                parentId: parentEntryId,
+                locationId,
+                metadata: { eventReplay }
+            }, null, locationId);
+            notifyVisibleProseEntryStored(entry, { clientId, requestId, proseType: 'while-you-were-crafting' });
+
+            // Crafting routes have no /api/chat turn anchor. Preserve a source
+            // pass on this entry for native event commands that require one.
+            const eventReplayPass = {
+                sourceEntryId: entry.id,
+                sourceContent: entry.content,
+                textToCheck: entry.content,
+                locationId,
+                eventSectionKind: 'current',
+                state: 'extracting',
+                phase: 'extracting',
+                applicationErrors: []
+            };
+            eventReplay.passes.push(eventReplayPass);
+            const eventResult = await Events.runEventChecks({
+                textToCheck: entry.content,
+                sourceEntryId: entry.id,
+                eventReplayPass,
+                locationOverride: location,
+                suppressTimeAdvance: true,
+                suppressMoveEvents: true,
+                suppressHousekeeping: true,
+                allowMoveTurnAppearances: true,
+                protectedConsumptionThingIds,
+                ignoredEventKeys: [
+                    'move_location', 'move_new_location', 'npc_arrival_departure', 'npc_first_appearance',
+                    'reveal_hidden_npc', 'thing_arrival_departure', 'thing_move_with_character'
+                ],
+                eventCheckIgnoreInstructions: 'Resolve only the local NPC activities in the text being checked. They occurred during time the crafting action already used. The crafting outcome, item consumption, and outputs are already committed. Do not replay them or interpret past events, travel, arrivals, or departures as part of these activities.'
+            });
+            if (eventResult) {
+                if (eventReplayPass.applicationErrors.length) {
+                    eventResult.postProcessingErrors ??= [];
+                    eventResult.postProcessingErrors.push(...eventReplayPass.applicationErrors);
+                }
+                appendEventSummariesToChat({
+                    ...eventResult,
+                    events: eventResult.structured || eventResult.events || null,
+                    summaryLabel: '📋 Events – While You Were Crafting',
+                    statusLabel: '🌀 Status Changes – While You Were Crafting',
+                    timeProgress: null,
+                    timestamp: entry.timestamp,
+                    parentId: entry.id,
+                    locationId
+                });
+                const confirmationIds = (eventResult.pendingQuestOffers || []).map(offer => offer.confirmationId);
+                if (confirmationIds.length) {
+                    const entries = appendPendingQuestOffersToChat({
+                        confirmationIds,
+                        timestamp: entry.timestamp,
+                        parentId: entry.id,
+                        locationId
+                    });
+                    if (entries.length) {
+                        Globals.emitToClient(null, 'chat_history_updated', { reason: 'quest_offer_pending' });
+                    }
+                }
+            }
+            return eventResult;
+        }
+
+        async function settleWhileYouWereCraftingPrompt(options) {
+            try {
+                const result = await runWhileYouWereCraftingPrompt(options);
+                const errors = result?.postProcessingErrors;
+                if (!errors?.length) return null;
+                return {
+                    message: errors.map(error => error.message).join('\n'),
+                    stack: errors.map(error => error.stack).filter(Boolean).join('\n\n') || null
+                };
+            } catch (error) {
+                console.error('Crafting completed, but the crafting interlude failed:', error);
+                return {
+                    message: error?.message || String(error),
+                    stack: typeof error?.stack === 'string' ? error.stack : null
+                };
+            }
         }
 
         let scheduledEventResolutionInProgress = false;
@@ -13184,13 +13416,21 @@ module.exports = function registerApiRoutes(scope) {
                 || null;
         }
 
+        function getCraftResultOutputItems(resultNode) {
+            return getXmlElementChildren(resultNode).flatMap(child => {
+                const tag = getXmlNodeNameKey(child);
+                if (tag === 'item') return [child];
+                return CRAFT_RESULT_OUTPUT_WRAPPERS.has(tag) ? findDirectXmlChildren(child, 'item') : [];
+            });
+        }
+
         function mergeMissingCraftItemFields(resultNode, fallbackResultNode) {
-            const fallbackItems = Array.from(fallbackResultNode?.getElementsByTagName('item') || []);
+            const fallbackItems = getCraftResultOutputItems(fallbackResultNode);
             if (!fallbackItems.length) {
                 return;
             }
 
-            Array.from(resultNode?.getElementsByTagName('item') || []).forEach((itemNode, index) => {
+            getCraftResultOutputItems(resultNode).forEach((itemNode, index) => {
                 const fallbackItem = fallbackItems[index] || fallbackItems[0] || null;
                 appendMissingDirectXmlChildren(itemNode, fallbackItem, { excludedTags: new Set(['sourcegroupid']) });
             });
@@ -13201,10 +13441,7 @@ module.exports = function registerApiRoutes(scope) {
                 return;
             }
 
-            const resultAlreadyIncludesItem = inheritItemFields
-                ? resultNode.getElementsByTagName('item').length > 0
-                : getXmlElementChildren(resultNode).some(child => getXmlNodeNameKey(child) === 'item'
-                    || (CRAFT_RESULT_OUTPUT_WRAPPERS.has(getXmlNodeNameKey(child)) && child.getElementsByTagName('item').length > 0));
+            const resultAlreadyIncludesItem = getCraftResultOutputItems(resultNode).length > 0;
             appendMissingDirectXmlChildren(resultNode, fallbackResultNode, {
                 excludedTags: CRAFT_RESULT_BASE_FIELD_EXCLUDES,
                 skipMissingChild: (fallbackChild) => {
@@ -13330,8 +13567,7 @@ module.exports = function registerApiRoutes(scope) {
                                 if (!sourceGroup) throw new Error(`${field} '${sourceGroupId}' is not a selected source group. Use one of: ${salvageSourceGroups.map(group => group.id).join(', ')}.`);
                                 rosterNode.removeChild(groupNodes[0]);
                             }
-                            const portable = parseItemBatchPlan(`<itemsPlan>${serializeXmlNode(rosterNode)}</itemsPlan>`, { rarityDefinitions: Thing.getAllRarityDefinitions() });
-                            assertCanonicalItemNamesAllowed(portable, 'craft.outputs.name');
+                            const portable = parseItemBatchPlan(`<itemsPlan>${serializeXmlNode(rosterNode)}</itemsPlan>`, { rarityDefinitions: Thing.getAllRarityDefinitions(), requireDesignIntent: true });
                             recoveredItems.push(...portable.map(entry => sourceGroup ? { ...entry, level: sourceGroup.level } : entry));
                             return;
                         }
@@ -13342,7 +13578,7 @@ module.exports = function registerApiRoutes(scope) {
                         }
                         const wrapped = `<items>${serializeXmlNode(fullNode)}</items>`;
                         //console.log('Wrapped item XML for parsing:', wrapped);
-                        const parsedItems = await parseThingsXml(wrapped, { strictXml: true }) || [];
+                        const parsedItems = await parseThingsXml(wrapped, { strictXml: true, requireShortDescription: true }) || [];
                         //console.log('Parsed items from crafting results:', parsedItems);
                         parsedItems.forEach(entry => {
                             if (entry) {
@@ -13351,9 +13587,9 @@ module.exports = function registerApiRoutes(scope) {
                         });
                     };
 
-                    const craftedParent = resultNode.getElementsByTagName('itemsCrafted')[0] || null;
+                    const craftedParent = findDirectXmlChildren(resultNode, 'itemsCrafted')[0] || null;
                     if (craftedParent) {
-                        const craftedItems = Array.from(craftedParent.getElementsByTagName('item'));
+                        const craftedItems = findDirectXmlChildren(craftedParent, 'item');
                         if (craftedItems.length) {
                             for (const itemNode of craftedItems) {
                                 await pushParsedItemNode(itemNode);
@@ -13362,9 +13598,9 @@ module.exports = function registerApiRoutes(scope) {
                     }
 
                     if (!recoveredItems.length) {
-                        const recoveredParent = resultNode.getElementsByTagName('itemsRecovered')[0] || null;
+                        const recoveredParent = findDirectXmlChildren(resultNode, 'itemsRecovered')[0] || null;
                         if (recoveredParent) {
-                            const innerItems = Array.from(recoveredParent.getElementsByTagName('item'));
+                            const innerItems = findDirectXmlChildren(recoveredParent, 'item');
                             if (innerItems.length) {
                                 for (const itemNode of innerItems) {
                                     await pushParsedItemNode(itemNode);
@@ -13813,6 +14049,7 @@ module.exports = function registerApiRoutes(scope) {
             mode = 'craft',
             stationName = null,
             intendedItemName = null,
+            craftingNotes = '',
             craftTargetType = null,
             targetName = null,
             inputItems = [],
@@ -13828,12 +14065,12 @@ module.exports = function registerApiRoutes(scope) {
                 throw new TypeError('craft-success-degree validateResults must be a function when provided.');
             }
             const schemaByMode = {
-                craft: craftTargetType === 'scenery' ? 'craft-success-degree.schema.xml' : 'craft-success-degree-v3.schema.xml',
-                process: 'craft-success-degree-v3.schema.xml',
-                repair: 'craft-success-degree-v3.schema.xml',
-                upgrade: 'craft-success-degree-v3.schema.xml',
-                salvage: selectedSalvageBatch ? 'salvage-batch-success-degree-v3.schema.xml' : 'salvage-success-degree-v3.schema.xml',
-                harvest: 'harvest-success-degree-v3.schema.xml'
+                craft: craftTargetType === 'scenery' ? 'craft-success-degree.schema.xml' : 'craft-success-degree-v4.schema.xml',
+                process: 'craft-success-degree-v4.schema.xml',
+                repair: 'craft-success-degree-v4.schema.xml',
+                upgrade: 'craft-success-degree-v4.schema.xml',
+                salvage: selectedSalvageBatch ? 'salvage-batch-success-degree-v4.schema.xml' : 'salvage-success-degree-v4.schema.xml',
+                harvest: 'harvest-success-degree-v4.schema.xml'
             };
             if (!Object.hasOwn(schemaByMode, mode)) {
                 throw new Error(`craft-success-degree mode must be craft, process, salvage, harvest, repair, or upgrade; received ${String(mode)}.`);
@@ -13841,12 +14078,13 @@ module.exports = function registerApiRoutes(scope) {
 
             const renderedTemplate = promptEnv.render('base-context.xml.njk', {
                 ...baseContext,
-                promptType: craftTargetType === 'scenery' ? 'craft-success-degree' : 'craft-success-degree-v3',
+                promptType: craftTargetType === 'scenery' ? 'craft-success-degree' : 'craft-success-degree-v4',
                 crafting_outcome_xml: baseOutcomeXml,
                 success_or_failure: successOrFailure,
                 mode,
                 stationName,
                 intendedItemName,
+                craftingNotes,
                 craftTargetType,
                 targetName,
                 inputItems,
@@ -17432,6 +17670,25 @@ module.exports = function registerApiRoutes(scope) {
                                 });
                             });
                             break;
+                        case 'equip_item':
+                            entries.forEach(entry => {
+                                if (!entry?.applied) return;
+                                const npcName = safeSummaryName(entry.actorName);
+                                const itemName = safeSummaryItem(entry.itemName, 'an item');
+                                const verb = entry.action === 'unequip' ? 'unequipped' : 'equipped';
+                                add({
+                                    icon: '🛡️',
+                                    text: `${npcName} ${verb} ${itemName}.`,
+                                    category: 'inventory',
+                                    sourceType: 'equip_item',
+                                    entityRefs: [
+                                        ...summaryEntityRef('npc', { id: entry.actorId, name: npcName }),
+                                        ...summaryEntityRef('thing', { id: entry.itemId, name: itemName })
+                                    ]
+                                });
+                                shouldRefresh = true;
+                            });
+                            break;
                         default:
                             break;
                     }
@@ -20803,7 +21060,7 @@ module.exports = function registerApiRoutes(scope) {
                     const actor = receipt.display?.actorName || receipt.actorId;
                     const technique = receipt.display?.techniqueName || receipt.techniqueId;
                     const displayReceipt = cloneCheckValue(Object.fromEntries(
-                        ['operationId', 'actorId', 'techniqueId', 'worldMinute', 'source', 'success', 'costOutcome', 'costs', 'checks', 'effects', 'display']
+                        ['operationId', 'actorId', 'techniqueId', 'worldMinute', 'source', 'success', 'costOutcome', 'costs', 'checks', 'effects', 'display', 'failure']
                             .filter(key => receipt[key] !== undefined).map(key => [key, receipt[key]])
                     ));
                     const add = (kind, id, summary) => {
@@ -23483,6 +23740,7 @@ module.exports = function registerApiRoutes(scope) {
 
         async function prepareTechniqueTeleportDestinations(options) {
             const before = TechniqueService.preview(options);
+            if (before.failure) return before;
             const teleportEffects = before.mechanics.effects.filter(effect => effect.kind === 'teleport');
             if (!teleportEffects.length) return before;
             for (const effect of teleportEffects) {
@@ -23495,7 +23753,15 @@ module.exports = function registerApiRoutes(scope) {
                 const refreshed = gameLocations.get(destinationId) || Location.get(destinationId);
                 if (!refreshed || refreshed.isStub) throw new Error(`Teleport destination "${destinationId}" remains uninitialized after expansion.`);
             }
-            const after = TechniqueService.preview(options);
+            let after;
+            try { after = TechniqueService.preview(options); }
+            catch (error) {
+                if (TechniqueService.isTargetEligibilityError(error)) {
+                    error.fatalToolExecution = true;
+                    error.fatalTinyBrainExecution = true;
+                }
+                throw error;
+            }
             if (JSON.stringify({ source: before.source, mechanics: before.mechanics, targetIds: before.targetIds, weaponItemId: before.weaponItemId }) !== JSON.stringify({ source: after.source, mechanics: after.mechanics, targetIds: after.targetIds, weaponItemId: after.weaponItemId })) throw new Error('Technique source, mechanics, targets or weapon changed while preparing the teleport destination. Refresh and retry the cast.');
             return after;
         }
@@ -26343,7 +26609,7 @@ module.exports = function registerApiRoutes(scope) {
                         promptVariables.attackSummary = summary;
                     }
                 } else {
-                    promptVariables.success_or_failure = actionResolution?.label || 'success';
+                    promptVariables.success_or_failure = techniqueExecutionFeedback.length ? 'blocked' : actionResolution?.label || 'success';
                 }
 
                 const renderedPrompt = promptEnv.render('base-context.xml.njk', promptVariables);
@@ -27753,8 +28019,12 @@ module.exports = function registerApiRoutes(scope) {
             const newTurnToken = IdGenerator.nextSequential('turn');
             currentTurnToken = newTurnToken;
             scope.currentTurnToken = newTurnToken;
-            scope.beginTurnPromptContext(newTurnToken);
             const requestBody = req.body || {};
+            const requestedAction = Array.isArray(requestBody.messages) ? requestBody.messages.at(-1) : null;
+            const actionIntent = requestedAction?.role === 'user' && typeof requestedAction.content === 'string'
+                ? requestedAction.content.trim() : '';
+            const itemFamilySummaryOnly = Boolean(actionIntent && !/^[!?@#\\]/.test(actionIntent));
+            scope.beginTurnPromptContext(newTurnToken, { itemFamilySummaryOnly });
             const techniqueTurnId = typeof requestBody.requestId === 'string' && requestBody.requestId.trim() ? requestBody.requestId.trim() : newTurnToken;
             activeTechniqueTurnId = techniqueTurnId;
             const playerTechniqueInvocations = [];
@@ -29021,6 +29291,11 @@ module.exports = function registerApiRoutes(scope) {
                 }
 
                 if (currentPlayer && userMessage && userMessage.role === 'user' && !isPromptOnlyAction) {
+                    if (itemFamilySummaryOnly && !isEmptyPlayerAction && !isForcedEventAction && !isCreativeModeAction) {
+                        await expandActionItemDetails(sanitizedUserContent, {
+                            turnToken: newTurnToken, runtimeGeneration: requestRuntimeGenerationId, clientId: stream.clientId || null
+                        });
+                    }
                     try {
                         const tickResult = tickStatusEffectsForAction({ player: currentPlayer, location });
                         if (tickResult) {
@@ -29525,12 +29800,11 @@ module.exports = function registerApiRoutes(scope) {
                                 playerTechniqueAuthoringInstructions: !isCreativeModeAction ? getPlayerTechniqueAuthoringInstructions() : '',
                                 techniqueSelectionInstructions: TechniqueSelectionContext.getTechniqueSelectionInstructions(),
                                 committedTechniqueResults: TechniqueService.getReceiptsForTurn(techniqueTurnId).map(projectTechniqueReceiptReport),
+                                techniqueExecutionFeedback: playerTechniqueInvocations.filter(invocation => invocation.metadata?.ignored).map(invocation => invocation.content),
                                 characterName: 'The player',
                                 additionalLore: additionalLore.trim(),
                                 itemContext: itemContextXml,
                                 abilityContext: abilityContextXml,
-                                travelTargetLocationId: promptTravelContext?.destinationLocation?.id || null,
-                                travelTargetLocationName: promptTravelContext?.destinationLocation?.name || null,
                                 playerActionTravelDestination,
                                 playerActionTravelMovementKind,
                                 playerActionAccompanyingCharacters,
@@ -29992,11 +30266,13 @@ module.exports = function registerApiRoutes(scope) {
                     : null;
                 const resolutionActionSequences = new Map();
                 const validatePlannedResolution = action => {
+                    let techniqueOperation;
                     try {
                         if (action.functionName === 'resolveAttack' || action.functionName === 'resolveAreaAttack') {
                             const planned = buildTechniqueAttackOperation(action.argumentsObject, action.functionName === 'resolveAreaAttack');
                             if (planned) {
                                 const { actor, operation } = planned;
+                                techniqueOperation = operation;
                                 const reference = resolveTechniqueAttemptIdentity({ ...operation, actor, turnId: techniqueTurnId });
                                 if (reference) return;
                                 if (TechniqueService.getStartBlocker(actor)) return;
@@ -30007,6 +30283,8 @@ module.exports = function registerApiRoutes(scope) {
                         }
                         if (action.functionName === 'useTechnique') {
                             const args = action.argumentsObject;
+                            if (args.reject === true) return playerTechniqueSession.validateRejection(action.techniqueAttemptKey);
+                            techniqueOperation = args;
                             const actor = resolveTechniqueActor(args.actor);
                             const reference = resolveTechniqueAttemptIdentity({ ...args, actor, turnId: techniqueTurnId });
                             if (reference) return;
@@ -30021,7 +30299,7 @@ module.exports = function registerApiRoutes(scope) {
                             resolveAttributeKey: resolveActorAttributeKey,
                             assertActorCanAttack: assertActorCanInitiateAttack
                         });
-                    } catch (error) { playerTechniqueSession.reject(action.techniqueAttemptKey, error); throw error; }
+                    } catch (error) { throw playerTechniqueSession.reject(action.techniqueAttemptKey, error, techniqueOperation); }
                 };
                 const requestOptions = {
                     messages: finalMessages,
@@ -30156,6 +30434,12 @@ module.exports = function registerApiRoutes(scope) {
                                             checkpointId: checkpoint.index,
                                             validateAction: validatePlannedResolution,
                                             executeAction: (toolCall, { resultCache }) => {
+                                                if (toolCall.functionName === 'useTechnique' && toolCall.argumentsObject.reject === true) {
+                                                    const operationId = `${techniqueTurnId}:resolution:${toolCall.id.split(':resolution:')[1]}`;
+                                                    const result = playerTechniqueSession.rejectionResult(toolCall.techniqueAttemptKey, operationId);
+                                                    playerTechniqueSession.commit(toolCall.techniqueAttemptKey);
+                                                    return result;
+                                                }
                                                 if (toolCall.functionName === 'useTechnique') return withNestedPrompt(() => executeTechniqueOperation(toolCall.argumentsObject, {
                                                     operationId: `${techniqueTurnId}:resolution:${toolCall.id.split(':resolution:')[1]}`,
                                                     turnId: techniqueTurnId,
@@ -30180,7 +30464,7 @@ module.exports = function registerApiRoutes(scope) {
                                                             }
                                                         }
                                                     })
-                                                })).then(result => { playerTechniqueSession.commit(toolCall.techniqueAttemptKey); return result; }).catch(error => { playerTechniqueSession.reject(toolCall.techniqueAttemptKey, error); throw error; });
+                                                })).then(result => { playerTechniqueSession.commit(toolCall.techniqueAttemptKey); return result; }).catch(error => { throw playerTechniqueSession.reject(toolCall.techniqueAttemptKey, error, toolCall.argumentsObject); });
                                                 const preResolved = resolvePreResolvedPlayerActionHiddenContestToolCall({
                                                     name: toolCall.functionName,
                                                     functionName: toolCall.functionName,
@@ -40740,7 +41024,8 @@ module.exports = function registerApiRoutes(scope) {
                 const actor = typeof findActorByName === 'function' ? findActorByName(name) : null;
                 return actor && actor.isNPC ? actor : null;
             },
-            findFactionByName: name => Faction.getByName(name)
+            findFactionByName: name => Faction.getByName(name),
+            resolveDeadlineTarget: scheduledEventScheduler.resolveTarget
         };
 
         async function runMainQuestPrompt({ promptType, label, variables, parse }) {
@@ -46920,6 +47205,8 @@ module.exports = function registerApiRoutes(scope) {
                         mode: degreeMode,
                         stationName,
                         intendedItemName: promptPayload.intendedItemName || intendedItemName,
+                        craftingNotes: isHarvestAction ? promptPayload.harvestNotes
+                            : isSalvageAction ? promptPayload.salvageNotes : promptPayload.craftingNotes,
                         craftTargetType: effectiveCraftTargetType,
                         targetName: degreeTargetName,
                         inputItems: craftingItemsForPrompt,
@@ -47759,6 +48046,23 @@ module.exports = function registerApiRoutes(scope) {
                         { harvestedAtMinutes: Globals.getTotalWorldMinutes() }
                     );
                 }
+                const craftingInterludeError = await settleWhileYouWereCraftingPrompt({
+                    location: locationRecord,
+                    actor: craftingActor,
+                    mode: craftingMode,
+                    elapsedMinutes: appliedTimeTakenMinutes,
+                    craftSummary: primaryActionSummaryText,
+                    parentEntryId: chatEntry?.id || null,
+                    initialNpcIds: npcIdsSharingPlayerLocationAtTurnStart,
+                    noProse: isNoProseRequest,
+                    clientId: payload.clientId,
+                    requestId: payload.requestId,
+                    protectedConsumptionThingIds: [...new Set([
+                        ...protectedConsumptionThingIds,
+                        ...consumedThingIds,
+                        ...createdThings.map(thing => thing.id)
+                    ])]
+                });
                 await processDueVehicleArrivals();
                 await processDueScheduledEvents({
                     entryCollector: null,
@@ -47805,6 +48109,7 @@ module.exports = function registerApiRoutes(scope) {
                     unmatchedConsumedNames,
                     timeTakenMinutes: appliedTimeTakenMinutes,
                     timeProgress: craftingTimeProgress,
+                    ...(craftingInterludeError ? { craftingInterludeError } : {}),
                     locationRefreshRequested: automaticHiddenNpcChecks.length > 0,
                     worldTime: buildWorldTimePayload({
                         transitions: Array.isArray(craftingTimeProgress?.transitions)
@@ -47843,6 +48148,7 @@ module.exports = function registerApiRoutes(scope) {
                         error: 'No active player available for location modification.'
                     });
                 }
+                const modificationActor = currentPlayer;
 
                 const locationId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
                 if (!locationId) {
@@ -48624,6 +48930,19 @@ module.exports = function registerApiRoutes(scope) {
                 } catch (timeEffectError) {
                     console.warn('Failed to apply time-based need/health changes after location modification:', timeEffectError?.message || timeEffectError);
                 }
+                const craftingInterludeError = await settleWhileYouWereCraftingPrompt({
+                    location: locationRecord,
+                    actor: modificationActor,
+                    mode: 'modify location',
+                    elapsedMinutes: appliedTimeTakenMinutes,
+                    craftSummary: primaryActionSummaryText,
+                    parentEntryId: chatEntry?.id || null,
+                    initialNpcIds: npcIdsSharingPlayerLocationAtTurnStart,
+                    noProse: isNoProseRequest,
+                    clientId: payload.clientId,
+                    requestId: payload.requestId,
+                    protectedConsumptionThingIds: [...consumedThingIds, ...receivedThingIds]
+                });
                 await processDueVehicleArrivals();
                 await processDueScheduledEvents({
                     entryCollector: null,
@@ -48676,6 +48995,7 @@ module.exports = function registerApiRoutes(scope) {
                     unmatchedConsumedNames,
                     timeTakenMinutes: appliedTimeTakenMinutes,
                     timeProgress: modificationTimeProgress,
+                    ...(craftingInterludeError ? { craftingInterludeError } : {}),
                     locationRefreshRequested: automaticHiddenNpcChecks.length > 0,
                     worldTime: buildWorldTimePayload({
                         transitions: Array.isArray(modificationTimeProgress?.transitions)
@@ -50167,11 +50487,18 @@ module.exports = function registerApiRoutes(scope) {
                     }
                 }
 
-                const canonicalCandidate = CanonicalItemFamilyService.prepareCanonicalUpdate({
-                    thing: existingThing, candidate: thing, catalogue: ItemCatalogue,
-                    scaleBonuses: scaleAttributeBonusesForItem
-                });
                 const originalState = existingThing.toJSON();
+                const conversion = originalState.thingType === 'scenery' && thing.thingType === 'item'
+                    ? CanonicalItemFamilyService.prepareSceneryConversion({
+                        candidate: thing, scaleBonuses: scaleAttributeBonusesForItem
+                    })
+                    : null;
+                const prepared = conversion ? { before: originalState, candidate: conversion.candidate }
+                    : CanonicalItemFamilyService.prepareDirectUpdate({
+                    thing: existingThing, candidate: thing, catalogue: ItemCatalogue,
+                    scaleBonuses: scaleAttributeBonusesForItem, value: metadata?.value
+                });
+                let canonicalCandidate = prepared.candidate;
                 const editedState = canonicalCandidate.toJSON();
                 for (const field of ['location', 'locationId', 'locationID', 'location_id', 'locationName',
                     'owner', 'ownerId', 'ownerID', 'owner_id', 'playerId', 'playerID', 'player_id',
@@ -50190,6 +50517,39 @@ module.exports = function registerApiRoutes(scope) {
                 if (imageId !== undefined && imageId !== null && (typeof imageId !== 'string' || !imageId.trim())) {
                     throw new Error('thing.imageId must be a nonblank image ID or null.');
                 }
+                if (conversion?.proposal) {
+                    // The converted record keeps its art and instance state. Validate
+                    // before registering a family, then bind the assigned family ID.
+                    thingMutationService.validateCandidate(canonicalCandidate, { operation: 'edit', existingThing });
+                    const committedFamilies = ItemCatalogue.commitFamilies([conversion.proposal]);
+                    const [family] = committedFamilies;
+                    try {
+                        if (!family) throw new Error('Scenery conversion did not register its canonical family.');
+                        canonicalCandidate = Thing.fromJSON({
+                            ...editedState, metadata: { ...editedState.metadata, itemFamilyId: family.id }
+                        }, { register: false });
+                        CanonicalItemFamilyService.assertCanonicalCandidate({
+                            thing: existingThing, candidate: canonicalCandidate, scaleBonuses: scaleAttributeBonusesForItem
+                        });
+                        thingMutationService.commitUpdate(existingThing, {
+                            before: originalState, candidate: canonicalCandidate
+                        }, { operation: 'edit' });
+                    } catch (error) {
+                        // If context publication failed after replacement, the native
+                        // update owns its retry. Keep the live item's family binding.
+                        if (existingThing.thingType !== 'item' || existingThing.metadata?.itemFamilyId !== family?.id) {
+                            try { ItemCatalogue.rollbackFamilyCommit(committedFamilies); }
+                            catch (cause) {
+                                throw new AggregateError([error, cause], 'Scenery conversion and family rollback failed.', { cause: error });
+                            }
+                        }
+                        throw error;
+                    }
+                    return res.json({
+                        success: true, thing: existingThing.toJSON(),
+                        message: 'Thing updated successfully', imageNeedsUpdate: false
+                    });
+                }
                 const familyImageBefore = canonicalFamily?.imageByRarity?.[canonicalCandidate.rarity] || null;
                 let imageNeedsUpdate = false;
                 if (canonicalFamily && imageId === undefined) {
@@ -50203,20 +50563,18 @@ module.exports = function registerApiRoutes(scope) {
                         imageNeedsUpdate = true;
                     }
                 }
-                thingMutationService.validateCandidate(canonicalCandidate, { operation: 'edit', existingThing });
-                CanonicalItemFamilyService.assertCanonicalCandidate({
-                    thing: existingThing, candidate: canonicalCandidate, catalogue: ItemCatalogue,
-                    scaleBonuses: scaleAttributeBonusesForItem
-                });
+                const assignImage = canonicalFamily && imageId !== undefined ? () => {
+                    if (typeof assignThingFamilyImage !== 'function') throw new Error('Canonical family art assignment is unavailable.');
+                    assignThingFamilyImage(existingThing, imageId, { expectedImageId: familyImageBefore });
+                } : undefined;
                 let committed;
                 try {
-                    committed = thingMutationService.commitUpdate(existingThing, {
-                        before: originalState, candidate: canonicalCandidate
-                    }, { operation: 'edit' });
-                    if (canonicalFamily && imageId !== undefined) {
-                        if (typeof assignThingFamilyImage !== 'function') throw new Error('Canonical family art assignment is unavailable.');
-                        assignThingFamilyImage(existingThing, imageId, { expectedImageId: familyImageBefore });
-                    }
+                    committed = CanonicalItemFamilyService.commitDirectUpdate({
+                        thing: existingThing, prepared, thingMutationService, operation: 'edit',
+                        scaleBonuses: scaleAttributeBonusesForItem,
+                        afterCommit: prepared.familyEdit ? assignImage : undefined
+                    });
+                    if (!prepared.familyEdit) assignImage?.();
                 } catch (error) {
                     if (committed) {
                         const rollbackErrors = [];

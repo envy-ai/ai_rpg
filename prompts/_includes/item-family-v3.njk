@@ -7,6 +7,8 @@
 <requestedFamily>
   {% if itemValueScaling and itemFamilyRequest.absoluteLevel %}<valueAtAbsoluteLevel>{{ itemFamilyRequest.absoluteLevel | xmlText }}</valueAtAbsoluteLevel>{% endif %}
   <name>{{ itemFamilyRequest.name | xmlText }}</name>
+  {% if itemFamilyRequest.designIntent %}<designIntent>{{ itemFamilyRequest.designIntent | xmlText }}</designIntent>{% endif %}
+  {% if itemFamilyRequest.notes %}<guidanceNotes>{{ itemFamilyRequest.notes | xmlText }}</guidanceNotes>{% endif %}
   {% if itemFamilyRequest.description %}<descriptionHint>{{ itemFamilyRequest.description | xmlText }}</descriptionHint>{% endif %}
   {% if itemFamilyRequest.requestedRarity %}<requestedRarity>{{ itemFamilyRequest.requestedRarity | xmlText }}</requestedRarity>{% endif %}
   {{ itemFamilySeedXml | safe }}
@@ -21,7 +23,9 @@
 <task>Author a canonical portable-item family for the requested item, including named and one-off portable items. Choose a sensible configured minimum and maximum rarity containing the requested rarity and supply every tier in that inclusive range. This is not a standard/nonstandard/reusable classification. The server binds exact name, count and absolute level; do not answer them again. Author complete intrinsic mechanics for each tier, in rarity order. Effects may differ by rarity. Use generic durable descriptions without owner, source-monster or story-specific details.</task>
 {% endif %}
 
-Every returned variant must have a nonblank description and all mechanically applicable native item fields, including complete nested target/equipper effects, valid permanent intrinsic statuses and raw unscaled attribute bonuses. Do not include instance charge amount as the family default: charged designs declare explicit initialAmount, while the engine initializes the fresh copy. Omit current holder, temporary status, hidden discovery, contained items, installed module links, source IDs and image IDs. A container may describe its empty container structure; its actual contents remain per-instance. No model output may classify whether a family is reusable.
+Description, shortDescription and designIntent inputs guide the intended design rather than require identical wording. Preserve their intended form, function and distinguishing features while writing canonical prose; populated structured mechanical seed constraints remain exact.
+
+Every newly authored variant must have a nonblank description, a required nonblank shortDescription and all mechanically applicable native item fields, including complete nested target/equipper effects, valid permanent intrinsic statuses and raw unscaled attribute bonuses. Do not include instance charge amount as the family default: charged designs declare explicit initialAmount, while the engine initializes the fresh copy. Omit current holder, temporary status, hidden discovery, contained items, installed module links, source IDs and image IDs. A container may describe its empty container structure; its actual contents remain per-instance. No model output may classify whether a family is reusable.
 {% if itemValueScaling and itemFamilyRequest.absoluteLevel %}For every newly authored rarity variant, supply its ordinary per-unit monetary value at the supplied valueAtAbsoluteLevel. Preserve rarity-dependent valuation. Do not reduce it to level 1, solve a baseline, or apply a configured price formula: the server records this observed price with the already-known absolute level and derives future levels. Do not repeat that known level in your response.{% endif %}
 {% include "_includes/generation-prompt-instructions.njk" %}
 Return exactly one XML root:
@@ -31,8 +35,10 @@ Return exactly one XML root:
 {% endif %}  <variants>
     <item>
       <description><!-- durable generic description for one variant --></description>
+      <shortDescription><!-- Required 5-10 word essence summary; omit the item name, stats and rarity. --></shortDescription>
       <type><!-- item type --></type>
       <slot><!-- native equipment slot when applicable --></slot>
+      {% set thingSeed = {} %}{% include "_includes/thing-generator-fields.njk" %}
       <attributeBonuses><attributeBonus><attribute><!-- canonical attribute --></attribute><bonus><!-- raw finite number --></bonus></attributeBonus></attributeBonuses>
       <!-- Include other applicable nested fields from the native item schema. Omit known name, count, rarity and level: the server assigns them by approved roster and variant order. -->
     </item>

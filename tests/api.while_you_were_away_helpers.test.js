@@ -2415,3 +2415,47 @@ test('player arrival caller retains accepted TinyBrain prose while scheduled-eve
     assert.doesNotMatch(source.slice(playerStart, playerEnd), /suppressVisibleProse|replacementArrivalEntry/);
     assert.match(source, /source:\s*'player_action_interruption',\s*suppressVisibleProse:\s*true/);
 });
+
+test('WYWA during a completed move applies item and scenery appearances without repeating movement or housekeeping', async () => {
+    const Events = require('../Events.js');
+    const Globals = require('../Globals.js');
+    const previousMove = Globals.processedMove;
+    const square = createLocation({ id: 'wywa-square', name: 'Square', regionId: 'wywa-region' });
+    square.things = [];
+    const regions = new Map([['wywa-region', { id: 'wywa-region', name: 'District', locationIds: [square.id], entranceLocationId: square.id }]]);
+    const generated = [], calls = [];
+    const structured = { parsed: { item_appear: [{ name: 'Violet Fabric Sample', quantity: 2, description: 'A violet woven sample.' }], scenery_appear: ['Fresh Notice Board'] }, rawEntries: {} };
+    Events.initialize({ getConfig: () => ({ omit_npc_generation: true }), generateItemsByNames: async ({ itemNames, location, options }) => {
+        const item = { id: `generated_${generated.length + 1}`, name: itemNames[0], count: 1, metadata: {} };
+        generated.push({ item, location, options });
+        location.things.push(item);
+        return [item];
+    } });
+    Events._resetTrackingSets();
+    Globals.processedMove = true;
+    try {
+        const helpers = loadWhileYouWereAwayHelpers({ currentPlayer: { id: 'player', name: 'Hero', currentLocation: square.id },
+            gameLocations: new Map([[square.id, square]]), regions,
+            llmResponse: '<response><characterUpdates></characterUpdates><proseForPlayer>A violet fabric sample lies by the fresh notice board.</proseForPlayer></response>',
+            eventsRunEventChecks: async options => {
+                calls.push(options);
+                await Events.applyEventOutcomes(structured, { location: options.locationOverride, allowMoveTurnAppearances: options.allowMoveTurnAppearances });
+                return { structured, experienceAwards: [], currencyChanges: [], environmentalDamageEvents: [], dispositionChanges: [], factionReputationChanges: [], timeProgress: null };
+            } });
+        const result = await helpers.runWhileYouWereAwayPrompt({ locationOverride: square, locationId: square.id, locationWasVisitedBeforeArrival: true, returnEntries: true });
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].allowMoveTurnAppearances, true);
+        assert.equal(calls[0].suppressMoveEvents, true);
+        assert.equal(calls[0].suppressTimeAdvance, true);
+        assert.equal(calls[0].suppressNeedBarEventChecks, true);
+        assert.equal(calls[0].suppressHousekeeping, true);
+        assert.deepEqual(Array.from(calls[0].ignoredEventKeys).sort(), ['needbar_change', 'npc_arrival_departure', 'thing_move_with_character'].sort());
+        assert.deepEqual(generated.map(entry => entry.item.name), ['Violet Fabric Sample', 'Fresh Notice Board']);
+        assert.ok(generated.every(entry => entry.location === square));
+        assert.equal(generated[0].item.count, 2);
+        assert.equal(generated[1].options.treatAsScenery, true);
+        assert.equal(result.eventResult.structured.parsed.item_appear[0].itemSnapshots[0].name, 'Violet Fabric Sample');
+        assert.equal(result.eventResult.structured.parsed.scenery_appear[0].name, 'Fresh Notice Board');
+        assert.equal(Globals.processedMove, true);
+    } finally { Globals.processedMove = previousMove; Events.initialize({}); Events._resetTrackingSets(); }
+});
