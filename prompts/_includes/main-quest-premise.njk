@@ -1,0 +1,39 @@
+<task>
+Design the premise for an optional main quest that grows out of the setting, the player character, and what has already happened. Make the conflict epic enough to sustain roughly {{ mainQuestGeneration.scopeEstimate }} playable quests, one per substage, without padding it with busywork. Give it room to escalate, to take the player into previously unexplored regions where the tone supports that, and to reach a concrete resolution. At this step develop the premise and its central cast. Stage outlines and possible endings come later.
+
+{% if mainQuestGeneration.playerGoal %}<playerGoal>{{ mainQuestGeneration.playerGoal | xmlText }}</playerGoal>
+Build the premise around the player's stated goal.
+{% else %}Choose a goal that suits this character and the story so far.
+{% endif %}
+{% if mainQuestGeneration.mode == 'sequel' %}Continue from how the earlier main quest actually ended. Carry over surviving opposition, loose threads, consequences, and recurring characters where they fit.
+{% elif mainQuestGeneration.mode == 'auto' %}Decide whether the story would benefit from continuing the earlier quest's open threads or beginning a new conflict. Report your choice in modeChosen.
+{% else %}Develop a new conflict that respects earlier events as world history.
+{% endif %}
+{% if mainQuestGeneration.previous %}
+{% set mainQuestFull = mainQuestGeneration.previous %}
+{% include "_includes/main-quest-state.njk" %}
+{% endif %}
+{% if mainQuestGeneration.followHeroJourney %}{% set heroJourneyBeats = mainQuestGeneration.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
+
+The premise is what the player can be told at the start. Keep the underlying truth GM-private. Give the opposition a motivation that can drive the conflict over time. Bind story roles to existing living NPCs or existing factions by exact name only when they clearly fit. Other roles can be cast later. Respect established facts and the banned tropes.
+</task>
+
+Output only XML with this schema:
+<mainQuestConcept>
+{% if mainQuestGeneration.mode == 'auto' %}  <modeChosen>new|sequel</modeChosen>
+{% endif %}  <title>Short title.</title>
+  <premise>Two or three player-facing sentences.</premise>
+  <hiddenTruth>The GM-private truth behind the storyline.</hiddenTruth>
+  <antagonist>
+    <description>Who or what opposes the player and what they want.</description>
+    <factionName>Exact existing faction name, or empty.</factionName>
+    <npcName>Exact existing living NPC name, or empty.</npcName>
+  </antagonist>
+  <roles>
+    <role>
+      <key>Short role name, e.g. informant.</key>
+      <description>What this role does in the story.</description>
+      <boundTo><type>npc|faction (or empty)</type><name>Exact existing name (or empty)</name></boundTo>
+    </role>
+  </roles>
+</mainQuestConcept>

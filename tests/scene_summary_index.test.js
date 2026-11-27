@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const SceneSummaries = require('../SceneSummaies.js');
 
 const {
+    buildSceneSummaryEntryIndexMap,
     countSceneSummaryIndexEntries,
     findDeletedCoveredSceneSummaryEntryIds,
     shouldIncludeEntryInSceneSummaryIndex
@@ -65,13 +66,27 @@ test('scene summary index excludes system and diagnostic entries', () => {
 
 test('automatic scene-summary threshold counter uses the shared scene-summary index', () => {
     const apiSource = fs.readFileSync(path.join(__dirname, '..', 'api.js'), 'utf8');
-    assert.match(apiSource, /countSceneSummaryIndexEntries\(entries\)/);
+    assert.match(apiSource, /buildSceneSummaryEntryIndexMap\(chatHistory\)/);
     assert.match(apiSource, /invalidateSceneSummariesForDeletedHistoryEntries/);
     const invalidationStart = apiSource.indexOf('const invalidateSceneSummariesForDeletedHistoryEntries');
     const invalidationEnd = apiSource.indexOf('const parseBatchSummaryResponse', invalidationStart);
     const invalidationSource = apiSource.slice(invalidationStart, invalidationEnd);
     assert.match(invalidationSource, /sceneSummaries\.invalidateFromEntryIds\(deletedCoveredEntryIds\)/);
     assert.doesNotMatch(invalidationSource, /sceneSummaries\.clear\(\)/);
+});
+
+test('scene summary coverage includes NPC thoughts in order and excludes their debug copy', () => {
+    const entries = [
+        { id: 'thoughts', type: 'npc-thoughts', role: 'assistant', content: '# Character thoughts as of this moment:\n- Bob: Keep the gate shut.' },
+        { id: 'action', type: 'user-action', role: 'user', content: 'I approach the gate.' },
+        { id: 'debug', type: 'llm-reasoning-debug', role: 'system', content: '- **Bob**\n  - Keep the gate shut.' },
+        { id: 'reply', type: 'player-action', role: 'assistant', content: 'The gate is barred.' }
+    ];
+    assert.deepEqual(buildSceneSummaryEntryIndexMap(entries), [
+        { entryId: 'thoughts', index: 1 },
+        { entryId: 'action', index: 2 },
+        { entryId: 'reply', index: 3 }
+    ]);
 });
 
 test('scene summary deletion check reports missing entries only inside contiguous coverage', () => {

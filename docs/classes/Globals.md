@@ -14,7 +14,7 @@ Reward integration installs canonical `characterOwnershipService` and `questLarg
 - `currentSaveVersion` and `saveFileSaveVersion`: current runtime target version and loaded save metadata version. Version `1.2` is the persisted domain-object counter-ID format; `Utils.hydrateGameState(...)` migrates older serialized data before runtime use.
 - `sceneSummaries`, `saveMetadata`, `currentSaveInfo`, `gameConfigOverrideYaml`.
 - `plotAnalysis`: structured background `plot-analysis` prompt state, persisted in save metadata.
-- `factionHousekeepingState`: compact faction intentions and the successful-review turn/timestamp boundary. `getFactionHousekeepingState()` returns a validated isolated snapshot; the setter validates before replacement. Missing older-save state and new games begin empty. See [FactionHousekeepingState](FactionHousekeepingState.md).
+- `factionHousekeepingState` stores faction activities, completed first reviews, accepted standing evidence from deferred turns, and the history boundary. `getFactionHousekeepingState()` returns a validated isolated snapshot. The setter installs the review before publishing rendered plan changes, and `retryPendingFactionHousekeepingContext()` resumes a failed publication. The canonical faction deletion owner retires the faction’s records together with its native context removal. See [FactionHousekeepingState](FactionHousekeepingState.md).
 - `travelHistory`, `slopWords`, `slopTrigrams`.
 - `_playerArrivalVisitStates` (transient per-request map of player movement destination ids to their pre-arrival `visited` state and `lastVisitedTime`).
 - `worldTime`, `calendarDefinition`: canonical minute-based world clock and normalized calendar definition.

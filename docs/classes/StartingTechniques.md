@@ -56,9 +56,22 @@ Generation reuses normalized-title canonical disciplines (preserving their ID an
 quantity copies receive independent learned state while sharing catalogue
 definitions. Saved legacy `unique` metadata does not limit sharing.
 
-The strict standard response is `<startingTechniques>` containing exactly one `<actor>` for the current requested character. Each actor has its exact `<actorId>` and an optional `<disciplines>` collection. Each `<discipline>` supplies an existing `<disciplineId>` OR new name/description/accessRequirements/publicAccess, followed by `<techniques><technique>` entries. Each child references `techniqueId` or contains a complete nested `candidate` without IDs/provenance or repeated disciplineId. An exact known ID under another valid parent adds membership to the one shared definition; the engine resolves stored mechanics without asking the model to repeat or prove their theme. Repeating an existing membership is harmless. New definitions contain only revision 1. The engine allocates missing technique IDs through the shared sequential `technique` allocator, preserving supplied/server-reserved IDs; saved and returned identities remain authoritative. New disciplines use the complete normalized title through the shared full-title identity adapter, reusing existing exact canonical IDs. Empty/omitted actor disciplines are valid. Repeated parent IDs or normalized names append entries in encounter order and retain first canonical metadata. Detached parent lookup spans actors, so later blocks may reference an earlier new parent's title-derived ID.
+The standard `<startingTechniques>` response contains one `<actor>` for the
+current character, with its exact `actorId` and an optional `disciplines` list.
+With an active world-profile policy, each discipline group supplies its
+canonical `disciplineId`. A new candidate uses a listed category or
+**Miscellaneous** when none fits. Existing techniques use their exact
+`techniqueId` and can retain a saved membership outside the profile list.
+A new membership on an existing technique uses the current placement choices.
+The server preserves the shared definition and all earlier memberships.
 
-Empty optional techniqueId and parent disciplineId leaves mean omission before branch validation; references/candidates and existing/new metadata still obey their conditional requirements. Shared [TechniqueXml](TechniqueXml.md) preserves optional empty values, zero/false, strict duplicates/attributes/unknown fields, nested formulas and list semantics. Every requested final actor ID remains required; only a sole TinyBrain roster actor may omit it.
+A new definition supplies complete nested candidate mechanics for revision 1,
+without candidate IDs, provenance or child `disciplineId`. The engine allocates
+technique IDs through the shared sequential allocator. Repeated parent IDs append
+entries in encounter order. Direct callers without an active placement policy
+can use the parent metadata branch described in [TechniqueXml](TechniqueXml.md).
+Every requested final actor ID remains required. Only a sole TinyBrain roster
+actor may omit it.
 
 Creation shares `getTechniqueCreationInstructions()` and recipe proposal parsing with first-use discovery. Ordinary healing supplies a semantic `revision.recipe` selector from the actor's bounded `balanceAuthoring` context; it does not supply numeric effects, costs, failure costs or metadata. The actor-aware learning batch compiles and validates each candidate before acquiring anything. A proposed common recipe must qualify for every intended learner; the engine does not substitute another skill or resource. Optional standard damage uses the same semantic envelope with explicit target/check choices. Deliberate custom damage retains its complete mechanics schema even when standard damage is available. The engine supplies known recipe/effect IDs, fresh revision 1 and unambiguous singleton selectors.
 Initial learning itself establishes durable explicit access to the selected
@@ -83,25 +96,41 @@ they must not duplicate or permanently learn a technique merely to make an
 ability grant executable. Independent learned training remains valid when
 established character facts justify it.
 
-Discipline naming and unresolved-example validation share the first-use
-authoring helpers in [TechniquePrompt](TechniquePrompt.md). New categories should
-name reusable setting-grounded practices and reuse existing disciplines where
-appropriate. Copied placeholder names/descriptions fail within the existing
-parse-and-correct loop before batch learning.
+Unresolved examples and invalid placement IDs fail within the existing
+parse-and-correct loop before batch learning. Public access to a discipline
+alone never establishes specialist training.
 
 Standard mode uses the existing XML response shape for one actor per conversation. `PromptRetryPolicy`
 owns the configured semantic/XML attempt budget separately for each actor. Requests disable inner
 XML retries and tools. Every response attempt logs its complete conversation
 and field-level correction; transport failures propagate without becoming parse retries.
 
-With effective `ai.tinybrain: true`, each character's `starting_techniques` conversation first asks for a compact `<startingTechniquePlan>` roster. Each actor contains grouped `disciplines`: an existing parent ID or new metadata once, plus child techniques containing only nonblank `name` and `description`. The actor omits actorId because the server already knows it. The parser still accepts explicitly identified multi-actor rosters for direct callers, but generation requests only one actor at a time. Empty/omitted disciplines are valid. The parser validates and resolves parent metadata once in a detached catalogue, combines repeated parents by canonical identity while preserving child encounter order, and rejects duplicate technique names within one actor/parent. It returns the existing flat actor roster with resolved parent metadata attached to each planned child.
+With effective `ai.tinybrain: true`, the first checkpoint plans a compact
+`<startingTechniquePlan>` grouped by discipline. A managed roster child can
+choose an exact known `techniqueId` or supply the name and description of a
+novel concept. A known ID under a saved parent reuses the existing membership.
+A known ID under a current profile choice can add a valid membership. A novel
+concept under a discipline outside the placement choices is rejected at the
+roster checkpoint with the valid alternatives. A single requested actor omits
+`actorId`, and an actor may leave `disciplines` empty. The parser still accepts
+explicit multi-actor rosters for direct callers.
 
-The existing TinyBrain runner then iterates the approved roster, requesting
-exactly one complete `<technique>` per checkpoint with the same child ID-or-candidate contract as standard mode. The server wraps it in the approved parent group before shared parsing; the model never repeats actor, roster or parent metadata.
+TinyBrain stages a roster's exact references immediately using the saved
+mechanics. It then expands the remaining concepts, one per checkpoint, without
+asking for another answer for any known ID. The server supplies each approved
+parent group and preserves the order of roster entries.
+
 Descriptions may expand, while the approved technique/discipline identities
 must match; discipline titles compare through the shared normalized snake_case key, so punctuation/spacing variants retain one canonical identity. Guidance requires executable mechanics to implement the approved
 concept rather than adding unrelated bonuses to bypass validation; unsupported
 passive triggers and automatic counterattacks must not be promised.
+
+For a buff or debuff, the author chooses whether the affected stat changes by
+fixed points or by a percentage. The live XML guard requires
+`<statusModifierKind>`, `<statusName>` and `<statusDescription>` before the
+status recipe or component closes. Validation feedback identifies the missing
+fields and where to put them. A signal whose only established effect is
+communication can stay in the character's narrative description.
 
 Each expansion parses against detached already accepted discipline and technique identities
 and prepares the entire cumulative actor batch before accepting that checkpoint. Later character prompts include the canonical public catalogue approved for earlier characters, allowing exact-ID reuse without installing definitions early. The shared XML reference validator accepts that detached catalogue; runtime catalogue lookups remain unchanged.
@@ -110,6 +139,11 @@ semantic reuse and managed healing/damage recipes retain their
 ordinary service validation. Corrections identify the actor and technique and
 retry only that entry. A local result builder checks roster completion without
 another model call; only then does the caller commit the final prepared batch.
+When a plan or candidate resolves to a saved technique, check-reference errors
+identify the saved definition and its actual revision field. Restating the same
+discipline and semantic key still selects those saved mechanics. The roster can
+omit an unusable optional reference. A replacement candidate must represent a
+genuinely distinct technique supported by the actor’s established facts.
 Empty repertoires, disabled/dead actors and explicit known techniques preserve
 their normal completion-receipt behavior. One fixed fact prefix, log, progress
 group and queue reservation cover each character's staged run, with no native tools. A completed conversation releases its owned queue reservation before the next character begins, including at single-request concurrency.

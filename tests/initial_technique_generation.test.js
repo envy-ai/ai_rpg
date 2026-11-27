@@ -267,6 +267,29 @@ for (const invalidKind of ['placeholder', 'missing-technique', 'missing-discipli
     }));
 }
 
+test('TinyBrain corrects an excluded profile discipline before expanding a Miscellaneous technique', async () => withWorld(async () => {
+    const actor = new Player({ id: 'profile-roster-actor', name: 'Mara', description: 'A practiced mage.', class: 'Mage', race: 'Elf' });
+    TechniqueService.addDiscipline({ id: 'old-discipline', name: 'Old Practice', description: 'A former practice.', publicAccess: false });
+    TechniqueService.configureProfileDisciplines([]);
+    const miscId = TechniqueService.getAutomaticTechniqueDisciplines().miscellaneousId;
+    const plan = id => startingTechniquePlan(`<actor><disciplines><discipline><disciplineId>${id}</disciplineId><techniques><technique><name>Field Ward</name><description>A practiced ward.</description></technique></techniques></discipline></disciplines></actor>`);
+    const beforeWorld = TechniqueService.toJSON();
+    const child = techniqueChild(candidate({ semanticKey: 'profile-field-ward', name: 'Field Ward', disciplineId: miscId }));
+    const captured = {};
+    const restore = mockLlm([plan('old-discipline'), plan(miscId), () => {
+        assert.deepEqual(TechniqueService.toJSON(), beforeWorld);
+        assert.deepEqual(actor.techniques, []);
+        return child;
+    }], captured, { logPath: path.resolve(__dirname, '../tmp/starting-profile-correction.log') });
+    try {
+        await generateStartingTechniques({ actors: [actor], config: { ai: { tinybrain: true, retryAttempts: 1 } } });
+    } finally { restore(); }
+    assert.deepEqual(captured.calls.map(call => call.xmlSchema), ['starting-technique-plan.schema.xml', 'starting-technique-plan.schema.xml', 'starting-technique.schema.xml']);
+    assert.match(captured.calls[1].messages.at(-1).content, /old-discipline.*world-profile placement choice/s);
+    assert.equal(actor.techniques.length, 1);
+    assert.equal(TechniqueService.getDefinition(actor.techniques[0].techniqueId).disciplineId, miscId);
+}));
+
 test('starting-technique TinyBrain routing inherits the master setting and follows the effective per-prompt override', () => {
     assert.equal(isTinyBrainPromptEnabled({ ai: { tinybrain: true } }, 'starting_techniques'), true);
     assert.equal(isTinyBrainPromptEnabled({
@@ -594,6 +617,41 @@ test('one common catalogue definition can be reused by two actors without sharin
     assert.equal(JSON.stringify(second.techniques[0]), actorTwoOriginal);
     assert.equal(TechniqueService.getDefinition(definitionId).revisions[0].effects[0].amount, 1);
 }));
+
+test('semantic reuse reports the invalid saved revision and leaves the catalogue untouched', async () => withWorld(async () => {
+    const actor = new Player({ id: 'saved-check-actor', name: 'Saved Check Actor', description: 'A trained mage.', class: 'Mage', race: 'Human' });
+    actor.setSkillValue('Spellcasting', 3);
+    TechniqueService.addDiscipline({ id: 'saved-check-discipline', name: 'Arcane Practice', description: 'An established practice.', publicAccess: true });
+    TechniqueService.addDefinition({ id: 'saved-check-technique', disciplineId: 'saved-check-discipline', name: 'Saved Shock', description: 'A saved action.', semanticKey: 'saved-shock', aliases: [], provenance: { kind: 'generation', reason: 'Saved invalid check fixture.' }, revisions: [{ revision: 1, target: { kind: 'self' }, check: { kind: 'automatic' }, costs: [], effects: [{ id: 'heal', kind: 'healing', amount: 1, check: { kind: 'skill', skill: 'Constitution', difficulty: 'Easy' } }] }] }, { origin: 'editor' });
+    const before = TechniqueService.toJSON();
+    const proposal = candidate({ semanticKey: 'saved-shock', name: 'Saved Shock', disciplineId: 'saved-check-discipline' });
+    const restore = mockLlm([responseFor(actorNode(actor, proposal))], {}, { logPath: path.resolve(__dirname, '../tmp/starting-saved-check.log') });
+    try {
+        await assert.rejects(generateStartingTechniques({ actors: [actor], config: { ai: { tinybrain: false, retryAttempts: 0 } }, setting: {} }), error => {
+            assert.match(error.message, /candidate\.semanticKey/);
+            assert.match(error.message, /saved-check-technique/);
+            assert.match(error.message, /revision 1/);
+            assert.match(error.message, /effects\[0\]\.check\.skill/);
+            assert.match(error.message, /Constitution/);
+            assert.match(error.message, /saved mechanics/i);
+            return true;
+        });
+    } finally { restore(); }
+    const restoreReference = mockLlm([responseFor(actorNode(actor, knownTechnique('saved-check-technique')))], {}, { logPath: path.resolve(__dirname, '../tmp/starting-saved-check-reference.log') });
+    try {
+        await assert.rejects(generateStartingTechniques({ actors: [actor], config: { ai: { tinybrain: false, retryAttempts: 0 } }, setting: {} }), error => {
+            assert.match(error.message, /techniqueId saved-check-technique/);
+            assert.match(error.message, /catalogue technique/i);
+            assert.match(error.message, /revision 1/);
+            assert.match(error.message, /effects\[0\]\.check\.skill/);
+            assert.match(error.message, /Constitution/);
+            assert.match(error.message, /omit this reference/i);
+            return true;
+        });
+    } finally { restoreReference(); }
+    assert.deepEqual(TechniqueService.toJSON(), before);
+    assert.equal(actor.techniques.length, 0);
+}, { includeMana: true }));
 
 test('rejected malformed proposal receives logged correction feedback and commits no candidate state', async () => withWorld(async () => {
     const mage = new Player({ id: 'initial-retry-mage', name: 'Retry Mage', description: 'A mage.', class: 'Mage' });
@@ -1020,6 +1078,28 @@ for (const tinybrain of [false, true]) test(`completed actor is skipped in a mix
 }));
 
 for (const tinybrain of [false, true]) {
+    test(`incomplete status recipe receives actionable correction, tinybrain=${tinybrain}`, async () => withWorld(async () => {
+        const actor = new Player({ name: 'Signal Hound', description: 'A practiced scout.', class: 'Mage', race: 'Human', level: 3 });
+        actor.setSkillValue('Spellcasting', 3);
+        const makeProposal = recipe => candidate({ semanticKey: 'signal-focus', name: 'Signal Focus', recipe });
+        const partial = makeProposal({ components: [{ kind: 'buff', statusStatKind: 'skill' }] });
+        const complete = makeProposal({ components: [{ kind: 'buff', skillName: 'Spellcasting', resourceProfileId: 'mana', statusStatKind: 'skill', statusStatName: 'Spellcasting', statusModifierKind: 'fixed', statusName: 'Focus', statusDescription: 'Improves focus.' }] });
+        const wrap = proposal => tinybrain ? techniqueChild(proposal) : responseFor(actorNode(actor, proposal));
+        const replies = tinybrain ? [startingTechniquePlan(rosterActor(actor, [rosterTechnique('Arcane Practice', 'Signal Focus')])), wrap(partial), wrap(complete)] : [wrap(partial), wrap(complete)];
+        const captured = {};
+        const restore = mockLlm(replies, captured, { logPath: path.resolve(__dirname, '../tmp/starting-status-correction.log') });
+        try { await generateStartingTechniques({ actors: [actor], config: { ai: { tinybrain, retryAttempts: 1 } }, setting: {} }); }
+        finally { restore(); }
+        const prompt = captured.calls[tinybrain ? 1 : 0].messages.map(message => message.content).join('\n');
+        const retry = captured.calls.at(-1).messages.map(message => message.content).join('\n');
+        for (const field of ['statusModifierKind', 'statusName', 'statusDescription']) {
+            assert.match(prompt, new RegExp(`<${field}>`));
+            assert.match(retry, new RegExp(`recipe\\.components\\[0\\]\\.${field}`));
+            assert.match(retry, new RegExp(`<${field}>`));
+        }
+        assert.equal(actor.techniques.length, 1);
+    }, { includeMana: true }));
+
     test(`starting mixed weapon strike inherits revision attack toughness, tinybrain=${tinybrain}`, async () => withWorld(async () => {
         const actor = new Player({ name: 'Crowd Guard', description: 'A practiced combatant.', class: 'Mage', race: 'Human', level: 3 });
         actor.setSkillValue('Spellcasting', 3);

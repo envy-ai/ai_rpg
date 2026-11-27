@@ -24,6 +24,12 @@ test('TinyBrain technique judges receive the parent transcript and each prior au
         },
         executeTechniqueOperation: async (operation, options) => {
             await options.assessDamageEffectiveness({});
+            const circumstances = options.circumstanceConversation();
+            assert.equal(circumstances.metadataLabel, 'player_action');
+            assert.equal(circumstances.messages.at(-2).content, `Judge health ${targetHealth}`);
+            const question = { role: 'user', content: `Assess cover at ${targetHealth}` };
+            const answer = { role: 'assistant', content: '<techniqueCircumstances><check/></techniqueCircumstances>' };
+            await circumstances.onAccepted({ question, answer });
             targetHealth -= 2; events.push(operation.intent);
             return { content: `receipt ${operation.intent} health ${targetHealth}`, metadata: {} };
         },
@@ -49,6 +55,7 @@ test('TinyBrain technique judges receive the parent transcript and each prior au
     assert.match(assessments[1].messages.map(message => message.content).join('\n'), /Judge health 10[\s\S]*receipt first health 8/);
     assert.match(result.conversationMessages.map(message => message.content).join('\n'), /receipt first health 8[\s\S]*Judge health 8[\s\S]*receipt second health 6/);
     retained.push(...result.retainedMessages.map(entry => entry.key));
-    assert.equal(retained.length, 6);
-    assert.equal(new Set(retained).size, 6);
+    assert.match(result.conversationMessages.map(message => message.content).join('\n'), /Assess cover at 10[\s\S]*receipt first health 8[\s\S]*Assess cover at 8[\s\S]*receipt second health 6/);
+    assert.equal(retained.length, 10);
+    assert.equal(new Set(retained).size, 10);
 });

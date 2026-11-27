@@ -21,7 +21,7 @@ test('arrival selection and per-character parser reject invalid names, duplicate
     }
 });
 
-async function runSelected(selection) {
+async function runSelected(selection, { firstProse = 'N/A', revisedProse = 'N/A' } = {}) {
     const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts'), { noCache: true }), { autoescape: false, throwOnUndefined: false });
     env.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
     const state = TinyBrainPromptRunner.createRenderState();
@@ -29,6 +29,8 @@ async function runSelected(selection) {
     const template = '_includes/while-you-were-away.tinybrain.njk';
     const initial = state.programStartMarker + env.render(template, context);
     const calls = [];
+    const debug = [];
+    let proseCount = 0;
     const runner = new TinyBrainPromptRunner({ promptEnv: env, parseXMLTemplate: generationPrompt => ({ systemPrompt: 'system', generationPrompt }), retryAttempts: 0, toolDefinitions: [], metadataLabel: 'while_you_were_away', resultBuilders: { while_away_result: buildWhileYouWereAwayResult }, logPrompt: () => path.join(__dirname, '..', 'tmp', 'wywa-reunion-mocked.log'), complete: async ({ messages, checkpoint }) => {
         calls.push(checkpoint.parserName || checkpoint.kind);
         let response;
@@ -41,13 +43,15 @@ async function runSelected(selection) {
                 assert.match(messages.at(-1).content, /<update>/);
                 response = arrival; break;
             case 'exact_xml_root': response = '<itemSceneryMoves/>'; break;
-            case 'player_action_optional_prose': response = 'N/A'; break;
-            default: response = 'Consider the arrival.';
+            case 'player_action_npc_thoughts': response = '<npcThoughts/>'; break;
+            case 'player_action_optional_prose': response = proseCount++ ? revisedProse : firstProse; break;
+            case 'revision_decision': response = '<revisionDecision><revise>no</revise></revisionDecision>'; break;
+            default: response = checkpoint.debugTitle ? 'Dialogue audit diagnostic text.' : 'Consider the arrival.';
         }
         return { aiResponse: response, conversationMessages: [...messages, { role: 'assistant', content: response }], toolInvocations: [] };
-    } });
+    }, onDebugCheckpoint: entry => debug.push(entry) });
     const result = await runner.run({ initialRenderedTemplate: initial, templateContext: context, renderState: state, programTemplateName: template });
-    return { result, calls };
+    return { result, calls, debug };
 }
 
 test('staged selection renders a self-contained update and assembles it locally; none skips update', async () => {
@@ -55,11 +59,34 @@ test('staged selection renders a self-contained update and assembles it locally;
     assert.equal(selected.calls.filter(name => name === 'while_away_arrival_update').length, 1);
     assert.match(selected.result.aiResponse, /<name>Tangle_Fang<\/name>/);
     assert.match(selected.result.aiResponse, /<travelDestination>HERE<\/travelDestination>/);
-    assert.equal(selected.calls.length, 5);
+    assert.equal(selected.calls.length, 6);
     const none = await runSelected(false);
     assert.equal(none.calls.filter(name => name === 'while_away_arrival_update').length, 0);
     assert.doesNotMatch(none.result.aiResponse, /Tangle_Fang/);
-    assert.equal(none.calls.length, 4);
+    assert.equal(none.calls.length, 5);
+});
+
+test('arrival prose retains the revised draft after a no-issues decision', async () => {
+    const { result, calls, debug } = await runSelected(true, {
+        firstProse: 'Tangle Fang greets the party.',
+        revisedProse: 'Tangle Fang waves from the doorway.'
+    });
+    assert.match(result.aiResponse, /Tangle Fang waves from the doorway/);
+    assert.doesNotMatch(result.aiResponse, /Dialogue audit diagnostic text/);
+    assert.equal(calls.filter(name => name === 'player_action_optional_prose').length, 2);
+    assert.equal(calls.filter(name => name === 'revision_decision').length, 1);
+    assert.equal(debug.length, 1);
+    assert.equal(debug[0].title, 'Dialogue audit');
+});
+
+test('optional arrival prose may be removed by the second draft while retaining updates', async () => {
+    const { result } = await runSelected(true, {
+        firstProse: 'Tangle Fang greets the party.',
+        revisedProse: 'N/A'
+    });
+    assert.doesNotMatch(result.aiResponse, /<proseForPlayer>/);
+    assert.match(result.aiResponse, /<name>Tangle_Fang<\/name>/);
+    assert.match(result.aiResponse, /<itemSceneryMoves>/);
 });
 
 test('standard prompt supplies complete HERE arrival schema with no listed NPCs', () => {

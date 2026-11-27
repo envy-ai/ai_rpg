@@ -1,0 +1,16 @@
+{% if tinyBrainNumberDialogueAudit %}10. {% endif %}Does each character have a unique voice? A quirk is not a voice. Having a character that talks like a "generic smart person" or a "generic lawyer" is so overdone that it actually makes them less unique than if they'd just spoken plainly.
+
+List each piece of character dialogue in markdown format, like this:
+
+- **Speaker Name**: "Quoted line of dialogue" (you can omit breaks in dialogue for things like 'he said')
+
+Under each quoted line, provide sub-item bullets that check the following, using a skeptical critic's perspective:
+
+  - Does it sound profound? First, write a single sentence answer. Then, if no, respond with ✅ and continue to the next check. If it does sound profound, write two sentences considering the very high bar of whether it's actually profound and actually makes sense in context, bearing in mind that it is *vastly* better for a character not to say something profound at all than it is to make some mediocre fake-profound remark. If you are not at least 95% sure that it's truly profound and makes sense, respond with 🤐 (and then exclude it when asked for the next draft) or a revised line in quotes that fits the context.
+  - Do the specific words used make sense in the context of the scene and story? First, write a single sentence answer. Then, if yes, respond with ✅ and continue to the next check. Otherwise, write two sentences explaining why the words do not make sense and provide a revised line in quotes that fits the context.
+  - Are you actually embodying the character's perspective, or are you just saying a line that kind of sounds like a thing that character archetype might say (like "generic smart person", "generic lawyer", "genki girl", "cynic", etc)? First, write a single sentence answer. Then, if you're really embodying the character's perspective, respond with ✅ and continue to the next check. Otherwise, write two sentences considering that character's current perspective and what they're thinking about. If the character would actually say something, add the new dialogue in quotes. Otherwise, respond with 🤐 and then exclude it when asked for your next draft.
+  - Is it a warning or admonishment? First, write a single sentence answer. Then, if not, respond with ✅ and continue. If so, write two sentences about the facts of the situation and one sentence about why that warning/admonishment does or does not make sense in the context of the facts, the story, and the character's perspective. If it makes sense, respond with ✅ and move on. Otherwise, provide a revised line in quotesthat fits the context, and include the revision when you're asked for the next draft.
+
+Do not write the next draft now; just write the list of dialogue lines and each sub-bullet for each line of dialogue. When you later are asked for the next draft, you will use this analysis to produce a revised version.
+
+{% llm_dummy_action_debug('Dialogue audit', true) %}

@@ -1,10 +1,18 @@
 <task>You will be provided with an XML structure representing a quest, which may have some fields filled in and others left empty. Your task is to intelligently fill in the empty fields based on the context provided by the filled fields, ensuring that the completed XML is coherent and consistent. Ensure that the quest has at least one non-optional objective. Return the completed XML structure.</task>
 
+{% if mainQuestEndingReward %}
+This quest records the reward for the player successfully resolving the main storyline. Use exactly one required objective that describes the outcome the player already achieved. Write the name and description for the player and ground the reward in how the story actually ended.
+
+Include a named and described portable item worthy of the successful ending. The server assigns legendary rarity to the first portable item. Use the newFavor branch of factionFavor for an existing faction or of individualFavor for an existing living provider. Omit beneficiaryCharacterId so the completing player receives the new permanent access. Ground the service in a plausible commitment by the provider and give its evidence in the favor's reason. Favor types and service mechanics use the same XML below. Focus the rewards on this item and favor, with 0 XP for this separate reward record.
+{% endif %}
+
 For portable physical reward items whose designs are still yours to choose, including any grant-item effects in newly authored favor benefits:
 {% include "_includes/item-proposal-novelty-guidance.njk" %}
-Do not change established quest rewards or promised favor supplies, and do not add physical rewards or grant-item effects merely to satisfy this guidance. Optional item rewards may remain absent.
+Do not change established quest rewards or promised favor supplies, and do not add physical rewards or grant-item effects merely to satisfy this guidance.{% if not mainQuestEndingReward %} Optional item rewards may remain absent.{% endif %}
 
+{% if not mainQuestEndingReward %}
 Consider all supported reward options on equal footing: XP, currency, portable items, faction reputation, NPC dispositions, party recruitment, eligible hidden-route knowledge, technique learning, technique upgrades, faction favors, individual favors, location/region ownership, large scenery for delivery, and narrative-only notes. Choose only rewards grounded in the quest, established promises, and the giver's actual authority. No category needs a quota or an extra reward merely to appear; rewards/xp is required (including explicit 0), and every other category is optional. Preserve established rewards and promised supplies when updating a quest.
+{% endif %}
 Use the main XML structure below for every category. Omit unused entries and containers, except required rewards/xp. Alternatives shown inside comments describe replacements at that same XML path, not extra required rewards. Use nested XML elements for all objects and lists; never embed JSON. Do not author operation IDs, prepared payloads, or server-managed revisions.
 
 Here is some information about the quest:
@@ -12,7 +20,7 @@ Here is some information about the quest:
   New quest origin location base level: {{ questOriginLocationLevel }}. This level is recorded now and does not change with travel, player leveling, or later location edits.
   For an existing quest, preserve its recorded originLocationLevel from context and choose relativeLevel against that anchor instead of the current location.
   Required quest level = originLocationLevel + relativeLevel and must be a positive integer. Choose relativeLevel according to the task's difficulty; never clamp it or use the player's level as the anchor.
-  The required rewards/xp is an authored base XP value, not a promise of that many final XP. Use 25 base XP per required objective as the baseline, counting at least one objective; adjust that authored value when the quest warrants it. On completion it becomes ceil(base XP * quest level / completing player level), then the game's normal experience scaling applies. Use 0 only for quests that should intentionally grant no XP.
+  {% if not mainQuestEndingReward %}The required rewards/xp is an authored base XP value, not a promise of that many final XP. Use 25 base XP per required objective as the baseline, counting at least one objective; adjust that authored value when the quest warrants it. On completion it becomes ceil(base XP * quest level / completing player level), then the game's normal experience scaling applies. Use 0 only for quests that should intentionally grant no XP.{% endif %}
 
 <quest>
   <name>{% if quest.name %}{{ quest.name }}{% else %}<!--An appropriate name for this quest. Use the same name as an existing one if modifying it.-->{% endif %}</name>
@@ -47,7 +55,7 @@ Here is some information about the quest:
   <rewards>
     <!--XP: authored base experience for completing the quest, scaled by the server as described above.-->
     <xp><!--Required non-negative integer base XP value. Use a whole number without units or decimal fractions, including explicit 0 when no XP is intended.--></xp>
-    <!--Portable items: physical rewards transferred into the player's inventory. Large scenery uses largeItems below. Physical item rewards are optional. If there are none, omit all <item> entries. Empty <item/> placeholders also mean no physical item reward; never use an empty placeholder for a named or described reward.-->
+    <!--Portable items: physical rewards transferred into the player's inventory. Large scenery uses largeItems below. {% if mainQuestEndingReward %}The main quest ending reward requires a named and described <item>.{% else %}Physical item rewards are optional. If there are none, omit all <item> entries. Empty <item/> placeholders also mean no physical item reward; never use an empty placeholder for a named or described reward.{% endif %}-->
     <item>
       <name><!--Concise name of a physical reward item transferred into the player's inventory. Put only the item's name here, without explanatory prose.--></name>
       <description><!--One or two sentences describing this specific physical reward item. Do not repeat or expand the name in this field. Do not list recruited allies, their equipment, services, access, promises, information, titles, or other non-item benefits here. If modifying an existing request, list all existing item rewards unless there's a very good reason to remove one or more of them. It is okay to add additional item rewards.--></description>
@@ -115,7 +123,7 @@ Here is some information about the quest:
         <techniqueId><!--Exact existing technique ID. Omit when using the discipline alternative below.--></techniqueId>
         <label><!--Short player-facing learning reward label.--></label>
         <description><!--One sentence describing the promised technique learning.--></description>
-        <!--For novel learning, replace techniqueId with this direct discipline child, using the native technique schema supplied below. It must contain exactly one complete technique candidate. An existing parent supplies disciplineId alone; for a new parent replace disciplineId with name, description, accessRequirements and optional publicAccess. Omit new IDs/provenance; no child repeats its parent disciplineId.
+        <!--For novel learning, replace techniqueId with this direct discipline child, using the native technique schema supplied below. It must contain exactly one complete technique candidate. {% if techniqueDisciplinePolicyActive %}Supply the exact profile disciplineId. Use Miscellaneous if no category fits.{% else %}An existing parent supplies disciplineId alone; for a new parent replace disciplineId with name, description, accessRequirements and optional publicAccess.{% endif %} Omit new IDs/provenance; no child repeats its parent disciplineId.
         <discipline>
           <disciplineId>EXACT_EXISTING_DISCIPLINE_ID</disciplineId>
           <techniques>

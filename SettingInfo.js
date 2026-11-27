@@ -3,6 +3,7 @@ const yaml = require('js-yaml');
 const fs = require('fs');
 const path = require('path');
 const Globals = require('./Globals.js');
+const IdGenerator = require('./IdGenerator.js');
 const { normalizeUnifiedTonalScaleSelections } = require('./UnifiedTonalScale.js');
 
 /**
@@ -53,6 +54,7 @@ class SettingInfo {
   #imageGenerationSettings;
   #imageEditSettings;
   #playerStartingLevel;
+  #levelUpRestoresHealth;
   #defaultStartingCurrency;
   #defaultPlayerName;
   #defaultPlayerDescription;
@@ -67,6 +69,7 @@ class SettingInfo {
   #perceptionSkill;
   #defaultFactionCount;
   #defaultFactions;
+  #techniqueDisciplines;
   #calendarDefinition;
   #unifiedTonalScale;
   #createdAt;
@@ -87,6 +90,13 @@ class SettingInfo {
 
   static #normalizeSelectorValue(value) {
     return typeof value === 'string' ? value.trim() : '';
+  }
+
+  static #normalizeLevelUpRestoresHealth(value = true) {
+    if (typeof value !== 'boolean') {
+      throw new TypeError('levelUpRestoresHealth must be a boolean. Use true to restore health or false to preserve the HP percentage when leveling up.');
+    }
+    return value;
   }
 
   static #normalizeStringList(value) {
@@ -350,6 +360,55 @@ class SettingInfo {
     }));
   }
 
+  static normalizeTechniqueDisciplines(value) {
+    if (value === null || value === undefined) {
+      return null;
+    }
+    if (!Array.isArray(value)) {
+      throw new Error('techniqueDisciplines must be an array. Use [] for an empty list or null to leave the list unspecified.');
+    }
+
+    const nameIndexes = new Map();
+    return Array.from(value, (entry, index) => {
+      const field = `techniqueDisciplines[${index}]`;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`${field} must be an object with name and description fields.`);
+      }
+      const unknownKey = Object.keys(entry).find(key => !['name', 'description', 'publicAccess'].includes(key));
+      if (unknownKey) {
+        throw new Error(`${field}.${unknownKey} is unsupported. Use name, description, and optional publicAccess.`);
+      }
+      const name = SettingInfo.#normalizeSelectorValue(entry.name);
+      const description = SettingInfo.#normalizeSelectorValue(entry.description);
+      if (!name) {
+        throw new Error(`${field}.name is required.`);
+      }
+      if (!description) {
+        throw new Error(`${field}.description is required.`);
+      }
+
+      let nameKey;
+      try {
+        nameKey = IdGenerator.normalizeName(name);
+      } catch (error) {
+        throw new Error(`${field}.name is invalid. ${error.message}`, { cause: error });
+      }
+      if (nameKey === 'miscellaneous') {
+        throw new Error(`${field}.name is reserved for the built-in Miscellaneous discipline. Choose a different name.`);
+      }
+      if (nameIndexes.has(nameKey)) {
+        throw new Error(`${field}.name duplicates techniqueDisciplines[${nameIndexes.get(nameKey)}].name. Choose a unique name.`);
+      }
+      nameIndexes.set(nameKey, index);
+
+      const { publicAccess = false } = entry;
+      if (typeof publicAccess !== 'boolean') {
+        throw new Error(`${field}.publicAccess must be true or false. Omit it to default to false.`);
+      }
+      return { name, description, publicAccess };
+    });
+  }
+
   static #normalizeCalendarDefinition(value) {
     if (value === null || value === undefined || value === '') {
       return null;
@@ -497,6 +556,7 @@ class SettingInfo {
 
     // Additional properties
     this.#playerStartingLevel = Math.max(1, options.playerStartingLevel || 1);
+    this.#levelUpRestoresHealth = SettingInfo.#normalizeLevelUpRestoresHealth(options.levelUpRestoresHealth);
     const parsedDefaultCurrency = Number.parseInt(options.defaultStartingCurrency, 10);
     this.#defaultStartingCurrency = Number.isFinite(parsedDefaultCurrency)
       ? Math.max(0, parsedDefaultCurrency)
@@ -530,6 +590,7 @@ class SettingInfo {
     this.#perceptionSkill = SettingInfo.#normalizeSelectorValue(options.perceptionSkill);
     this.#defaultFactionCount = SettingInfo.#normalizeFactionCount(options.defaultFactionCount);
     this.#defaultFactions = SettingInfo.#normalizeFactions(options.defaultFactions);
+    this.#techniqueDisciplines = SettingInfo.normalizeTechniqueDisciplines(options.techniqueDisciplines);
     this.#calendarDefinition = SettingInfo.#normalizeCalendarDefinition(options.calendarDefinition);
     this.#unifiedTonalScale = normalizeUnifiedTonalScaleSelections(options.unifiedTonalScale);
     this.#availableClasses = SettingInfo.#normalizeStringList(options.availableClasses);
@@ -593,6 +654,7 @@ class SettingInfo {
   get imageGenerationSettings() { return SettingInfo.#cloneJsonObject(this.#imageGenerationSettings, 'imageGenerationSettings'); }
   get imageEditSettings() { return SettingInfo.#cloneJsonObject(this.#imageEditSettings, 'imageEditSettings'); }
   get playerStartingLevel() { return this.#playerStartingLevel; }
+  get levelUpRestoresHealth() { return this.#levelUpRestoresHealth; }
   get defaultStartingCurrency() { return this.#defaultStartingCurrency; }
   get defaultPlayerName() { return this.#defaultPlayerName; }
   get defaultPlayerDescription() { return this.#defaultPlayerDescription; }
@@ -607,6 +669,9 @@ class SettingInfo {
   get perceptionSkill() { return this.#perceptionSkill; }
   get defaultFactionCount() { return this.#defaultFactionCount; }
   get defaultFactions() { return this.#defaultFactions.map(faction => JSON.parse(JSON.stringify(faction))); }
+  get techniqueDisciplines() {
+    return this.#techniqueDisciplines?.map(discipline => ({ ...discipline })) ?? null;
+  }
   get calendarDefinition() {
     return this.#calendarDefinition
       ? JSON.parse(JSON.stringify(this.#calendarDefinition))
@@ -844,6 +909,11 @@ class SettingInfo {
     this.#updateTimestamp();
   }
 
+  set levelUpRestoresHealth(value) {
+    this.#levelUpRestoresHealth = SettingInfo.#normalizeLevelUpRestoresHealth(value);
+    this.#updateTimestamp();
+  }
+
   set imagePromptPrefixFaction(value) {
     this.#imagePromptPrefixFaction = typeof value === 'string'
       ? value.replace(/\r\n/g, '\n')
@@ -1035,6 +1105,11 @@ class SettingInfo {
     this.#updateTimestamp();
   }
 
+  set techniqueDisciplines(value) {
+    this.#techniqueDisciplines = SettingInfo.normalizeTechniqueDisciplines(value);
+    this.#updateTimestamp();
+  }
+
   set calendarDefinition(value) {
     this.#calendarDefinition = SettingInfo.#normalizeCalendarDefinition(value);
     this.#updateTimestamp();
@@ -1102,7 +1177,12 @@ class SettingInfo {
 
 
   // Instance methods
-  update(updates = {}) {
+  update({ techniqueDisciplines, levelUpRestoresHealth, ...updates } = {}) {
+    const normalizedDisciplines = techniqueDisciplines === undefined
+      ? undefined
+      : SettingInfo.normalizeTechniqueDisciplines(techniqueDisciplines);
+    if (levelUpRestoresHealth !== undefined) this.levelUpRestoresHealth = levelUpRestoresHealth;
+
     // Update properties safely using defined setters
     Object.entries(updates).forEach(([key, value]) => {
       if (key === 'id' || key === 'createdAt' || key === 'lastUpdated') {
@@ -1131,6 +1211,10 @@ class SettingInfo {
       }
     });
 
+    if (normalizedDisciplines !== undefined) {
+      this.#techniqueDisciplines = normalizedDisciplines;
+      this.#updateTimestamp();
+    }
     return this;
   }
 
@@ -1178,6 +1262,7 @@ class SettingInfo {
       imageGenerationSettings: SettingInfo.#cloneJsonObject(this.#imageGenerationSettings, 'imageGenerationSettings'),
       imageEditSettings: SettingInfo.#cloneJsonObject(this.#imageEditSettings, 'imageEditSettings'),
       playerStartingLevel: this.#playerStartingLevel,
+      levelUpRestoresHealth: this.#levelUpRestoresHealth,
       defaultStartingCurrency: this.#defaultStartingCurrency,
       defaultPlayerName: this.#defaultPlayerName,
       defaultPlayerDescription: this.#defaultPlayerDescription,
@@ -1192,6 +1277,7 @@ class SettingInfo {
       perceptionSkill: this.#perceptionSkill,
       defaultFactionCount: this.#defaultFactionCount,
       defaultFactions: this.#defaultFactions.map(faction => JSON.parse(JSON.stringify(faction))),
+      techniqueDisciplines: this.techniqueDisciplines,
       calendarDefinition: this.#calendarDefinition
         ? JSON.parse(JSON.stringify(this.#calendarDefinition))
         : null,
@@ -1272,11 +1358,13 @@ class SettingInfo {
       imageGenerationSettings: SettingInfo.#cloneJsonObject(this.#imageGenerationSettings, 'imageGenerationSettings'),
       imageEditSettings: SettingInfo.#cloneJsonObject(this.#imageEditSettings, 'imageEditSettings'),
       playerStartingLevel: this.#playerStartingLevel,
+      levelUpRestoresHealth: this.#levelUpRestoresHealth,
       defaultStartingCurrency: this.#defaultStartingCurrency,
       hidingAttribute: this.#hidingAttribute,
       hidingSkill: this.#hidingSkill,
       perceptionAttribute: this.#perceptionAttribute,
       perceptionSkill: this.#perceptionSkill,
+      techniqueDisciplines: this.techniqueDisciplines,
       calendarDefinition: this.#calendarDefinition
         ? JSON.parse(JSON.stringify(this.#calendarDefinition))
         : null,

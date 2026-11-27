@@ -290,7 +290,7 @@ Response:
 - 400/404: `{ success: false, error }`
 
 Notes:
-- `Player.levelUp()` resets current health to recalculated max health and invokes the configured level-up handler.
+- `Player.levelUp()` recalculates maximum health and invokes the configured level-up handler. The active world profile's `levelUpRestoresHealth` setting controls whether the actor reaches full HP or keeps the same unrounded percentage of maximum HP.
 - The level-up handler writes a `type: level-up` chat entry with `metadata.excludeFromBaseContextHistory: true`.
 - `pendingAbilitySelection` is resolved without generating option cards.
 

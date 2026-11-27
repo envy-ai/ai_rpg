@@ -119,19 +119,7 @@ test('runEventChecks applies dedicated need-bar prompt changes with reason and i
                 const responseText = `Planning:
 - Wanderer: stamina decreases from swinging a weapon.
 
-<characters>
-  <character>
-    <name>Wanderer</name>
-    <affectedNeedBars>
-      <needBar>
-        <id>stamina</id>
-        <changeDirection>decrease</changeDirection>
-        <change>small</change>
-        <reason>swung a weapon</reason>
-      </needBar>
-    </affectedNeedBars>
-  </character>
-</characters>`;
+<needBarChanges><needBarChange><id>stamina</id><changeDirection>decrease</changeDirection><change>small</change><reason>swung a weapon</reason><characters><character>Wanderer</character></characters></needBarChange></needBarChanges>`;
                 needBarRequestOptions = options;
                 assert.equal(typeof options.responseValidator, 'function');
                 await options.responseValidator(responseText);
@@ -194,11 +182,11 @@ test('runEventChecks applies dedicated need-bar prompt changes with reason and i
         assert.equal(loggedPrefixes.includes('need_bar_event_checks'), true);
         assert.equal(needBarRequestOptions.validateXML, true);
         assert.equal(needBarRequestOptions.validateXMLStrict, true);
-        assert.equal(needBarRequestOptions.expectedXmlRootTag, 'characters');
-        assert.match('<characters></characters>', needBarRequestOptions.requiredRegex);
+        assert.equal(needBarRequestOptions.expectedXmlRootTag, 'needBarChanges');
+        assert.match('<needBarChanges></needBarChanges>', needBarRequestOptions.requiredRegex);
         assert.throws(
             () => needBarRequestOptions.responseValidator('Planning only, with no XML.'),
-            /missing a <characters> block/
+            /malformed XML|missing.*needBarChanges/i
         );
     } finally {
         Events._deps = previousDeps;

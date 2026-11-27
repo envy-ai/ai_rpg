@@ -45,6 +45,7 @@ test('short-description prompt renders NPC context and NPC response schema', () 
     assert.match(rendered, /<name>Neka<\/name>/);
     assert.match(rendered, /<aliases>Patch<\/aliases>/);
     assert.match(rendered, /<npc>[\s\S]*<shortDescription>/);
+    assert.match(rendered, /omit their current location, actions, and temporary state/i);
 });
 
 test('short-description prompt renders faction context and faction response schema', () => {
@@ -63,6 +64,7 @@ test('short-description prompt renders faction context and faction response sche
     assert.match(rendered, /<name>The Brass Concord<\/name>/);
     assert.match(rendered, /<asset>Regulatory Charter<\/asset>/);
     assert.match(rendered, /<faction>[\s\S]*<shortDescription>/);
+    assert.doesNotMatch(rendered, /omit their current location, actions, and temporary state/i);
 });
 
 test('technique backfill prompt supplies technique identity, prose and five-to-ten-word response format', () => {

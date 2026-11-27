@@ -75,6 +75,7 @@ class PromptAuditLog {
                     bridgeUsage
                 });
             },
+            observeFilteredThinkTag: details => completionTiming.recordFilteredThinkTag(details),
             transportFinished: () => completionTiming.transportFinished(),
             duringRetryDelay: async callback => {
                 if (typeof callback !== 'function') throw new TypeError('Completion retry delay requires a callback.');
@@ -133,6 +134,7 @@ class PromptAuditLog {
                 totalTokens: entry.totalTokens,
                 cachedInputTokens: entry.cachedInputTokens,
                 reasoningOutputTokens: entry.reasoningOutputTokens,
+                ...(entry.filteredThinkTag && { filteredThinkTag: entry.filteredThinkTag }),
                 startedAt,
                 attemptStartedAt: entry.startedAtUtc,
                 dispatchedAt: entry.dispatchedAtUtc,
@@ -178,7 +180,7 @@ class PromptAuditLog {
                     providerResponseId: null, providerFinishReason: null,
                     promptTokens: null, completionTokens: null,
                     totalTokens: null, cachedInputTokens: null, reasoningOutputTokens: null,
-                    retryDelayStartedAt: null, retryBackoffMs: 0
+                    retryDelayStartedAt: null, retryBackoffMs: 0, filteredThinkTag: null
                 };
             },
             transportStarted: ({ backend, streaming, model, settingsForwardedToProvider,
@@ -214,6 +216,17 @@ class PromptAuditLog {
                     ?? (bridgeUsage ? usage.cached_input_tokens : undefined));
                 numeric('reasoningOutputTokens', usage.completion_tokens_details?.reasoning_tokens
                     ?? (bridgeUsage ? usage.reasoning_output_tokens : undefined));
+            },
+            recordFilteredThinkTag: ({ source, templateEnableThinking }) => {
+                if (!activeAttempt || activeAttempt.dispatchAt === null || activeAttempt.filteredThinkTag) return;
+                activeAttempt.filteredThinkTag = {
+                    at: new Date().toISOString(),
+                    source,
+                    checkpoint: store?.stage?.checkpoint ?? null,
+                    parser: store?.stage?.parser ?? null,
+                    stageAttempt: (store && stageState(store)?.attempt) ?? null,
+                    templateEnableThinking: typeof templateEnableThinking === 'boolean' ? templateEnableThinking : null
+                };
             },
             transportFinished: () => {
                 if (activeAttempt && activeAttempt.dispatchAt !== null && activeAttempt.transportEndedAt === null) {

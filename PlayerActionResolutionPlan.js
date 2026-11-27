@@ -243,7 +243,8 @@ function validatePlayerActionResolutionReferences(action, {
     }
     if (action.functionName === 'useTechnique') {
         living(args.actor, 'technique actor');
-        if (!args.techniqueId || !Array.isArray(args.targetIds) || !args.targetIds.length) throw new Error('Technique operation needs canonical technique and target IDs.');
+        if (!args.techniqueId) throw new Error('Technique operation needs a canonical technique ID.');
+        if (args.targetIds !== undefined && (!Array.isArray(args.targetIds) || !args.targetIds.length)) throw new Error('Technique targetIds must contain canonical character IDs. Omit targets for a self technique.');
         return;
     }
     const attacker = living(args.attacker, 'attacker');

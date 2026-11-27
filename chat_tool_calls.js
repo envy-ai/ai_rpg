@@ -1,3 +1,4 @@
+const CircumstanceModifiers = require('./CircumstanceModifiers.js');
 const { resolveConfiguredPromptMaxAttempts } = require('./PromptRetryPolicy.js');
 const PromptFailureReporter = require('./PromptFailureReporter.js');
 const PromptAuditLog = require('./PromptAuditLog.js');
@@ -44,8 +45,10 @@ const RELATIONSHIP_LABEL_MAX_WORDS_TEXT = 'six';
 const CHAT_TOOLS_THAT_MAY_LAUNCH_PROMPTS = new Set([
     // An asynchronous input responder may run its own LLM prompt while this tool waits.
     'requestUserInput',
-    // A teleport may expand an existing location stub before the technique check.
+    // A technique can assess the scene before rolling or expand a teleport destination.
     'useTechnique',
+    'resolveAttack',
+    'resolveAreaAttack',
     'alterLocation',
     'alterNpc',
     'alterThing',
@@ -376,7 +379,7 @@ const CHAT_TOOL_DEFINITIONS = Object.freeze([
     {type:'function',function:{name:'listIndividualFavorProviders',description:'Read known individual favor definitions and the exact beneficiary current repeatable entitlements, including archived/deceased provider display. Optional providerCharacterId selects one exact provider. This is inspection only, not grant or activation.',parameters:{type:'object',properties:{providerCharacterId:{type:'string'},beneficiaryCharacterId:{type:'string'}},additionalProperties:false}}},
     {type:'function',function:{name:'grantIndividualFavor',description:'Grant a permanent repeatable individual service entitlement established by actual story facts. Choose exactly one existingFavorId or complete nested <newFavor> XML, using ordinary native favor fields/effects and no IDs/provider/receipts inside that definition. One-time assistance and unfulfilled promises do not qualify. Optional beneficiary defaults to the known player. This grants access only; it does not activate or apply service effects.',parameters:{type:'object',properties:{providerCharacterId:{type:'string'},beneficiaryCharacterId:{type:'string'},existingFavorId:{type:'string'},newFavorXml:{type:'string',description:'Exactly one <newFavor> native XML definition with name,shortDescription,description,cooldownMinutes,requiresTarget, optional targetPrompt/presence and effect. No JSON, IDs or arbitrary tool calls.'},reason:{type:'string',description:'Required established permanent repeatable commitment evidence.'}},required:['providerCharacterId','reason'],additionalProperties:false}}},
 
-    { type: 'function', function: { name: 'useTechnique', description: 'Resolve a known, discoverable catalogue or qualified novel technique before narrating outcomes. Supply actor, targetIds and intent for an operation. Look up actor/technique names with getTechniqueDetails before choosing source pins, targets and outcomes; its read-only XML supplies canonical IDs and mechanics. Catalogue discovery adds discoveryIntent. For the main player action, qualified novel attempts supply disciplineXml containing one XML discipline group with exactly one child technique, and omit new IDs for engine assignment. Other prompt families may use known techniques only. Use reject alone only when main player action correction offers it. Follow the shared automatic authoring contract; never duplicate effects as ordinary attacks.', parameters: { type: 'object', properties: { actor: { type: 'string' }, techniqueId: { type: 'string' }, sourceId: { type: 'string' }, targetIds: { type: 'array', items: { type: 'string' }, minItems: 1 }, weaponItemId: { type: 'string', description: 'Exact equipped weapon ID for weapon-based damage; required when several weapons qualify.' }, utilitySelections: { type: 'object', description: 'Utility choices keyed by the saved effect ID. Supply only required choices from the provided canonical facts.', additionalProperties: { type: 'object', properties: { destinationId: { type: 'string' }, actorId: { type: 'string' }, templateId: { type: 'string' } }, additionalProperties: false } }, operationId: { type: 'string', description: 'Reference an existing committed same-turn attempt only; never invent an ID.' }, newAttempt: { type: 'boolean', description: 'True only for a deliberate additional attempt; mutually exclusive with operationId.' }, intent: { type: 'string' }, discoveryIntent: { type: 'string' }, disciplineXml: { type: 'string', description: 'One shared XML <discipline> group: existing disciplineId OR new name/description/accessRequirements/publicAccess, followed by techniques containing exactly one technique/candidate. Child candidates omit disciplineId, id and provenance. No JSON payload inside XML.' }, reject: { type: 'boolean', description: 'Set true as the sole argument when correction offers an explicit rejected attempt.' } }, additionalProperties: false } } },
+    { type: 'function', function: { name: 'useTechnique', description: 'Resolve a known, discoverable catalogue or qualified novel technique before narrating outcomes. Supply actor and intent. Omit targetIds for a self technique. For a single or area technique, supply its canonical target IDs. Activate a self buff in its own useTechnique call before a subsequent ordinary attack. Look up actor/technique names with getTechniqueDetails before choosing source pins, targets and outcomes; its read-only XML supplies canonical IDs and mechanics. Catalogue discovery adds discoveryIntent. For the main player action, qualified novel attempts supply disciplineXml containing one XML discipline group with exactly one child technique, and omit new IDs for engine assignment. Other prompt families may use known techniques only. Use reject alone only when main player action correction offers it. Follow the shared automatic authoring contract; never duplicate effects as ordinary attacks.', parameters: { type: 'object', properties: { actor: { type: 'string' }, techniqueId: { type: 'string' }, sourceId: { type: 'string' }, targetIds: { type: 'array', items: { type: 'string' }, minItems: 1 }, weaponItemId: { type: 'string', description: 'Exact equipped weapon ID for weapon-based damage; required when several weapons qualify.' }, utilitySelections: { type: 'object', description: 'Utility choices keyed by the saved effect ID. Supply only required choices from the provided canonical facts.', additionalProperties: { type: 'object', properties: { destinationId: { type: 'string' }, actorId: { type: 'string' }, templateId: { type: 'string' } }, additionalProperties: false } }, operationId: { type: 'string', description: 'Reference an existing committed same-turn attempt only; never invent an ID.' }, newAttempt: { type: 'boolean', description: 'True only for a deliberate additional attempt; mutually exclusive with operationId.' }, intent: { type: 'string' }, discoveryIntent: { type: 'string' }, disciplineXml: { type: 'string', description: 'One shared XML <discipline> group: use the discipline parent specified by the automatic authoring instructions, followed by techniques containing exactly one technique/candidate. Child candidates omit disciplineId, id and provenance. No JSON payload inside XML.' }, reject: { type: 'boolean', description: 'Set true as the sole argument when correction offers an explicit rejected attempt.' } }, additionalProperties: false } } },
     {
         type: 'function',
         function: {
@@ -2627,6 +2630,14 @@ class ToolVisibleError extends Error {
     }
 }
 
+const invalidToolArgument = message => new ToolVisibleError(message, { code: 'invalid_arguments' });
+const normalizeOptionalInteger = (value, options) =>
+    CircumstanceModifiers.normalizeOptionalInteger(value, { ...options, invalidArgument: invalidToolArgument });
+const normalizeCircumstanceModifiers = (value, options) =>
+    CircumstanceModifiers.normalizeCircumstanceModifiers(value, { ...options, invalidArgument: invalidToolArgument });
+const normalizeAttackCircumstances = (value, functionName) =>
+    CircumstanceModifiers.normalizeAttackCircumstances(value, functionName, invalidToolArgument);
+
 const xmlEscapeText = (value) => String(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -3595,20 +3606,6 @@ const createChatToolRuntime = ({
     const normalizeOptionalString = (value) => {
         const trimmed = toTrimmedString(value);
         return trimmed || null;
-    };
-
-    const normalizeOptionalInteger = (value, { functionName, fieldName } = {}) => {
-        if (value === null || value === undefined || value === '') {
-            return null;
-        }
-        const numeric = Number(value);
-        if (!Number.isFinite(numeric) || !Number.isInteger(numeric)) {
-            throw new ToolVisibleError(
-                `${functionName} "${fieldName}" must be an integer when provided.`,
-                { code: 'invalid_arguments' }
-            );
-        }
-        return numeric;
     };
 
     const normalizeOptionalNumber = (value, { functionName, fieldName } = {}) => {
@@ -9038,59 +9035,6 @@ const createChatToolRuntime = ({
         return value;
     };
 
-    const normalizeAttackModifierArray = (value, {
-        functionName,
-        fieldName,
-        invertAmount = false,
-        enforceStandardRange = true
-    } = {}) => {
-        const entries = (() => {
-            if (value === null || value === undefined) {
-                return [];
-            }
-            if (Array.isArray(value)) {
-                return value;
-            }
-            if (typeof value === 'object') {
-                return [value];
-            }
-            throw new ToolVisibleError(
-                `${functionName} "${fieldName}" must be an array of modifier objects.`,
-                { code: 'invalid_arguments' }
-            );
-        })();
-
-        return entries.map((entry, index) => {
-            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-                throw new ToolVisibleError(
-                    `${functionName} "${fieldName}[${index}]" must be an object.`,
-                    { code: 'invalid_arguments' }
-                );
-            }
-            const amount = normalizeOptionalInteger(entry.amount, {
-                functionName,
-                fieldName: `${fieldName}[${index}].amount`
-            });
-            if (amount === null) {
-                throw new ToolVisibleError(
-                    `${functionName} "${fieldName}[${index}].amount" is required.`,
-                    { code: 'invalid_arguments' }
-                );
-            }
-            if (enforceStandardRange && (amount < -10 || amount > 10)) {
-                throw new ToolVisibleError(
-                    `${functionName} "${fieldName}[${index}].amount" must be between -10 and 10.`,
-                    { code: 'invalid_arguments' }
-                );
-            }
-            const reason = normalizeOptionalString(entry.reason);
-            return {
-                amount: invertAmount ? -amount : amount,
-                reason: reason && reason.toLowerCase() !== 'n/a' ? reason : null
-            };
-        });
-    };
-
     const normalizeFiniteNumberOrNull = (value) => {
         if (typeof value === 'number') {
             return Number.isFinite(value) ? value : null;
@@ -9334,23 +9278,7 @@ const createChatToolRuntime = ({
             );
         }
 
-        const attackerModifiers = normalizeAttackModifierArray(
-            circumstanceModifierObject.attackerCircumstanceModifier
-            ?? circumstanceModifierObject.attackerCircumstanceModifiers,
-            {
-                functionName,
-                fieldName: 'circumstanceModifiers.attackerCircumstanceModifier'
-            }
-        );
-        const defenderModifiers = normalizeAttackModifierArray(
-            circumstanceModifierObject.defenderCircumstanceModifier
-            ?? circumstanceModifierObject.defenderCircumstanceModifiers,
-            {
-                functionName,
-                fieldName: 'circumstanceModifiers.defenderCircumstanceModifier',
-                invertAmount: true
-            }
-        );
+        const modifiers = normalizeAttackCircumstances(circumstanceModifierObject, functionName);
 
         const attackEntry = {
             ...(techniqueOperationId !== undefined ? { techniqueOperationId } : {}),
@@ -9370,7 +9298,7 @@ const createChatToolRuntime = ({
             ability: abilityName,
             weapon: weaponName,
             damageEffectiveness: damageEffectivenessValue,
-            circumstanceModifiers: attackerModifiers.concat(defenderModifiers)
+            circumstanceModifiers: modifiers
         };
 
         const resolved = await resolveAttack({
@@ -9586,7 +9514,7 @@ const createChatToolRuntime = ({
                 { code: 'invalid_arguments' }
             );
         }
-        const sharedModifiers = normalizeAttackModifierArray(circumstanceModifiers, {
+        const sharedModifiers = normalizeCircumstanceModifiers(circumstanceModifiers, {
             functionName,
             fieldName: 'circumstanceModifiers'
         });
@@ -9650,7 +9578,7 @@ const createChatToolRuntime = ({
                 functionName,
                 fieldName: `targets[${index}].defenseInfo.toughnessAttribute`
             });
-            const targetModifiers = normalizeAttackModifierArray(target.circumstanceModifiers, {
+            const targetModifiers = normalizeCircumstanceModifiers(target.circumstanceModifiers, {
                 functionName,
                 fieldName: `targets[${index}].circumstanceModifiers`,
                 invertAmount: true
@@ -9815,7 +9743,7 @@ const createChatToolRuntime = ({
     };
 
     const normalizePlausibilityModifierArray = (value, { functionName, fieldName } = {}) => (
-        normalizeAttackModifierArray(value, { functionName, fieldName, enforceStandardRange: false })
+        normalizeCircumstanceModifiers(value, { functionName, fieldName, enforceStandardRange: false })
     );
 
     const executeResolvePlausibilityCheckTool = async ({
@@ -12977,11 +12905,12 @@ const createChatToolRuntime = ({
                 if (techniqueSession) {
                     const key = techniqueSession.nativeKey(techniqueAttack || argumentsObject, executionId);
                     let operation;
+                    const { attackCircumstances, ...routedOperation } = techniqueAttack || {};
                     try {
-                        operation = techniqueSession.normalizeNative(techniqueAttack || argumentsObject, key);
+                        operation = techniqueSession.normalizeNative(techniqueAttack ? routedOperation : argumentsObject, key);
                         toolResult = operation.reject === true
                             ? techniqueSession.rejectionResult(key, executionId)
-                            : await executeTechnique(operation, { operationId: executionId, dieRollOverride, forcedSkillCheckRoll, clientId: promptStream?.clientId || null });
+                            : await executeTechnique(operation, { operationId: executionId, dieRollOverride, forcedSkillCheckRoll, attackCircumstances, clientId: promptStream?.clientId || null });
                         if (techniqueAttack && toolResult?.metadata) toolResult.metadata.attacker = techniqueAttack.actor;
                         techniqueSession.commit(key);
                     } catch (error) { throw techniqueSession.reject(key, error, operation); }
@@ -12993,8 +12922,8 @@ const createChatToolRuntime = ({
                     }
                     if (argumentsObject.disciplineXml !== undefined || argumentsObject.discoveryIntent !== undefined) throw new Error('Automatic technique discovery is unavailable in this prompt family.');
                     if (!normalizeOptionalString(argumentsObject.actor) || !normalizeOptionalString(argumentsObject.intent)
-                        || !Array.isArray(argumentsObject.targetIds) || !argumentsObject.targetIds.length) {
-                        throw new Error('useTechnique requires actor, intent and one or more targetIds.');
+                        || (argumentsObject.targetIds !== undefined && (!Array.isArray(argumentsObject.targetIds) || !argumentsObject.targetIds.length))) {
+                        throw new Error('useTechnique requires actor and intent. Supply one or more targetIds for a single or area technique, or omit targetIds for a self technique.');
                     }
                     toolResult = executeTechnique(argumentsObject, { operationId: executionId, dieRollOverride, forcedSkillCheckRoll, clientId: promptStream?.clientId || null });
                 }
@@ -13909,5 +13838,7 @@ module.exports = {
     getChatToolDefinitions,
     isNativeToolExecutionEnabled,
     isNonBlockingTinyBrainToolInvocation,
+    normalizeAttackCircumstances,
+    normalizeCircumstanceModifiers,
     requireExplicitSkillCheckActors
 };

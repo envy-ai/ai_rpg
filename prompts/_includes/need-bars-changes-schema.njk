@@ -1,0 +1,14 @@
+<needBarChanges>
+  <needBarChange>
+    <id>exact need-bar ID</id>
+    <changeDirection>increase or decrease</changeDirection>
+    <change>small, medium, large, all, full, or empty</change>
+    <reason>10 words or fewer based on textToCheck, or N/A if unavailable</reason>
+    <characters>
+      <character>exact character name</character>
+      <character>another affected character with the same change, if any</character>
+    </characters>
+  </needBarChange>
+</needBarChanges>
+
+Group characters in one <needBarChange> only when the bar ID, direction, magnitude, and reason are identical. List each character once within that change. Use separate <needBarChange> entries for distinct effects, even when the same character and bar appear in more than one change. Keep both recovery and expenditure when both occurred. The game applies decreases before increases. Use full only with increase and empty only with decrease. Omit unaffected bars and characters. If nothing changed, return <needBarChanges/>.

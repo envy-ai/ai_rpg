@@ -44,6 +44,6 @@ Return one `<events>...</events>` block with every qualifying event for this che
 {% if tinyBrainAppendNeedBarChecks %}
 All event-category answers above are already accepted. Continue with need bars for this same prose section; do not repeat or revise those event XML answers.
 {% include "_includes/need-bars.tinybrain.njk" %}
-{% llmparse('need_bar_characters', tinyBrainNeedBarIds) as tinyBrainNeedBarCharacters %}
+{% llmparse('need_bar_changes', tinyBrainNeedBarIds) as tinyBrainNeedBarChanges %}
 {% endif %}
 {% llmresult('event_xml_result') %}

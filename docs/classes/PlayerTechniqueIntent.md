@@ -71,7 +71,7 @@ canonical receipt ID in a later tool round or plan. Full-batch preview is retain
 - `parsePlan(response,{checkpointId,completedCount=0})` is the production TinyBrain
   parser adapter, returning `{value,normalizedResponse}`. It composes the existing
   plan parser and normalizes techniques and known-ability attack shims in their
-  shared encounter order, then enforces pending omissions. Checkpoint-local slots
+  shared encounter order, then enforces pending omissions. A self technique can omit its target list because the actor determines the recipient. Checkpoint-local slots
   count only technique attempts, so inserting, removing or moving ordinary checks
   and attacks preserves pending technique and discipline reservations.
 - `beginPlan()` / `finishPlan(prefix)` prevent a corrected plan from omitting a
@@ -84,7 +84,7 @@ canonical receipt ID in a later tool round or plan. Full-batch preview is retain
 - `attackOperation(name,args)` invokes the optional API adapter for an ordinary
   attack tool/node naming a known technique ability. Main action adapters convert
   that representation to the same guarded technique operation, preserving receipt
-  references and deliberate-repeat flags rather than adding weapon damage.
+  references and deliberate-repeat flags. An ordinary attack that names a self-only technique stays an ordinary attack. A self-only activation or receipt reference uses a separate technique action with the acting character and no target list.
 - `reject(key,error)`, `commit(key)` and `assertComplete()` retain correction state
   and forbid accepting prose in place of an unresolved recognized attempt.
 

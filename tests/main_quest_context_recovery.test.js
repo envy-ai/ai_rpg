@@ -24,3 +24,27 @@ test('native MainQuest observer retains accepted guidance on operation and appen
     assert.equal(mutations, 1);
     assert.equal(context.retry(), 0);
 });
+
+test('ending reward host completes the indexed canonical quest objective through native processing', async () => {
+    const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
+    const start = source.indexOf('async function completeMainQuestEndingReward(');
+    const end = source.indexOf('\n        const pendingMainQuestContextNotifications', start);
+    assert.ok(start >= 0 && end > start);
+    const quest = { id: 'q_reward', name: 'Reward', questLineId: 'm1', objectives: [{}], rewardClaimed: false };
+    const other = { id: 'q_other' };
+    const mainQuest = { id: 'm1', title: 'Story', endingRewardQuestId: quest.id };
+    const player = { getQuestById: id => id === quest.id ? quest : null, getQuestByIndex: i => [other, quest][i] };
+    let received;
+    const context = {
+        currentPlayer: player, scope: { assertRewardGameplayCurrent() {} },
+        getCurrentPlayerLocation: () => ({ id: 'loc' }), findRegionByLocationId: () => null,
+        Events: { async processQuestObjectiveCompletionEntries(entries, state) { received = entries; quest.rewardClaimed = true; state.questCompletionErrors = []; state.questCompletionRewards = []; } },
+        Error
+    };
+    vm.runInNewContext(`${source.slice(start, end)}\nglobalThis.complete = completeMainQuestEndingReward;`, context);
+    await context.complete({ mainQuest, quest, stageOutcome: 'The threat ended.' });
+    assert.equal(received.length, 1);
+    assert.equal(received[0].questIndex, 2);
+    assert.equal(received[0].objectiveIndex, 1);
+    assert.equal(received[0].statusReason, 'The threat ended.');
+});

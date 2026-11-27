@@ -8317,6 +8317,28 @@ body.dark .thing-toggle-hint {
   right: 6px;
 }
 
+.message.llm-reasoning-debug-message {
+  --reasoning-debug-accent: #9de5de;
+  margin-right: auto;
+  background: rgba(19, 49, 54, 0.88);
+  border: 1px solid rgba(157, 229, 222, 0.34);
+  border-left: 3px solid var(--reasoning-debug-accent);
+  overflow-wrap: anywhere;
+}
+.message.llm-reasoning-debug-message summary {
+  color: var(--reasoning-debug-accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+.message.llm-reasoning-debug-message summary:focus-visible {
+  outline: 2px solid var(--reasoning-debug-accent);
+  outline-offset: 3px;
+}
+.message.llm-reasoning-debug-message .llm-reasoning-debug-content {
+  border-top: 1px solid rgba(157, 229, 222, 0.22);
+  padding-top: 0.5rem;
+}
+
 .tool-call-debug-content {
   display: flex;
   flex-direction: column;
@@ -10404,13 +10426,24 @@ body.dark .thing-toggle-hint {
   border-radius: 8px;
 }
 
+.main-quest-offer-modes,
+.main-quest-offer-range {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
 .main-quest-offer-modes {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  border-radius: 8px;
-  padding: 8px 12px;
+}
+
+.main-quest-offer-range {
+  min-width: 0;
+}
+.main-quest-offer-range .form-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 @media (max-width: 640px) {

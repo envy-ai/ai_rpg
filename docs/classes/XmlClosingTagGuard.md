@@ -13,6 +13,11 @@ markup. A changed/rewound prefix resets and replays scanner state. Incomplete
 closing-name prefixes wait for completion; alternative branches must remain viable
 prefixes of the expected close. Self-closing elements do not enter the stack.
 
+For schemas with conditional requirements, the scanner reads the declared
+selector when its element closes. The resulting requirements apply within that
+parent element. End-of-response recovery and forced opening tags use the same
+missing-field check as an attempted closing tag. See the [schema file format](XmlGenerationSchema.md#file-format).
+
 `new XmlClosingTagGuard({ mode: true | "auto", expectedRootTags: null | string[] })` exposes `inspect(responseText)`
 (null or start/end/actualName/expectedName/pattern), `isViablePrefix(responseText)`,
 `terminalState(responseText)` and `beginGeneration()`. True scans declared XML output

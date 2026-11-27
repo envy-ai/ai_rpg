@@ -199,7 +199,8 @@ test('while-you-were-away tiny-brain uses strict structured parsers and allows o
         { allowEmptyRoot: true }
     ]);
     assert.equal(state.checkpoints[1].kind, 'dummy');
-    assert.equal(state.checkpoints[2].parserName, 'player_action_optional_prose');
+    assert.equal(state.checkpoints[2].parserName, 'player_action_npc_thoughts');
+    assert.equal(state.checkpoints[3].parserName, 'player_action_optional_prose');
 });
 
 test('while-you-were-away tiny-brain requires prose when no other arrival narration exists', () => {
@@ -211,7 +212,8 @@ test('while-you-were-away tiny-brain requires prose when no other arrival narrat
         __tinyBrainState: state
     });
 
-    assert.equal(state.checkpoints[2].parserName, 'player_action_required_prose');
+    assert.equal(state.checkpoints[2].parserName, 'player_action_npc_thoughts');
+    assert.equal(state.checkpoints[3].parserName, 'player_action_required_prose');
     assert.match(rendered, /This arrival has no other narration./);
     assert.doesNotMatch(rendered, /return exactly N\/A/);
 });
@@ -221,8 +223,10 @@ test('while-you-were-away audit revisions use optional prose only for optional a
     const completed = {
         0: { value: '<itemSceneryMoves></itemSceneryMoves>' },
         1: { value: '' },
-        2: { value: 'The preceding reply already described the room.' },
-        3: { value: { revise: true, issues: 'This repeats the previous response.' } }
+        2: { value: [{ name: 'Mira', thoughts: 'The room is quiet.' }] },
+        3: { value: 'The preceding reply already described the room.' },
+        4: { value: 'No dialogue.' },
+        5: { value: { revise: false, issues: '' } }
     };
 
     const optionalState = createTinyBrainRenderState();
@@ -232,7 +236,10 @@ test('while-you-were-away audit revisions use optional prose only for optional a
         whileAwayVisibleProseRequired: false,
         __tinyBrainState: optionalState
     });
-    assert.equal(optionalState.checkpoints[4].parserName, 'player_action_optional_prose');
+    assert.equal(optionalState.checkpoints[4].debugTitle, 'Dialogue audit');
+    assert.equal(optionalState.checkpoints[4].debugLiveDeslop, true);
+    assert.equal(optionalState.checkpoints[5].parserName, 'revision_decision');
+    assert.equal(optionalState.checkpoints[6].parserName, 'player_action_optional_prose');
 
     const requiredState = createTinyBrainRenderState();
     requiredState.completedCheckpoints = structuredClone(completed);
@@ -241,7 +248,7 @@ test('while-you-were-away audit revisions use optional prose only for optional a
         whileAwayVisibleProseRequired: true,
         __tinyBrainState: requiredState
     });
-    assert.equal(requiredState.checkpoints[4].parserName, 'player_action_required_prose');
+    assert.equal(requiredState.checkpoints[6].parserName, 'player_action_required_prose');
 });
 
 test('TinyBrain audits keep required revision prose as the default for other prompt families', () => {

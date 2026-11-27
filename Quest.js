@@ -315,7 +315,7 @@ class Quest {
     }
 
     const entries = Array.isArray(value) ? value : [value];
-    return entries.map((entry) => {
+    return entries.map((entry, index) => {
       if (typeof entry === 'string') {
         const name = entry.trim();
         if (!name) {
@@ -334,7 +334,17 @@ class Quest {
       const description = typeof entry.description === 'string'
         ? entry.description.trim()
         : '';
-      return { name, description };
+      const rarityValue = entry.rarity;
+      if (rarityValue == null || (typeof rarityValue === 'string' && !rarityValue.trim())) {
+        return { name, description };
+      }
+      const rarity = typeof rarityValue === 'string'
+        ? require('./Thing.js').getRarityDefinition(rarityValue)?.key
+        : null;
+      if (!rarity) {
+        throw new Error(`quest.rewardItems[${index}].rarity must be a configured item rarity. Use a configured rarity key or omit rarity to let item generation choose.`);
+      }
+      return { name, description, rarity };
     }).filter(Boolean);
   }
 
@@ -455,11 +465,16 @@ class Quest {
     this.paused = Boolean(options.paused);
     const questLineId = typeof options.questLineId === 'string' ? options.questLineId.trim() : '';
     const stageId = typeof options.stageId === 'string' ? options.stageId.trim() : '';
+    const substageId = typeof options.substageId === 'string' ? options.substageId.trim() : '';
     if (Boolean(questLineId) !== Boolean(stageId)) {
       throw new Error(`Quest "${this.name}" must set both questLineId and stageId (a main quest stage) or neither.`);
     }
     this.questLineId = questLineId || null;
     this.stageId = stageId || null;
+    if (substageId && !stageId) {
+      throw new Error(`Quest "${this.name}" must set questLineId and stageId when it sets substageId.`);
+    }
+    this.substageId = substageId || null;
 
     this.giverName = typeof options.giverName === 'string' ? options.giverName.trim() : '';
 
@@ -649,6 +664,7 @@ class Quest {
       paused: Boolean(this.paused),
       questLineId: this.questLineId || null,
       stageId: this.stageId || null,
+      ...(this.substageId && { substageId: this.substageId }),
       giverId: this.giverId || null,
       giverName: this.giverName || null,
       giver: this.giverName || null,
@@ -705,6 +721,7 @@ class Quest {
       paused: Boolean(data.paused),
       questLineId: data.questLineId || null,
       stageId: data.stageId || null,
+      substageId: data.substageId,
       objectives: [],
       secretNotes: data.secretNotes || null
     });

@@ -46,6 +46,11 @@ function parseStartingTechniqueIds(node) {
                 : 'No public technique IDs are available; omit <startingTechniques> or leave it empty. Separate initial authoring may create new techniques later.';
             throw new Error(`${field} ${JSON.stringify(id)} is not an exact canonical technique ID in the current world catalogue. ${fix} A discipline ID/name, skill name or technique display name is not valid in this field.`);
         }
+        try {
+            TechniqueService.validateNpcStartingTechniqueChecks(id);
+        } catch (cause) {
+            throw new Error(`${field} selects saved technique ${id} (${definition.name}), whose current revision cannot be used with this world's skills. Remove this optional reference or select a different compatible catalogue ID. Saved mechanics are fixed. ${cause.message}`, { cause });
+        }
         return id;
     });
     if (new Set(ids).size !== ids.length) throw new Error(`NPC ${JSON.stringify(npcName)} <startingTechniques>/<techniqueId> values must be distinct; remove duplicate entries.`);

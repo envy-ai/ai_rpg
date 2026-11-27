@@ -88,12 +88,14 @@ test('extracted server admission captures the native builder and template once',
     const realBuild = loadBuildBasePromptContext({ currentPlayer: player, config: { soft_quest_limit: 10 }, globals: { currentPlayer: player, getWorldTimeContext: () => buildBaseRenderContext().worldTime },
         sandbox: { promptEnv: env, buildSettingPromptContext: () => buildBaseRenderContext().setting,
             TechniqueService: { getTechniqueSummaries: () => ({}) } } });
-    let builds = 0, currentOwner = null, installedSchemas;
+    let builds = 0, selections = 0, currentOwner = null, installedSchemas;
+    const scheduledSelections = [];
     const registry = new (require('../ModExtensionRegistry.js'))();
     registry.registerEntityField({ modName: 'fixture', entityType: 'player', fieldName: 'modText', type: 'string', defaultValue: '' });
     const adapters = [];
     const Globals = {
         retryPendingContextStages: () => {},
+        retryPendingFactionHousekeepingContext: () => {},
         getTurnPromptContext: () => currentOwner,
         rotateContextRuntime: (token, { projectChange, schemas }) => {
             installedSchemas = schemas;
@@ -108,14 +110,18 @@ test('extracted server admission captures the native builder and template once',
         flushPendingContextMemoryPublications: () => {},
         NATIVE_BASE_CONTEXT_BUILD: Symbol('native'), promptEnv: env, config: {},
         buildBasePromptContext: options => { builds++; const dto = realBuild(options); adapters.push(dto.nativeProjection); return dto; },
-        populateNpcSelectedMemoriesSync: () => null, populateNpcSelectedMemories: () => {}, scheduleChooseImportantMemoriesJob: () => {},
+        populateNpcSelectedMemoriesSync: () => ({ turnKey: `selection_${++selections}` }),
+        populateNpcSelectedMemories: () => {},
+        scheduleChooseImportantMemoriesJob: selection => scheduledSelections.push(selection.turnKey),
         resolveSystemPromptPrefix: () => '', LLMClient: require('../LLMClient.js'),
         parseXMLTemplate: text => ({ systemPrompt: text.match(/<systemPrompt><!\[CDATA\[([\s\S]*?)]]><\/systemPrompt>/)[1],
             generationPrompt: text.match(/<generationPrompt><!\[CDATA\[([\s\S]*?)]]><\/generationPrompt>/)[1] }) };
     vm.runInNewContext(`${source.slice(start, end)}\nglobalThis.begin = beginTurnPromptContext; globalThis.prepare = prepareBasePromptContext;`, context);
-    const first = context.begin('turn_1');
+    const first = context.begin('turn_1', { skipMemorySelectionPrompt: true });
     const prepared = await context.prepare();
     assert.equal(builds, 1);
+    assert.equal(selections, 1);
+    assert.deepEqual(scheduledSelections, []);
     assert.equal(installedSchemas.actor.modText, 'text');
     assert.equal(prepared.frozenBaseContext.generationPrefix, first.generationPrefix);
     assert.match(first.generationPrefix, /<name>Tester<\/name>/);
@@ -125,6 +131,8 @@ test('extracted server admission captures the native builder and template once',
     assert.match(second.generationPrefix, /<name>New Name<\/name>/);
     assert.doesNotMatch(first.generationPrefix, /New Name/);
     assert.equal(builds, 2);
+    assert.equal(selections, 2);
+    assert.deepEqual(scheduledSelections, ['selection_2']);
     assert.notEqual(adapters[0], adapters[1]);
     assert.equal(context.nativeBaseContextProjection, adapters[1]);
 });
@@ -137,7 +145,9 @@ test('extracted render wrapper keeps canonical core and rebuilds standalone self
     const start = source.indexOf('const renderNativePromptTemplate ='), end = source.indexOf('\n// Add JSON escape filter', start);
     assert.ok(start > 0 && end > start);
     const env = nunjucks.configure(path.join(__dirname, '..', 'prompts'), { autoescape: false });
-    require('../nunjucks_filters.js').addXmlTextFilter(env); require('../nunjucks_filters.js').addItemContextFilter(env);
+    require('../nunjucks_filters.js').addXmlTextFilter(env);
+    require('../nunjucks_filters.js').addItemContextFilter(env, { rarityDefinitions: [{ key: 'common' }] });
+    env.addGlobal('canonicalItemFamiliesV3', true);
     const player = { id: 'player_1', name: 'Initial', currentQuests: [], getAbilities: () => [], getPartyMembers: () => [],
         getStatus() { return { name: this.name, description: 'A player.', inventory: [], gear: {}, skills: [] }; } };
     const realBuild = loadBuildBasePromptContext({ currentPlayer: player, config: { soft_quest_limit: 10 },
@@ -146,20 +156,25 @@ test('extracted render wrapper keeps canonical core and rebuilds standalone self
     let builds = 0;
     const build = options => {
         builds++; const dto = realBuild(options);
+        dto.currentPlayer.inventory = [{
+            id: 'thing_fixture_lantern', itemFamilyId: 'itemfamily_fixture_lantern', name: 'Lantern',
+            thingType: 'item', rarity: 'common', level: 2, count: 3, shortDescription: 'A small lamp.'
+        }];
         dto.mainQuest = { title: 'Signal', premise: 'Find it.', currentStage: 'Search', hiddenDirection: 'Secret', prominence: 'normal' };
         dto.tonalScaleEvaluation = 'Previous tone assessment.';
         return dto;
     };
     const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: () => ({ components: [] }) });
     const materializer = new BaseContextMaterializer({ getOwner: () => owner, buildContext: build,
-        prepareSelection: () => null, captureBaseline: () => new Map(), refreshTaskContext: context => context,
+        prepareSelection: () => null, captureBaseline: () => new Map(),
+        refreshTaskContext: context => ({ ...context, itemFamilySummaryOnly: false }),
         resolveSystemPrefix: () => '', renderSnapshot: context => {
             const rendered = env.render('base-context.xml.njk', { ...context, promptType: 'external-task', externalTaskPrompt: '', baseContextEndMarker: 'PRIVATE_BOUNDARY' });
             const systemPrompt = rendered.match(/<systemPrompt><!\[CDATA\[([\s\S]*?)]]><\/systemPrompt>/)[1];
             const generation = rendered.match(/<generationPrompt><!\[CDATA\[([\s\S]*?)]]><\/generationPrompt>/)[1];
             return { systemPrompt, generationPrefix: generation.split('PRIVATE_BOUNDARY')[0] };
         } });
-    materializer.beginTurn('turn_1');
+    materializer.beginTurn('turn_1', { itemFamilySummaryOnly: true });
     env.addGlobal('getSystemPromptPrefix', () => '');
     env.addGlobal('selectFrozenBaseContext', (candidate, type, prefix) => materializer.selectFrozen(candidate, type, prefix));
     const sandbox = { promptEnv: env, getBaseContextMaterializer: () => materializer, resolveSystemPromptPrefix: (_type, options) => options.explicitPrefix || '',
@@ -167,6 +182,7 @@ test('extracted render wrapper keeps canonical core and rebuilds standalone self
         populateNpcSelectedMemoriesSync: () => {}, NATIVE_BASE_CONTEXT_BUILD: Symbol('native') };
     vm.runInNewContext(source.slice(start, end), sandbox);
     const task = materializer.prepare();
+    assert.equal(task.itemFamilySummaryOnly, false);
     player.name = 'Updated';
     const canonical = env.render('base-context.xml.njk', { ...task, promptType: 'question', question: 'What now?' });
     assert.match(canonical, /<name>Initial<\/name>/);
@@ -174,13 +190,31 @@ test('extracted render wrapper keeps canonical core and rebuilds standalone self
     assert.equal(builds, 1);
     assert.match(canonical, /<mainQuest prominence=/);
     assert.match(canonical, /<tonalScaleEvaluation>/);
-    for (const extra of [{ promptType: 'tonal-scale-evaluation' }, { promptType: 'main-quest-check' },
+    const familyInstructions = canonical.match(/<itemVariantFormat>[^<]+<\/itemVariantFormat>/)?.[0];
+    assert.match(familyInstructions, /A family row shows its family ID/);
+    const questState = { title: 'Full Signal Record', stages: [], endings: [] };
+    for (const extra of [{ promptType: 'tonal-scale-evaluation' }, { promptType: 'main-quest-check', mainQuestFull: questState },
+        { promptType: 'main-quest-stage', mainQuestFull: questState },
         { promptType: 'question', question: 'What now?', systemPromptPrefix: 'Alternate policy.' }]) {
         const variant = env.render('base-context.xml.njk', { ...task, ...extra });
         assert.match(variant, /<name>Updated<\/name>/);
         assert.doesNotMatch(variant, /<contextUpdate>/);
-        if (extra.promptType === 'main-quest-check') assert.doesNotMatch(variant, /<mainQuest prominence=/);
+        if (extra.promptType.startsWith('main-quest-')) {
+            assert.doesNotMatch(variant, /<mainQuest prominence=/);
+            assert.match(variant, /<mainQuestState>[\s\S]*<title>Full Signal Record<\/title>/);
+            assert.ok(variant.includes(familyInstructions), 'main-quest format instructions match the turn prefix');
+            assert.match(variant, /Lantern \[itemfamily_fixture_lantern\] \(common L\.2 x3\)/);
+            assert.doesNotMatch(variant, /thing_fixture_lantern/);
+        } else {
+            assert.match(variant, /<itemVariantFormat>In Markdown item lists/);
+            assert.match(variant, /thing_fixture_lantern x3/);
+        }
         if (extra.promptType === 'tonal-scale-evaluation') assert.doesNotMatch(variant, /Previous tone assessment\./);
     }
-    assert.equal(builds, 4);
+    assert.equal(builds, 5);
+
+    materializer.beginTurn('turn_2');
+    const exact = env.render('base-context.xml.njk', { ...materializer.prepare(), promptType: 'main-quest-check', mainQuestFull: questState });
+    assert.match(exact, /<itemVariantFormat>In Markdown item lists/);
+    assert.match(exact, /thing_fixture_lantern x3/);
 });

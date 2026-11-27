@@ -76,11 +76,11 @@ test('quest reward and while-away builders assemble already accepted structured 
             { checkpoint: { parserName: 'allowed_character_selection', target: 'whileAwayArrivalNames' }, value: ['Ada'] },
             checkpoint('while_away_arrival_update', { name: 'Ada', xml: '<characterUpdate><name>Ada</name><needBarChanges/><travelDestination>HERE</travelDestination><update>Returned.</update></characterUpdate>' }),
             checkpoint('exact_xml_root', '<itemSceneryMoves><itemName>Toolbox</itemName></itemSceneryMoves>', { parserArgs: ['itemSceneryMoves'] }),
-            ...approvedProseValues({ revise: true })
+            ...parsedApprovedProseValues({ revise: true })
         ],
         templateContext: { whileYouWereAwayNpcs: [{ name: 'Mira' }], whileAwayArrivalCandidateNames: ['Ada'] }
     });
-    assert.match(whileAwayXml, /<proseForPlayer><!\[CDATA\[Revised approved draft\.\]\]><\/proseForPlayer>/);
+    assert.match(whileAwayXml, /<proseForPlayer><!\[CDATA\[Revised parsed draft\.\]\]><\/proseForPlayer>/);
     assert.match(whileAwayXml, /<name>Mira<\/name>/);
     assert.match(whileAwayXml, /<name>Ada<\/name>/);
     assert.match(whileAwayXml, /<itemName>Toolbox<\/itemName>/);

@@ -10,7 +10,7 @@
   - `in`: a future duration string or numeric minute count parsed by `Utils.parseDurationToMinutes(...)`.
   - `at`: canonical world time `{ dayIndex, timeMinutes }`.
 - `scheduleEvent` is available to regular prose prompts, scheduled-event resolution, and generic prompt actions. Background `plot-analysis` is read-only and exposes no native tools.
-- `createScheduledEventScheduler(...)` resolves the region by id or exact name, resolves the location by id or name, and validates that the location belongs to the requested region.
+- `createScheduledEventScheduler(...)` exposes a read-only `resolveTarget(region, location)` used by both scheduling and [main-quest deadline validation](MainQuestService.md#prompts). It resolves the region by id or exact name, resolves the location by id or name, and validates that the location belongs to the requested region.
 - Region and location ambiguity raises an error instead of selecting an arbitrary match. Same-named locations are resolved inside the requested region when that region identifies a single matching location.
 - Relative timings must be positive. Exact timings must be inside the configured day cycle and strictly after `Globals.getTotalWorldMinutes()`.
 - Successful scheduling creates a `ScheduledEvent` with a first-three-event-word `sevent_...` ID, absolute `targetWorldMinute`, canonical `targetWorldTime`, and creation time copied from the active world clock.

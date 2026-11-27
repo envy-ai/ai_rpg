@@ -58,6 +58,22 @@ test('excluded accepted primary reply still releases eligible user history only'
     assert.equal(f.history.length, 2);
 });
 
+test('NPC thoughts appear before the action in both saved and published history', () => {
+    const sent = [], f = fixture(input => sent.push(input));
+    const entries = [];
+    const action = f.sandbox.push(entry('action', 'user', 'user-action', 'Approach the gate.'), entries);
+    f.sandbox.push({
+        ...entry('thoughts', 'assistant', 'npc-thoughts', '# Character thoughts as of this moment:\n- Bob: Keep the gate shut.'),
+        parentId: action.id,
+        metadata: { hiddenFromClient: true }
+    }, entries, null, { beforeEntry: action });
+    f.sandbox.push(entry('debug', 'system', 'llm-reasoning-debug', '- **Bob**\n  - Keep the gate shut.'), entries);
+    f.sandbox.push(entry('reply', 'assistant', 'player-action', 'The guard bars the gate.'), entries, null, { completesUserInput: true });
+    assert.deepEqual(f.history.map(item => item.id), ['thoughts', 'action', 'debug', 'reply']);
+    assert.deepEqual(entries.map(item => item.id), ['thoughts', 'action', 'debug', 'reply']);
+    assert.deepEqual(sent.map(item => item.operationId), ['history-entry:thoughts', 'history-entry:action', 'history-entry:reply']);
+});
+
 test('native history corrections update represented passages and ignore excluded entries', () => {
     const raw = entry('raw', 'assistant', 'player-action', 'A long old passage with a deliberately lengthy introduction that exceeds the locator boundary before its secret ending.');
     const excluded = { ...entry('excluded', 'assistant', 'generic-prompt-response', 'Private.'), metadata: { excludeFromBaseContextHistory: true } };

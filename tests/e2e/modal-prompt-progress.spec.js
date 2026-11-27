@@ -274,6 +274,21 @@ test.describe('modal prompt-progress bar', () => {
         await pushPromptProgress(page, []);
     });
 
+    test('retry action posts the currently displayed prompt id', async ({ page }) => {
+        const requests = [];
+        await page.route('**/api/prompts/*/retry', async route => {
+            requests.push({ url: route.request().url(), method: route.request().method() });
+            await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true }) });
+        });
+        await pushPromptProgress(page, [{ id: 'retry-click-prompt', label: 'runaway', progressFraction: 0.4 }]);
+        await page.locator('.prompt-progress-dock__one-line-row .prompt-progress-retry').click();
+        await expect.poll(() => requests.length).toBe(1);
+        expect(requests[0].method).toBe('POST');
+        expect(new URL(requests[0].url).pathname).toBe('/api/prompts/retry-click-prompt/retry');
+        await expect(page.locator('.page-feedback-notices')).toContainText('Retry requested for runaway.');
+        await pushPromptProgress(page, []);
+    });
+
     test('tinybrain viewer follows staged prompts and retains parse failures in red', async ({ page }) => {
         const progressGroupId = 'tinybrain-viewer-test';
         await pushPromptProgress(page, [{

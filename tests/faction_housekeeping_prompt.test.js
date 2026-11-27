@@ -7,10 +7,44 @@ const Utils = require('../Utils.js');
 const { TinyBrainPromptExtension, TinyBrainPromptRunner } = require('../TinyBrainPromptRunner.js');
 const {
     FACTION_HOUSEKEEPING_SECTIONS,
+    parseFactionHousekeepingGate,
     parseFactionHousekeepingSection,
     parseFactionHousekeepingProposal,
     buildFactionHousekeepingProposal
 } = require('../FactionHousekeepingPrompt.js');
+
+test('gate validates each trigger and derives only activated and missed review scope', () => {
+    const gateContext = {
+        reviewFactions: [{ id: 'faction_1', firstReview: false, triggers: [
+            { id: 'trigger_1', condition: 'Arrive' }, { id: 'trigger_2', condition: 'Approach' },
+            { id: 'trigger_3', condition: 'Deliver' }, { id: 'trigger_4', condition: 'Buyer is open', closingCondition: 'Buyer closes' }
+        ] }, { id: 'faction_2', firstReview: true, triggers: [] }],
+        evidenceReferences: ['passage_1'], freshEvidenceReferences: ['passage_1']
+    };
+    const row = (id, status, extra = '') => `<trigger><triggerId>${id}</triggerId><status>${status}</status>${extra}</trigger>`;
+    const cited = '<references><reference>passage_1</reference></references>';
+    const triggers = row('trigger_1', 'activated', cited) + row('trigger_2', 'nearly activated', cited)
+        + row('trigger_3', 'not activated') + row('trigger_4', 'missed', cited);
+    const faction = `<faction><factionRef>faction_1</factionRef><evidence>The buyer closed after arrival.</evidence><triggers>${triggers}</triggers></faction>`;
+    const second = '<faction><factionRef>faction_2</factionRef><evidence>No new involvement is established.</evidence><triggers/></faction>';
+    const xml = `<factionHousekeepingGate><factions>${faction}${second}</factions></factionHousekeepingGate>`;
+    const scope = parseFactionHousekeepingGate(xml, gateContext).value;
+    assert.deepEqual(scope.firstReviewFactionIds, ['faction_2']);
+    assert.deepEqual(scope.triggers.map(item => item.triggerId), ['trigger_1', 'trigger_4']);
+    assert.equal(scope.hasWork, true);
+    for (const invalid of [
+        xml.replace(second, ''), xml.replace(second, second + second), xml.replace('trigger_3', 'trigger_unknown'),
+        xml.replace('passage_1', 'foreign_source'), xml.replace(row('trigger_4', 'missed', cited), row('trigger_4', 'missed'))
+    ]) assert.throws(() => parseFactionHousekeepingGate(invalid, gateContext));
+});
+
+test('a timed closure requires missed status and canonical world time as evidence', () => {
+    const input = { reviewFactions: [{ id: 'faction_1', firstReview: false, triggers: [{ id: 'faction_trigger_1', condition: 'Visit the buyer', closesAtWorldMinute: 50 }] }], evidenceReferences: ['world_time'], freshEvidenceReferences: [], worldTimeMinutes: 50 };
+    const xml = '<factionHousekeepingGate><factions><faction><factionRef>faction_1</factionRef><evidence>The deadline has passed.</evidence><triggers><trigger><triggerId>faction_trigger_1</triggerId><status>missed</status><references><reference>world_time</reference></references></trigger></triggers></faction></factions></factionHousekeepingGate>';
+    assert.equal(parseFactionHousekeepingGate(xml, input).value.triggers[0].status, 'missed');
+    assert.throws(() => parseFactionHousekeepingGate(xml.replace('missed', 'not activated'), input), /missed|world.time|clos/i);
+    assert.throws(() => parseFactionHousekeepingGate(xml.replace('<reference>world_time</reference>', '<reference>other</reference>'), input));
+});
 
 function context() {
     return {
@@ -57,51 +91,15 @@ function section(name, entries = '') {
     return `<${name}><assessment>No additional development is needed.</assessment><entries>${entries}</entries></${name}>`;
 }
 
-test('standard and TinyBrain worksheets share nine ordered questions and policy guidance', () => {
+test('both prompt modes begin with the gate before exposing worksheet stages', () => {
     const standard = render(false).rendered;
     const staged = render(true);
     assert.doesNotThrow(() => Utils.parseXmlDocumentStrict(standard, 'text/xml'));
     assert.doesNotThrow(() => Utils.parseXmlDocumentStrict(staged.rendered, 'text/xml'));
-    assert.equal(staged.renderState.checkpoints.length, 10);
-    assert.deepEqual(staged.renderState.checkpoints.slice(0, 9).map(item => item.parserName),
-        Array(9).fill('faction_housekeeping_section'));
-    assert.deepEqual(staged.renderState.checkpoints.slice(0, 9).map(item => item.parserArgs[0]),
-        FACTION_HOUSEKEEPING_SECTIONS);
-    assert.equal(staged.renderState.checkpoints[9].parserName, 'faction_housekeeping_proposal');
-    assert.deepEqual(staged.renderState.checkpoints[9].parserArgs[0], context().factions);
-    assert.equal(staged.renderState.resultMarkers[0].builderName, 'faction_housekeeping_proposal');
-    const steps = [
-        'Inspect pending developments FIRST', 'Assess awareness separately',
-        'Identify organizations meaningfully', 'Characterize contextual roles',
-        'Decide whether future support', 'consider existing factions first',
-        'Propose a new faction only', 'Propose only justified future attempts',
-        'Review the worksheet for continuity'
-    ];
-    let standardPosition = -1;
-    let stagedPosition = -1;
-    for (const step of steps) {
-        const nextStandard = standard.indexOf(step);
-        const nextStaged = staged.rendered.indexOf(step);
-        assert.ok(nextStandard > standardPosition, step);
-        assert.ok(nextStaged > stagedPosition, step);
-        standardPosition = nextStandard;
-        stagedPosition = nextStaged;
-    }
-    for (const source of [standard, staged.rendered]) {
-        assert.match(source, /Only a deadline already communicated to the player/);
-        assert.match(source, /hidden internal clock cannot bypass/);
-        assert.match(source, /long travel or sleep does not authorize/);
-        assert.match(source, /acknowledgment, quest acceptance, or a comprehension score/);
-        assert.match(source, /Do not retroactively assign a faction/);
-        assert.match(source, /committed unseen help and threats/);
-        assert.match(source, /An individual member's personal agenda alone/);
-        assert.match(source, /Pure evil is valid/);
-        assert.match(source, /Do not make tool calls/);
-        assert.match(source, /Final synthesis: consolidate the nine reasoning steps/);
-        assert.match(source, /<newFactions>/);
-        assert.match(source, /<factionPlans>/);
-        assert.doesNotMatch(source, /<maxTokens\b|\{% llm_dummy_action/);
-    }
+    assert.equal(staged.renderState.checkpoints.length, 1);
+    assert.equal(staged.renderState.checkpoints[0].parserName, 'faction_housekeeping_gate');
+    assert.match(standard, /factionHousekeepingGate/);
+    assert.doesNotMatch(standard, /<maxTokens\b/);
 });
 
 test('context escapes XML text and keeps public evidence separate from hidden clocks', () => {
@@ -136,113 +134,13 @@ test('worksheet rejects independent invalid entries together', () => {
     });
 });
 
-test('final synthesis returns only compact plans, shared by standard parsing and staged completion', () => {
-    const checkpointValues = FACTION_HOUSEKEEPING_SECTIONS.map(name => ({
-        value: parseFactionHousekeepingSection(section(name), name).value
-    }));
-    const finalXml = proposal();
-    checkpointValues.push({ value: parseFactionHousekeepingProposal(finalXml, context().factions).value });
-    const final = buildFactionHousekeepingProposal({
-        checkpointValues, templateContext: { factionHousekeeping: context() }
-    });
-    assert.equal(final, finalXml);
-    assert.doesNotMatch(final, /pendingDevelopments|continuityCheck|<assessment>/);
-    assert.equal(parseFactionHousekeepingProposal(final, ['faction_1']).proposal.factionPlans[0].factionRef,
-        'faction_1');
-    assert.throws(() => buildFactionHousekeepingProposal({ checkpointValues: [] }), /final synthesis/);
-    assert.throws(() => parseFactionHousekeepingProposal(
-        final.replace('<newFactions>', '<newFactions><extra/>'), ['faction_1']
-    ), /invalid list content.*Use only <faction>/);
-});
-
-test('mocked runner completes ten stages using fixed wrapper context and bare program rerenders', async () => {
-    const { rendered, renderState, templateContext, env } = render(true);
-    // Parse the outer wrapper once. Rerenders are the bare staged include, not XML wrappers.
-    const outer = Utils.parseXmlDocumentStrict(rendered, 'text/xml');
-    const systemPrompt = outer.getElementsByTagName('systemPrompt')[0].textContent.trim();
-    const generationPrompt = outer.getElementsByTagName('generationPrompt')[0].textContent;
-    const finalXml = proposal();
-    let completionCount = 0;
-    let stageIndex = 0;
-    const rejectedXml = '<pendingDevelopments><assessment>One</assessment><assessment>Two</assessment><entries/></pendingDevelopments>';
-    const runner = new TinyBrainPromptRunner({
-        promptEnv: env,
-        parseXMLTemplate: program => ({ systemPrompt, generationPrompt: program }),
-        retryAttempts: 1,
-        toolDefinitions: [],
-        metadataLabel: 'faction_housekeeping',
-        logPrefix: 'faction_housekeeping_mocked',
-        parsers: {
-            faction_housekeeping_section: parseFactionHousekeepingSection,
-            faction_housekeeping_proposal: parseFactionHousekeepingProposal
-        },
-        resultBuilders: { faction_housekeeping_proposal: buildFactionHousekeepingProposal },
-        logPrompt: options => options.filePath || path.join(__dirname, '..', 'tmp', 'faction-housekeeping-mocked.log'),
-        complete: async ({ messages, checkpoint, attempt }) => {
-            assert.ok(completionCount < 11, 'local terminal result must not request an extra completion');
-            assert.equal(messages[0].content, systemPrompt);
-            assert.doesNotMatch(messages.at(-1).content, /<\/generationPrompt>|<\/template>/);
-            assert.equal(checkpoint.parserName, stageIndex < 9
-                ? 'faction_housekeeping_section' : 'faction_housekeeping_proposal');
-            let aiResponse;
-            if (stageIndex === 0 && attempt === 0) {
-                aiResponse = rejectedXml;
-            } else {
-                if (stageIndex === 0 && attempt === 1) {
-                    assert.equal(Object.keys(renderState.completedCheckpoints).length, 0,
-                        'the rejected worksheet must not be accepted as a checkpoint');
-                    assert.ok(messages.some(message => message.role === 'assistant' && message.content === rejectedXml),
-                        'the rejected XML is retained in its correction conversation');
-                    assert.match(messages.at(-1).content, /pendingDevelopments\/assessment is duplicated\. Keep exactly one <assessment> field\./);
-                }
-                aiResponse = stageIndex < 9 ? section(FACTION_HOUSEKEEPING_SECTIONS[stageIndex]) : finalXml;
-                stageIndex += 1;
-            }
-            completionCount += 1;
-            return {
-                aiResponse,
-                conversationMessages: [...messages, { role: 'assistant', content: aiResponse }],
-                toolInvocations: []
-            };
-        }
-    });
-    const result = await runner.run({
-        initialRenderedTemplate: generationPrompt,
-        templateContext,
-        renderState,
-        programTemplateName: '_includes/faction-housekeeping.tinybrain.njk'
-    });
-    assert.equal(completionCount, 11);
-    assert.equal(result.aiResponse, finalXml);
-    assert.doesNotMatch(result.aiResponse, /<assessment>|<\/template>|pendingDevelopments/);
-    assert.equal(Object.keys(renderState.completedCheckpoints).length, 10);
-});
-
-test('uniquely named fields and full-proposal sections may arrive in a different order', () => {
-    const reordered = '<awareness><entries/><assessment>No additional exposure is needed.</assessment></awareness>';
-    assert.equal(parseFactionHousekeepingSection(reordered, 'awareness').value, reordered);
-    const full = `<factionHousekeepingProposal><factionPlans>${plan()}</factionPlans><newFactions/></factionHousekeepingProposal>`;
-    assert.equal(parseFactionHousekeepingProposal(full, ['faction_1']).value, full);
-});
-
-test('compact result accepts matching new faction concepts and empty lists', () => {
-    const newFaction = '<faction><localRef>draft:river-patron</localRef><name>River Patrons</name>'
-        + '<concept>Local ferrymen fund a crossing to keep trade moving; their barges fill the missing access role.</concept></faction>';
-    const result = parseFactionHousekeepingProposal(proposal(plan('draft:river-patron'), newFaction));
-    assert.equal(result.proposal.newFactions[0].localRef, 'draft:river-patron');
-    assert.equal(result.proposal.factionPlans[0].nextSteps.length, 1);
-    assert.deepEqual(parseFactionHousekeepingProposal(proposal('')).proposal,
-        { newFactions: [], factionPlans: [] });
-    assert.throws(() => parseFactionHousekeepingProposal(proposal(plan('faction_unknown'))), /factionRef .*unknown/i);
-    assert.throws(() => parseFactionHousekeepingProposal(proposal(plan('draft:missing'))), /factionRef .*unknown/i);
-    assert.throws(() => parseFactionHousekeepingProposal(proposal('', newFaction)), /matching factionPlan/i);
-    assert.throws(() => parseFactionHousekeepingProposal(proposal(plan('draft:river-patron'), newFaction.repeat(2))),
-        /is duplicate or conflicts/i);
-    assert.throws(() => parseFactionHousekeepingProposal(proposal(plan().repeat(2)), ['faction_1']), /factionRef .* is duplicated/i);
-    assert.throws(() => parseFactionHousekeepingProposal(proposal(plan().replace(/<step>.*?<\/step>/, '')), ['faction_1']),
-        /nextSteps .*is empty.*Add at least one <step>/i);
-    assert.throws(() => parseFactionHousekeepingProposal(proposal(plan(), newFaction.replace('draft:river-patron', 'faction_2')), ['faction_1']),
-        /invalid draft reference.*Use draft:label/i);
+test('scoped synthesis accepts activities and rejects out-of-scope changes', () => {
+    const scope = { firstReviewFactionIds: ['faction_1'], triggers: [], standingSources: [], hasWork: true };
+    const xml = '<factionHousekeepingProposal><newFactions/><triggerDispositions/><activities><activity><factionRef>faction_1</factionRef><basis><factionRef>faction_1</factionRef></basis><condition>The market opens.</condition><role>Ally</role><plan>Offer help</plan><nextSteps><step>Meet the buyer</step></nextSteps><awarenessConstraints>Await public context</awarenessConstraints></activity></activities></factionHousekeepingProposal>';
+    const parsed = parseFactionHousekeepingProposal(xml, ['faction_1'], scope);
+    assert.equal(parsed.proposal.activities[0].condition, 'The market opens.');
+    assert.throws(() => parseFactionHousekeepingProposal(xml.replaceAll('faction_1', 'faction_2'), ['faction_1', 'faction_2'], scope), /basis|scope|eligible/i);
+    assert.throws(() => parseFactionHousekeepingProposal(xml.replace('<condition>The market opens.</condition>', ''), ['faction_1'], scope), /condition/i);
 });
 
 test('malformed or schema-invalid section throws locally and a corrected response can be accepted', () => {
@@ -284,10 +182,9 @@ test('prompt parsing helper remains pure while TinyBrain family is registered', 
     assert.match(families, /faction_housekeeping: '_includes\/faction-housekeeping\.tinybrain\.njk'/);
 });
 
-test('optional worksheet lists and proposal sections may be omitted without accepting invalid required fields', () => {
+test('optional worksheet lists and proposal sections may be omitted', () => {
     assert.doesNotThrow(() => parseFactionHousekeepingSection('<awareness><assessment>No action.</assessment></awareness>', 'awareness'));
-    assert.doesNotThrow(() => parseFactionHousekeepingSection('<awareness><assessment>No action.</assessment><entries><entry><finding>None</finding><recommendation>Wait</recommendation></entry></entries></awareness>', 'awareness'));
-    assert.deepEqual(parseFactionHousekeepingProposal('<factionHousekeepingProposal/>').proposal, { newFactions: [], factionPlans: [] });
-    assert.throws(() => parseFactionHousekeepingProposal(proposal(plan().replace(/<nextSteps>[\s\S]*?<\/nextSteps>/, '')), ['faction_1']), /nextSteps/i);
-    assert.throws(() => parseFactionHousekeepingProposal('<factionHousekeepingProposal><newFactions/><newFactions/></factionHousekeepingProposal>'), /newFactions/i);
+    const scope = { firstReviewFactionIds: ['faction_1'], triggers: [], standingSources: [], hasWork: true };
+    assert.deepEqual(parseFactionHousekeepingProposal('<factionHousekeepingProposal/>', ['faction_1'], scope).proposal, { newFactions: [], dispositions: [], activities: [] });
+    assert.throws(() => parseFactionHousekeepingProposal('<factionHousekeepingProposal><newFactions/><newFactions/></factionHousekeepingProposal>', ['faction_1'], scope), /newFactions/i);
 });

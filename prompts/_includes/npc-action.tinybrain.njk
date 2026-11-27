@@ -15,7 +15,11 @@ Draft Response: Write concise visible prose that exactly follows the supplied ou
 
 {% llmparse('player_action_required_prose') %}
 
-{% set tinyBrainAuditFocus = 'The NPC action must follow its resolved degree/attack outcome, preserve player agency, avoid travel output, and stop before any unresolved response or retaliation.' %}
+{% include "_includes/tinybrain-dialogue-audit.njk" %}
+
+{% set tinyBrainRequireSecondDraft = true %}
+{% set tinyBrainRevisionInstructions = "Apply the dialogue audit's corrections." %}
+{% set tinyBrainAuditFocus = 'Review the first player-facing prose draft. The NPC action must follow its resolved degree/attack outcome, preserve player agency, avoid travel output, and stop before any unresolved response or retaliation.' %}
 {% include "_includes/tinybrain-prose-audit.njk" %}
 
 {% llmresult('turn_result_from_approved_prose') %}

@@ -4,6 +4,7 @@ const cheerio = require('cheerio');
 const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
 const Globals = require('./Globals.js');
 const IdGenerator = require('./IdGenerator.js');
+const { normalizeFactionHousekeepingState, retainFactionHousekeepingRecords } = require('./FactionHousekeepingState.js');
 const { extractXmlRootBlock } = require('./XmlResponse.js');
 const { shouldExcludeEntryFromPromptHistory } = require('./base_context_history.js');
 
@@ -1839,6 +1840,7 @@ class Utils {
     }
     const RewardStatePersistence = require('./RewardStatePersistence.js');
     const validatedRewardState = RewardStatePersistence.validate(serialized);
+    const factionHousekeepingState = normalizeFactionHousekeepingState(serialized.metadata?.factionHousekeepingState);
     const largeRewardService = context.questLargeItemRewardService || Globals.questLargeItemRewardService;
     if (!largeRewardService && Object.values(serialized.players || {}).some(actor => actor?.quests?.some(quest => quest?.rewardLargeItems?.length || Object.keys(quest?.largeItemDeliveries || {}).length))) throw new Error('Large quest reward hydration requires the canonical questLargeItemRewardService to rebuild delivery identities.');
 
@@ -1881,7 +1883,6 @@ class Utils {
     if (typeof Globals.setPlotAnalysis === 'function') {
       Globals.setPlotAnalysis(serialized.metadata?.plotAnalysis || null);
     }
-    Globals.setFactionHousekeepingState(serialized.metadata?.factionHousekeepingState ?? null);
 
     const {
       gameLocations,
@@ -2014,6 +2015,7 @@ class Utils {
         console.warn('Skipping invalid faction entry:', error.message);
       }
     }
+    Globals.setFactionHousekeepingState(retainFactionHousekeepingRecords(factionHousekeepingState, id => factions.has(id)));
 
     if (!MysteryBox || typeof MysteryBox.loadAll !== 'function') {
       throw new Error('MysteryBox hydration is unavailable.');
@@ -2978,6 +2980,7 @@ class Utils {
       content: candidate.content,
       locationId: candidate.locationId || null,
       type: candidate.type || null,
+      countsAsProse: candidate.countsAsProse === true,
       timestamp: candidate.timestamp || null
     });
   }

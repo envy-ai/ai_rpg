@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { Readable } = require('node:stream');
+const http = require('node:http');
+const { Readable, PassThrough } = require('node:stream');
 const axios = require('axios');
 const Globals = require('../Globals.js');
 const LLMClient = require('../LLMClient.js');
@@ -49,6 +50,103 @@ test('transient pre-text transport failure uses ordinary retry and leaves stream
     assert.equal(await request(), 'Valid');
     assert.equal(await request(), 'Valid');
     assert.deepEqual(streams, [true, true, true]);
+}));
+
+test('manual retry interrupts an open HTTP response and starts a fresh stream without spending retry budget', { concurrency: false, timeout: 10000 }, async () => withFixture(async () => {
+    collectProgress();
+    let calls = 0;
+    let firstResponseClosed;
+    const closed = new Promise(resolve => { firstResponseClosed = resolve; });
+    let streamed;
+    const started = new Promise(resolve => { streamed = resolve; });
+    const server = http.createServer((_req, res) => {
+        calls++;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        if (calls === 1) {
+            res.on('close', firstResponseClosed);
+            res.write(`data: ${JSON.stringify(textChunk('runaway'))}\n\n`);
+        } else {
+            res.end(`data: ${JSON.stringify(textChunk('fresh'))}\n\ndata: [DONE]\n\n`);
+        }
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    Globals.config.ai.endpoint = `http://127.0.0.1:${server.address().port}/v1/chat/completions`;
+    let promptId;
+    try {
+        const result = request({ output: 'stdout', retryAttempts: 0, onPromptId: id => { promptId = id; },
+            liveTokenStreamFallbackChunkSize: undefined, liveTokenStreamCapabilityKey: undefined,
+            onStreamToken: async () => { streamed(); }, additionalPayload: undefined, throwOnError: true });
+        await started;
+        assert.ok(promptId);
+        assert.equal(LLMClient.retryPrompt(promptId), true);
+        assert.equal(await result, 'fresh');
+        await closed;
+        assert.equal(calls, 2);
+    } finally {
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+    }
+}));
+
+test('manual retry interrupts a handed-off stream even when its adapter does not propagate abort', { concurrency: false, timeout: 10000 }, async () => withFixture(async () => {
+    collectProgress();
+    let calls = 0, promptId, onToken;
+    const received = new Promise(resolve => { onToken = resolve; });
+    const original = new PassThrough();
+    axios.post = async () => {
+        calls++;
+        if (calls === 1) {
+            setImmediate(() => original.write(`data: ${JSON.stringify(textChunk('runaway'))}\n\n`));
+            return { status: 200, data: original };
+        }
+        return { status: 200, data: stream([textChunk('fresh')]) };
+    };
+    try {
+        const pending = request({ output: 'stdout', retryAttempts: 0, onPromptId: id => { promptId = id; },
+            onStreamToken: async () => { onToken(); }, throwOnError: true });
+        await received;
+        assert.equal(LLMClient.retryPrompt(promptId), true);
+        assert.equal(await pending, 'fresh');
+        assert.equal(calls, 2);
+        assert.equal(original.destroyed, true);
+    } finally { original.destroy(); }
+}));
+
+test('grouped manual retry preserves earlier output and refreshes the implicit seed', { concurrency: false, timeout: 10000 }, async () => withFixture(async () => {
+    const events = collectProgress(), payloads = [];
+    let promptId, onToken;
+    const received = new Promise(resolve => { onToken = resolve; });
+    const original = new PassThrough();
+    axios.post = async (_url, payload) => {
+        payloads.push(structuredClone(payload));
+        if (payloads.length === 1) return { status: 200, data: stream([textChunk('prior')]) };
+        if (payloads.length === 2) {
+            setImmediate(() => original.write(`data: ${JSON.stringify(textChunk('runaway'))}\n\n`));
+            return { status: 200, data: original };
+        }
+        return { status: 200, data: stream([textChunk('fresh')]) };
+    };
+    const group = 'manual-retry-group';
+    try {
+        await LLMClient.withPromptProgressGroup({ progressGroupId: group, progressGroupTargetLabel: 'stream_recovery_test' }, async () => {
+            const options = { output: 'stdout', retryAttempts: 0, throwOnError: true };
+            assert.equal(await request(options), 'prior');
+            const pending = request({ ...options, onPromptId: id => { promptId = id; }, onStreamToken: async () => { onToken(); } });
+            await received;
+            assert.equal(LLMClient.retryPrompt(promptId), true);
+            assert.equal(await pending, 'fresh');
+        });
+        const observed = entries(events).filter(entry => entry.progressGroupId === group);
+        assert.equal(new Set(observed.map(entry => entry.id)).size, 1);
+        assert.ok(observed.some(entry => entry.isRetrying && entry.receivedCount === 5 && !entry.previewText?.includes('runaway')));
+        assert.ok(observed.some(entry => entry.retries === 1 && entry.receivedCount === 10 && entry.previewText === 'fresh'));
+        assert.equal(typeof payloads[1].seed, 'number');
+        assert.notEqual(payloads[1].seed, payloads[2].seed);
+    } finally {
+        original.destroy();
+        LLMClient.clearPromptProgressGroup(group);
+        await LLMClient.waitForPromptDrain({ timeoutMs: 3000, pollIntervalMs: 25 });
+    }
 }));
 
 function completion(content, finish = 'stop', token = content) {

@@ -1,4 +1,19 @@
 <factionHousekeepingContext>
+  <triggerInventory>
+{% for faction in factionHousekeeping.reviewFactions %}    <faction>
+      <factionRef>{{ faction.id | escape }}</factionRef>
+      <firstReview>{{ faction.firstReview }}</firstReview>
+      <triggers>
+{% for trigger in faction.triggers %}        <trigger><triggerId>{{ trigger.id | escape }}</triggerId><condition>{{ trigger.condition | escape }}</condition>{% if trigger.closingCondition %}<closingCondition>{{ trigger.closingCondition | escape }}</closingCondition>{% endif %}{% if trigger.closesAtWorldMinute is defined %}<closesAtWorldMinute>{{ trigger.closesAtWorldMinute }}</closesAtWorldMinute>{% endif %}{% if trigger.standing %}<standing>true</standing>{% endif %}</trigger>
+{% endfor %}      </triggers>
+{% if faction.consumedStandingEvidence %}      <previouslyUsedStandingSources>{% for reference in faction.consumedStandingEvidence %}<reference>{{ reference | escape }}</reference>{% endfor %}</previouslyUsedStandingSources>
+{% endif %}    </faction>
+{% endfor %}  </triggerInventory>
+  <historyEvidenceWindows>
+    <newlyReviewed>{% for reference in factionHousekeeping.freshEvidenceReferences %}{% if reference not in factionHousekeeping.deferredEvidenceReferences %}<reference>{{ reference | escape }}</reference>{% endif %}{% endfor %}</newlyReviewed>
+    <retainedOlderCitations>{% for reference in factionHousekeeping.retainedHistoryReferences %}<reference>{{ reference | escape }}</reference>{% endfor %}</retainedOlderCitations>
+    <deferredCurrentSupplement>{% for reference in factionHousekeeping.deferredEvidenceReferences %}<reference>{{ reference | escape }}</reference>{% endfor %}</deferredCurrentSupplement>
+  </historyEvidenceWindows>
   <intendedTone>{{ factionHousekeeping.intendedTone | escape }}</intendedTone>
   <currentSituation>{{ factionHousekeeping.currentSituation | escape }}</currentSituation>
   <contextInterpretation>Use current recorded status and timestamps to interpret earlier passages. Historical review may cover an older bounded batch while current facts and a current-turn supplement describe the present. Public passages contain the selected history and exact older references needed by saved plans/current facts; omitted history establishes neither awareness nor lack of awareness. Previous faction plans are tentative intentions until actual story evidence establishes an action. An empty deadlines list supplies no pre-verified exception; a still-active deadline may be substantiated by an actual public passage even without a tracker. Preserve exact supplied public-passage references in saved awareness constraints while an exposure or communicated-deadline condition remains relevant, so later reviews can retrieve the source without guessing.</contextInterpretation>
@@ -12,7 +27,7 @@
 {% for record in factionHousekeeping.factions %}<faction><id>{{ record.id | escape }}</id><description>{{ record.description | escape }}</description></faction>
 {% endfor %}  </factions>
   <pendingDevelopments>
-{% for record in factionHousekeeping.pendingDevelopments %}<development><reference>{{ record.reference | escape }}</reference><threadId>{{ record.threadId | escape }}</threadId><commitment>{{ record.commitment | escape }}</commitment><exposure>{{ record.exposure | escape }}</exposure><description>{{ record.description | escape }}</description></development>
+{% for record in factionHousekeeping.pendingDevelopments %}<development><reference>{{ record.reference | escape }}</reference>{% if record.factionRef %}<factionRef>{{ record.factionRef | escape }}</factionRef>{% endif %}<threadId>{{ record.threadId | escape }}</threadId><commitment>{{ record.commitment | escape }}</commitment><exposure>{{ record.exposure | escape }}</exposure><description>{{ record.description | escape }}</description></development>
 {% endfor %}  </pendingDevelopments>
   <publicPassages>
 {% for record in factionHousekeeping.publicPassages %}<passage><reference>{{ record.reference | escape }}</reference><text>{{ record.text | escape }}</text></passage>

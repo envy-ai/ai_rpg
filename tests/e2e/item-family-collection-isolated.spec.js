@@ -55,6 +55,10 @@ async function installFixture(page, { holdCatalogue = false } = {}) {
                 state.transfer = request.postDataJSON();
                 return route.fulfill({ status: 409, json: { success: false, error: 'Destination cannot accept all items.' } });
             }
+            if (url.pathname === '/api/things/item_common' && request.method() === 'PUT' && state.allowStackEdit) {
+                state.lastWrite = { path: url.pathname, body: request.postDataJSON() };
+                return route.fulfill({ json: { success: true, thing: { id: 'item_common', name: 'Test Lamp', ...state.lastWrite.body } } });
+            }
             if (request.method() !== 'GET') {
                 state.writes.push(`${request.method()} ${url.pathname}`);
                 state.lastWrite = { path: url.pathname, body: request.postDataJSON() };
@@ -526,5 +530,27 @@ test('expanded child native context menu stays open with its parent and closes o
     await expect(popup).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(popup).toHaveCount(0);
+    expect(state.errors).toEqual([]);
+});
+
+test('editing an expanded stack closes the family dropdown and saves that stack', async ({ page }) => {
+    const state = await installFixture(page);
+    state.allowStackEdit = true;
+    await renderFixture(page, 'grid');
+    await page.locator('#family-test-grid .thing-family-parent').click();
+    const popup = page.locator('.thing-family-expansion');
+    await popup.locator('[data-thing-id="item_common"]').click({ button: 'right' });
+    await page.locator('.entity-context-menu--floating.is-open').getByRole('button', { name: 'Edit', exact: true }).click();
+
+    await expect(popup).toHaveCount(0);
+    const modal = page.locator('#thingEditModal');
+    await expect(modal).toBeVisible();
+    await expect(modal.getByLabel('Item ID')).toHaveValue('item_common');
+    const count = modal.getByLabel('Count', { exact: true });
+    await expect(count).toHaveValue('2');
+    await count.click();
+    await count.fill('1');
+    await modal.locator('form').evaluate(form => form.requestSubmit());
+    await expect.poll(() => state.lastWrite).toEqual({ path: '/api/things/item_common', body: { count: 1 } });
     expect(state.errors).toEqual([]);
 });

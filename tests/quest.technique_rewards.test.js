@@ -100,6 +100,7 @@ test('quest learning bypasses acquisition gates, adds private access, and replay
         const candidate = { id: 'technique-detached-quest-test', disciplineId: 'discipline-detached-quest-test', name: 'Detached Ward', description: 'A temporary ward.', semanticKey: 'detached-quest-ward', aliases: [], provenance: { kind: 'discovery', reason: 'Quest discovery.' }, revisions: [{ revision: 1, target: { kind: 'self' }, check: { kind: 'automatic' }, costs: [], effects: [{ id: 'ward', kind: 'buff', status: { name: 'Ward', description: 'A ward.', duration: 1, attributes: [{ attribute: 'strength', modifier: 1 }] } }] }] };
         const candidateDiscipline = { id: 'discipline-detached-quest-test', name: 'Detached Quest Ward', description: 'A warding practice.', publicAccess: false };
         const detached = Rewards.prepare({ id: 'quest_reward_benefit_detached_test', type: 'technique-learn', candidate, candidateDiscipline }, { player: actor });
+        assert.deepEqual(detached.prepared.candidate.provenance, candidate.provenance);
         assert.equal(Service.getDefinition(candidate.id), null); assert.equal(Service.getDiscipline(candidateDiscipline.id), null);
         assert.equal(Rewards.preview(detached).detached, true); assert.equal('candidate' in Rewards.preview(detached), false);
         const detachedQuest = new Quest({ id: 'quest-tech-detached', originLocationLevel: 1, relativeLevel: 0, name: 'Discover', objectives: ['Finish'], rewardBenefits: [detached] });
@@ -111,6 +112,52 @@ test('quest learning bypasses acquisition gates, adds private access, and replay
     } finally {
         Service.reset(); Player.clearRuntimeRegistries(); Globals.currentPlayer = old.player; Globals.baseDir = old.base; Globals.config = old.config; Player.reloadDefinitionCaches({ refreshInstances: false }); fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('quest generation prepares a novel technique parsed from XML with server-owned provenance', async () => {
+    const Events = require('../Events.js');
+    const { withTechniqueWorld } = require('./helpers/techniqueIntegrationFixtures');
+    await withTechniqueWorld(({ player }) => {
+        const xml = `<quest>
+            <name>Learn a ward</name>
+            <description>Study the hidden ward.</description>
+            <relativeLevel>0</relativeLevel>
+            <objectives><objective><description>Find the ward.</description></objective></objectives>
+            <rewards><xp>0</xp><benefits><techniqueLearn>
+                <discipline><disciplineId>discipline-integration</disciplineId><techniques><technique>
+                    <candidate>
+                        <name>Hidden Ward</name>
+                        <description>A short ward.</description>
+                        <semanticKey>hidden-ward</semanticKey>
+                        <revisions><revision>
+                            <target><kind>self</kind></target>
+                            <check><kind>automatic</kind></check>
+                            <costs/>
+                            <effects><effect><id>ward</id><kind>buff</kind><status>
+                                <name>Ward</name><description>A ward.</description><duration>1</duration>
+                                <attributes><attribute><attribute>strength</attribute><modifier>1</modifier></attribute></attributes>
+                            </status></effect></effects>
+                        </revision></revisions>
+                    </candidate>
+                </technique></techniques></discipline>
+            </techniqueLearn></benefits></rewards>
+        </quest>`;
+
+        const { rewardBenefits } = Events._parseQuestXml(xml);
+        assert.equal(Object.hasOwn(rewardBenefits[0].candidate, 'provenance'), false);
+        const [prepared] = Events._resolveQuestRewardBenefits(rewardBenefits, { player });
+        assert.deepEqual(prepared.prepared.candidate.provenance, {
+            kind: 'generation', reason: 'Authored for a quest technique reward.'
+        });
+        assert.equal(prepared.prepared.candidate.id, prepared.targetId);
+        assert.equal(prepared.prepared.disciplineId, 'discipline-integration');
+        assert.equal(Service.getDefinition(prepared.targetId), null);
+        assert.deepEqual(player.techniques, []);
+        assert.throws(
+            () => Events._parseQuestXml(xml.replace('<candidate>', '<candidate><provenance><kind>story</kind></provenance>')),
+            /candidate\.provenance.*Omit <provenance> from <candidate>/
+        );
+    });
 });
 
 test('managed reward targets one additional selected component after compatible prior improvement', () => {

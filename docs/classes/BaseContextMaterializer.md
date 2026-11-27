@@ -8,6 +8,8 @@
 - `materialize({ messages, baseContext })` refreshes an eligible request after queue waits, replacing only its known shared prefix and preserving task and accepted transcript content. It returns `{ messages, baseContext }`, or `null` for a noncanonical request. A replaced runtime fails explicitly. A newer same-runtime turn may supply the current envelope for queued work with separately retained historical task evidence.
 - `reset()` discards the derived DTO on actual runtime replacement. World state, history and accepted receipts remain owned by native services.
 
+Generic prompt admission keeps the synchronous selection used to build the shared snapshot and skips scheduling the background `choose_important_memories` model request.
+
 The constructor requires native `getOwner`, `buildContext`, `prepareSelection`, `renderSnapshot`, `captureBaseline`, `refreshTaskContext` and `resolveSystemPrefix` callbacks. Projection and task refresh callbacks must use focused native builders, not whole-world scans or per-request diffs. Returned request objects remain immutable with respect to later appends.
 
 `server.js` owns the actual runtime rotation, turn admission, selected-memory scheduling, template adapter and `Globals.materializeBasePromptContext` registration. Nunjucks reuses `_includes/base-context-macros.njk` for native scene/actor formatting; the frozen branch emits the cached shared bytes while retaining the task suffix. [LLMClient](LLMClient.md) owns final normalized transport policy and pin offsets.
@@ -17,7 +19,7 @@ Prepared DTOs carry an enumerable symbol identifying their native source options
 Ordinary player-action admission passes `{ itemFamilySummaryOnly: true }` to
 `beginTurn`. The frozen core summarizes visible bound item families. The exact
 scoped DTOs still supply item journal deltas and [selected family details](ActionItemDetails.md).
-Task-local location overrides retain exact item rows.
+Task-local location overrides retain exact item rows. The prepared source also carries the frozen core's inventory mode for main-quest prompts. Their fresh self-excluding render uses that mode for both the format instructions and the item rows, and the task supplies the full current quest state.
 
 Stored primary replies explicitly release deferred current-user history after prose finalization. Unrelated entries do not release it. Both canonical notifications are prepared before flushing, so a failed first append retains user/reply order without appending either chat entry again. Manual edits/deletions append corrections with a short native text locator; already summarized sources withdraw the represented summary/scene rather than disclosing raw older text. Representation rollover alone still emits nothing.
 

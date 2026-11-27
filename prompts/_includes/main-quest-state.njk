@@ -1,5 +1,5 @@
 <mainQuestState>
-  <instructions>GM-private. This is the complete main quest record, including hidden information the player has not learned.</instructions>
+  <instructions>GM-private. {% if mainQuestFull.usesSubstages %}This record includes the main quest plan, current stage details and earlier completed outcomes.{% else %}This is the complete main quest record, including hidden information the player has not learned.{% endif %}</instructions>
   <title>{{ mainQuestFull.title }}</title>
   {% if mainQuestFull.playerGoal %}<playerGoal>{{ mainQuestFull.playerGoal }}</playerGoal>{% endif %}
   <premise>{{ mainQuestFull.premise }}</premise>
@@ -17,10 +17,24 @@
       {% if stage.detail %}<objective>{{ stage.detail.objective }}</objective><hiddenDirection>{{ stage.detail.hiddenDirection }}</hiddenDirection>{% endif %}
       {% if stage.questName %}<stageQuest completed="{{ stage.questCompleted }}">{{ stage.questName }}</stageQuest>{% endif %}
       {% if stage.outcome %}<actualOutcome>{{ stage.outcome }}</actualOutcome>{% endif %}
+      {% if stage.substages and stage.substages.length %}{% if stage.isCurrent %}<substages count="{{ stage.substages.length }}">
+{% for substage in stage.substages %}        <substage number="{{ substage.number }}" status="{{ substage.status }}"{% if substage.isCurrent %} current="true"{% endif %}>
+          <title>{{ substage.title | xmlText }}</title>
+          <outline>{{ substage.outline | xmlText }}</outline>
+          <exitCondition>{{ substage.exitCondition | xmlText }}</exitCondition>
+          {% if substage.detail %}<objective>{{ substage.detail.objective | xmlText }}</objective><hiddenDirection>{{ substage.detail.hiddenDirection | xmlText }}</hiddenDirection>
+          {% if substage.detail.hooks.length %}<hooks>{% for hook in substage.detail.hooks %}<hook>{{ hook | xmlText }}</hook>{% endfor %}</hooks>{% endif %}{% endif %}
+          {% if substage.questName %}<substageQuest completed="{{ substage.questCompleted }}">{{ substage.questName | xmlText }}</substageQuest>{% endif %}
+          {% if substage.outcome %}<actualOutcome>{{ substage.outcome | xmlText }}</actualOutcome>{% endif %}
+        </substage>
+{% endfor %}      </substages>
+      {% else %}<completedSubstages>
+{% for substage in stage.substages %}{% if substage.status == 'completed' %}        <substage number="{{ substage.number }}"><title>{{ substage.title | xmlText }}</title>{% if substage.outcome %}<actualOutcome>{{ substage.outcome | xmlText }}</actualOutcome>{% endif %}</substage>
+{% endif %}{% endfor %}      </completedSubstages>{% endif %}{% endif %}
     </stage>
 {% endfor %}  </stages>
   {% if mainQuestFull.lockedFacts and mainQuestFull.lockedFacts.length %}<lockedFacts>{% for fact in mainQuestFull.lockedFacts %}<fact>{{ fact }}</fact>{% endfor %}</lockedFacts>{% endif %}
   <possibleEndings>{% for ending in mainQuestFull.endings %}<ending id="{{ ending.id }}">{{ ending.description }}</ending>{% endfor %}</possibleEndings>
-  {% if mainQuestFull.reachedEnding %}<reachedEnding>{{ mainQuestFull.reachedEnding.description }}</reachedEnding>{% endif %}
+  {% if mainQuestFull.reachedEnding %}<reachedEnding{% if mainQuestFull.reachedEnding.outcome %} outcome="{{ mainQuestFull.reachedEnding.outcome }}"{% endif %}>{{ mainQuestFull.reachedEnding.description }}</reachedEnding>{% endif %}
   {% if mainQuestFull.pressure.playerFacingText %}<pressure>{{ mainQuestFull.pressure.playerFacingText }}</pressure>{% endif %}
 </mainQuestState>

@@ -64,6 +64,21 @@ test('SettingInfo persists world-profile default start date and time', () => {
   SettingInfo.clear();
 });
 
+test('SettingInfo defaults level-up healing to on and preserves explicit false in snapshots and clones', () => {
+  SettingInfo.clear();
+  try {
+    const setting = SettingInfo.fromJSON({ name: 'Legacy level-up health' });
+    assert.equal(setting.levelUpRestoresHealth, true);
+    setting.update({ levelUpRestoresHealth: false });
+    assert.equal(setting.toJSON().levelUpRestoresHealth, false);
+    assert.equal(SettingInfo.fromJSON(setting.toJSON()).levelUpRestoresHealth, false);
+    assert.equal(setting.clone('Level-up health clone').levelUpRestoresHealth, false);
+    assert.throws(() => setting.update({ levelUpRestoresHealth: 'false' }), /levelUpRestoresHealth must be a boolean/);
+    assert.equal(setting.levelUpRestoresHealth, false);
+  } finally {
+    SettingInfo.clear();
+  }
+});
 test('SettingInfo rejects invalid world-profile default start values', () => {
   SettingInfo.clear();
   assert.throws(
@@ -85,6 +100,64 @@ test('SettingInfo rejects invalid world-profile default start values', () => {
   );
   assert.equal(setting.defaultStartTime, 9);
   SettingInfo.clear();
+});
+
+test('SettingInfo preserves authored, empty, and legacy technique discipline lists', t => {
+  t.after(() => SettingInfo.clear());
+  const entries = [
+    { name: '  Wayfinding Arts  ', description: '  Find routes safely.  ' },
+    { name: 'Field Medicine', description: 'Practice practical treatment.', publicAccess: false },
+    { name: 'Tradecraft', description: 'Share the skills of carpentry.', publicAccess: true }
+  ];
+  const expected = [
+    { name: 'Wayfinding Arts', description: 'Find routes safely.', publicAccess: false },
+    { name: 'Field Medicine', description: 'Practice practical treatment.', publicAccess: false },
+    { name: 'Tradecraft', description: 'Share the skills of carpentry.', publicAccess: true }
+  ];
+  const legacy = SettingInfo.fromJSON({ name: 'Legacy Discipline Profile' });
+  assert.equal(legacy.techniqueDisciplines, null);
+  assert.equal(legacy.toJSON().techniqueDisciplines, null);
+
+  const setting = new SettingInfo({ name: 'Authored Discipline Profile', techniqueDisciplines: entries });
+  entries[0].name = 'Modified Input';
+  setting.getStatus().techniqueDisciplines[0].name = 'Modified Status';
+  setting.getPromptVariables().techniqueDisciplines[0].description = 'Modified Prompt';
+  assert.deepEqual(setting.techniqueDisciplines, expected);
+  assert.deepEqual(setting.getPromptVariables().techniqueDisciplines, expected);
+  assert.deepEqual(setting.clone().techniqueDisciplines, expected);
+  assert.deepEqual(SettingInfo.fromJSON(JSON.parse(JSON.stringify(setting))).techniqueDisciplines, expected);
+
+  setting.update({ techniqueDisciplines: [] });
+  assert.deepEqual(setting.clone().techniqueDisciplines, []);
+  assert.deepEqual(SettingInfo.fromJSON(JSON.parse(JSON.stringify(setting))).techniqueDisciplines, []);
+  setting.update({ description: 'Keep the explicit empty list.' });
+  assert.deepEqual(setting.getPromptVariables().techniqueDisciplines, []);
+  setting.update({ techniqueDisciplines: null });
+  assert.equal(setting.toJSON().techniqueDisciplines, null);
+});
+
+test('SettingInfo rejects invalid technique discipline updates before changing the profile', t => {
+  t.after(() => SettingInfo.clear());
+  const entry = { name: 'Séance Arts', description: 'Conduct a séance.' };
+  const setting = new SettingInfo({ name: 'Discipline Validation Profile', techniqueDisciplines: [entry] });
+  const before = setting.getStatus();
+  const invalidLists = [
+    ['[]', /techniqueDisciplines must be an array/],
+    [[null], /techniqueDisciplines\[0\] must be an object/],
+    [[{ ...entry, name: '  ' }], /techniqueDisciplines\[0\]\.name is required/],
+    [[{ ...entry, description: '  ' }], /techniqueDisciplines\[0\]\.description is required/],
+    [[{ ...entry, name: '***' }], /techniqueDisciplines\[0\]\.name.*letters or numbers/],
+    [[{ ...entry, name: '_MISCELLANEOUS!' }], /techniqueDisciplines\[0\]\.name.*reserved/],
+    [[entry, { ...entry, name: 'Se\u0301ance--Arts' }], /techniqueDisciplines\[1\]\.name duplicates techniqueDisciplines\[0\]\.name/],
+    [[{ ...entry, publicAccess: 'false' }], /techniqueDisciplines\[0\]\.publicAccess must be true or false/],
+    [[{ ...entry, publicAccess: null }], /techniqueDisciplines\[0\]\.publicAccess must be true or false/]
+  ];
+
+  for (const [techniqueDisciplines, expected] of invalidLists) {
+    assert.throws(() => new SettingInfo({ name: 'Invalid Discipline Profile', techniqueDisciplines }), expected);
+    assert.throws(() => setting.update({ description: 'Do not apply', techniqueDisciplines }), expected);
+    assert.deepEqual(setting.getStatus(), before);
+  }
 });
 
 test('SettingInfo persists per-world image prompt generation instructions', () => {

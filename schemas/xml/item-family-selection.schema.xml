@@ -1,0 +1,3 @@
+<itemFamilySelection>
+  <familyId optional="true" multiple="true">Exact family ID listed for the current action</familyId>
+</itemFamilySelection>

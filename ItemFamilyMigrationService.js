@@ -85,16 +85,6 @@ function rawBonuses(thing) {
     return Array.isArray(raw) ? clone(raw) : null;
 }
 
-function normalizeOptionalDesignFields(value) {
-    // Native canonical materialization writes null for these absent metadata
-    // fields, while older Things may omit them or retain blank properties.
-    // Normalize only their comparison projection, never the saved blueprint.
-    if (value.weight === null || value.weight === undefined) delete value.weight;
-    if (value.properties === null || value.properties === undefined
-        || (typeof value.properties === 'string' && !value.properties.trim())) delete value.properties;
-    return value;
-}
-
 function designProjection(thing, catalogue) {
     const value = clone(catalogue.blueprintFrom(thing));
     if (!value) return null;
@@ -103,7 +93,7 @@ function designProjection(thing, catalogue) {
     if (thing.flags !== undefined) value.flags = clone(thing.flags);
     const raw = rawBonuses(thing);
     if (raw) { value.attributeBonuses = raw; value.unscaledAttributeBonuses = raw; }
-    return normalizeOptionalDesignFields(value);
+    return ItemCatalogue.normalizeOptionalDesignFields(value);
 }
 
 function automaticBaseProjection(thing, catalogue) {
@@ -114,7 +104,7 @@ function automaticBaseProjection(thing, catalogue) {
     for (const [field, value] of Object.entries(base)) {
         if (value === null || value === undefined || (field === 'relativeLevel' && value === 0)) delete base[field];
     }
-    return normalizeOptionalDesignFields(base);
+    return ItemCatalogue.normalizeOptionalDesignFields(base);
 }
 
 function templateFrom(thing, { families, catalogue }) {
@@ -159,7 +149,7 @@ function templateMechanics(template, catalogue = ItemCatalogue) {
     // Catalogue.blueprintFrom deliberately omits flags. Native boolean flags
     // and arbitrary custom flags are still part of the immutable design.
     value.flags = [...(thing.toJSON().flags || [])].sort();
-    return normalizeOptionalDesignFields(value);
+    return ItemCatalogue.normalizeOptionalDesignFields(value);
 }
 
 function observedKeeperCandidate(source, keeper, rarity, catalogue, { forceContainer = false } = {}) {

@@ -420,11 +420,23 @@ function currentChatTimestampString() {
     return new Date().toISOString().replace('T', ' ').replace('Z', '');
 }
 
+const checkDecimalFormatter = new Intl.NumberFormat('en-US', {
+    useGrouping: false,
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1
+});
+
+function formatCheckNumber(value) {
+    return Number.isFinite(value) && !Number.isInteger(value)
+        ? checkDecimalFormatter.format(value)
+        : String(value);
+}
+
 function formatSignedNumber(value) {
-    if (typeof value !== 'number' || Number.isNaN(value)) {
+    if (!Number.isFinite(value)) {
         return null;
     }
-    return value >= 0 ? `+${value}` : `${value}`;
+    return `${value >= 0 ? '+' : ''}${formatCheckNumber(value)}`;
 }
 
 function findNeedBarDefinition(change, resolvedBarName) {
@@ -533,6 +545,7 @@ class AIRPGChat {
         this.skillRankElements = this.collectSkillRankElements();
         this.templateEnv = null;
         this.markdownRenderer = this.createMarkdownRenderer();
+        this.reasoningDebugMarkdownRenderer = this.createMarkdownRenderer({ allowHtml: false });
 
         // Start with system prompt for AI context
         this.chatHistory = [
@@ -568,6 +581,8 @@ class AIRPGChat {
         window.AIRPG_CLIENT_ID = this.clientId;
 
         this.pendingMoveOverlay = false;
+        this.requestStatusSpinnerSequence = 0;
+        this.tinyBrainStatusEntries = [];
         this.pendingQuestOffers = new Map();
         this.largeItemChoices = new window.QuestRewardPresentation.LargeItemChoices(this);
         this.questOfferDecisionInFlight = new Set();
@@ -2641,6 +2656,7 @@ class AIRPGChat {
             'status-summary': 'Status Summaries',
             'check-results': 'Check Results',
             'tool-call-debug': 'Tool Call Debug',
+            'llm-reasoning-debug': 'LLM Reasoning Debug',
             plausibility: 'Plausibility Checks',
             'slop-remover': 'Slop Remover',
             'skill-check': 'Skill Checks',
@@ -2875,7 +2891,7 @@ class AIRPGChat {
     }
 
     isModelBoundChatRequestMessage(entry) {
-        if (!entry || typeof entry !== 'object') {
+        if (!entry || typeof entry !== 'object' || entry.type === 'llm-reasoning-debug') {
             return false;
         }
         const role = typeof entry.role === 'string' ? entry.role.trim().toLowerCase() : '';
@@ -2895,13 +2911,13 @@ class AIRPGChat {
         return this.chatHistory.filter(entry => this.isModelBoundChatRequestMessage(entry));
     }
 
-    createMarkdownRenderer() {
+    createMarkdownRenderer({ allowHtml = true } = {}) {
         if (typeof window === 'undefined' || typeof window.markdownit !== 'function') {
             return null;
         }
         try {
             const markdownRenderer = window.markdownit({
-                html: true,
+                html: allowHtml,
                 linkify: true,
                 breaks: true
             });
@@ -2925,7 +2941,7 @@ class AIRPGChat {
         }
     }
 
-    setMessageContent(target, content, { allowMarkdown = true } = {}) {
+    setMessageContent(target, content, { allowMarkdown = true, markdownRenderer = this.markdownRenderer } = {}) {
         if (!target) {
             return;
         }
@@ -2934,9 +2950,9 @@ class AIRPGChat {
             ? ''
             : (typeof content === 'string' ? content : String(content));
 
-        if (allowMarkdown && this.markdownRenderer && raw) {
+        if (allowMarkdown && markdownRenderer && raw) {
             try {
-                target.innerHTML = this.markdownRenderer.render(raw);
+                target.innerHTML = markdownRenderer.render(raw);
                 this.promoteHiddenNoteTags(target);
                 return;
             } catch (error) {
@@ -3417,6 +3433,10 @@ class AIRPGChat {
 
         if (!renderEditedPlainText && entry.type === 'tool-call-debug') {
             return this.createToolCallDebugEntryElement(entry);
+        }
+
+        if (entry.type === 'llm-reasoning-debug') {
+            return this.createReasoningDebugEntryElement(entry);
         }
 
         if (!renderEditedPlainText && entry.type === 'save-notice') {
@@ -3962,7 +3982,7 @@ class AIRPGChat {
     buildTechniqueResultDetailsHtml(record) {
         const receipt = record.techniqueReceipt;
         if (!receipt || typeof receipt !== 'object') throw new Error('Technique result is missing its committed receipt.');
-        const escape = value => this.escapeHtml(String(value));
+        const escape = value => this.escapeHtml(formatCheckNumber(value));
         const lines = [];
         const display = receipt.display;
         if (record.kind === 'technique-learned') {
@@ -4040,9 +4060,9 @@ class AIRPGChat {
                 if (effect.success && status) {
                     lines.push(`<p>Applied status: ${escape(status.name)}; duration ${status.duration === -1 ? 'permanent' : `${escape(status.duration)} minutes`}.</p>`);
                     const modifiers = [
-                        ...(status.attributes || []).map(value => `${value.attribute}: ${value.modifier}`),
-                        ...(status.skills || []).map(value => `${value.skill}: ${value.modifier}`),
-                        ...(status.needBars || []).map(value => `${value.name}: ${value.delta}`)
+                        ...(status.attributes || []).map(value => `${value.attribute}: ${formatCheckNumber(value.modifier)}`),
+                        ...(status.skills || []).map(value => `${value.skill}: ${formatCheckNumber(value.modifier)}`),
+                        ...(status.needBars || []).map(value => `${value.name}: ${formatCheckNumber(value.delta)}`)
                     ];
                     if (modifiers.length) lines.push(`<p>Actual status values: ${modifiers.map(escape).join('; ')}.</p>`);
                 }
@@ -4285,7 +4305,7 @@ class AIRPGChat {
         const sharedRoll = summary.sharedRoll || {};
         const rollParts = [];
         if (typeof sharedRoll.die === 'number') {
-            rollParts.push(`d20 ${sharedRoll.die}`);
+            rollParts.push(`d20 ${formatCheckNumber(sharedRoll.die)}`);
         }
         if (sharedRoll.attackSkill) {
             rollParts.push(this.escapeHtml(String(sharedRoll.attackSkill)));
@@ -4294,7 +4314,7 @@ class AIRPGChat {
             rollParts.push(`Damage: ${this.escapeHtml(String(sharedRoll.damageAttribute))}`);
         }
         if (typeof sharedRoll.total === 'number') {
-            rollParts.push(`Total ${sharedRoll.total}`);
+            rollParts.push(`Total ${formatCheckNumber(sharedRoll.total)}`);
         }
         if (rollParts.length) {
             lines.push(`<li><strong>Shared Roll:</strong> ${rollParts.join(' → ')}</li>`);
@@ -4312,14 +4332,13 @@ class AIRPGChat {
                 resultParts.push(this.escapeHtml(String(result.position)));
             }
             if (typeof result.damageApplied === 'number') {
-                const damageValue = this.formatHealthDisplayValue(result.damageApplied);
-                resultParts.push(`Damage ${damageValue}`);
+                resultParts.push(`Damage ${formatCheckNumber(result.damageApplied)}`);
             }
             if (typeof result.healthLostPercent === 'number') {
-                resultParts.push(`Lost ${result.healthLostPercent}%`);
+                resultParts.push(`Lost ${formatCheckNumber(result.healthLostPercent)}%`);
             }
             if (typeof result.remainingHealthPercent === 'number') {
-                resultParts.push(`Remaining ${result.remainingHealthPercent}%`);
+                resultParts.push(`Remaining ${formatCheckNumber(result.remainingHealthPercent)}%`);
             }
             if (result.secondaryEffectApplied && result.secondaryEffect) {
                 resultParts.push(`Effect: ${this.escapeHtml(String(result.secondaryEffect))}`);
@@ -4661,6 +4680,29 @@ class AIRPGChat {
             actions
         });
 
+        return container;
+    }
+
+    createReasoningDebugEntryElement(entry) {
+        const container = document.createElement('div');
+        container.className = 'message llm-reasoning-debug-message';
+        container.dataset.type = 'llm-reasoning-debug';
+        container.dataset.timestamp = entry.timestamp || '';
+        container.dataset.entryId = entry.id || '';
+        this.decorateChatBubbleElement(container, 'llm-reasoning-debug');
+
+        const details = document.createElement('details');
+        const title = document.createElement('summary');
+        title.textContent = entry.summaryTitle || 'LLM Reasoning Debug';
+
+        const content = document.createElement('div');
+        content.className = 'message-content llm-reasoning-debug-content';
+        this.setMessageContent(content, entry.content, {
+            allowMarkdown: entry.metadata?.editedPlainText !== true,
+            markdownRenderer: this.reasoningDebugMarkdownRenderer
+        });
+        details.append(title, content);
+        container.appendChild(details);
         return container;
     }
 
@@ -5698,12 +5740,18 @@ class AIRPGChat {
             const socket = new WebSocket(url);
             this.ws = socket;
 
-            socket.addEventListener('open', () => this.handleWebSocketOpen());
-            socket.addEventListener('close', event => this.handleWebSocketClose(event));
+            socket.addEventListener('open', () => {
+                if (this.ws === socket) this.handleWebSocketOpen();
+            });
+            socket.addEventListener('close', () => {
+                if (this.ws === socket) this.handleWebSocketClose();
+            });
             socket.addEventListener('error', error => {
                 console.warn('Realtime websocket error:', error.message || error);
             });
-            socket.addEventListener('message', event => this.handleWebSocketMessage(event));
+            socket.addEventListener('message', event => {
+                if (this.ws === socket) this.handleWebSocketMessage(event);
+            });
         } catch (error) {
             console.warn('Failed to establish realtime connection:', error.message);
             this.scheduleWebSocketReconnect();
@@ -5774,6 +5822,8 @@ class AIRPGChat {
         this.ws = null;
         this.wsReady = false;
         this.flushWebSocketWaiters(false);
+        this.updateTinyBrainStepStatus([]);
+        this.schedulePromptProgressRender([], { force: true });
         if (window.AIRPG?.imageManager?.setRealtimeAvailable) {
             try {
                 window.AIRPG.imageManager.setRealtimeAvailable(false);
@@ -5957,6 +6007,9 @@ class AIRPGChat {
                 break;
             case 'llama_router_unload_warning':
                 this.handleLlamaRouterUnloadWarning(payload);
+                break;
+            case 'model_think_tag_filtered':
+                window.AIRPG_PAGE_FEEDBACK.showModelThinkTagWarning();
                 break;
             case 'generation_status':
                 this.handleGenerationStatus(payload);
@@ -6605,10 +6658,13 @@ class AIRPGChat {
             ? entry.failedResponses.filter(response => typeof response === 'string')
             : [];
         const receivedLabel = this.formatPromptProgressReceived(entry);
-        const statusLabel = viewerState.isLive ? 'Streaming response' : 'Saved prompt snapshot';
+        const statusLabel = viewerState.isLive
+            ? (entry.isRetrying ? 'Retrying response' : 'Streaming response')
+            : 'Saved prompt snapshot';
         const fullModelName = typeof entry.model === 'string' ? entry.model : '';
         const displayedModelName = this.formatPromptProgressModelName(fullModelName);
-        const metaParts = [statusLabel, displayedModelName || null, receivedLabel !== '-' ? receivedLabel : null].filter(Boolean);
+        const retryLabel = entry.retries > 0 ? `Retry ${entry.retries}` : null;
+        const metaParts = [statusLabel, displayedModelName || null, receivedLabel !== '-' ? receivedLabel : null, retryLabel].filter(Boolean);
 
         if (viewer.dataset.promptId !== (entry.id || viewerState.promptId || '') && copyButton) {
             if (copyButton._feedbackTimer) {
@@ -6933,13 +6989,14 @@ class AIRPGChat {
         const active = this.hasPromptProgressViewerForPrompt(entry.id);
         const unavailable = !entry.id || entry.isComplete === true;
         const pending = actionWrap.dataset.pending === 'true';
+        const promptActionDisabled = unavailable || entry.isGroupWaiting === true || entry.isRetrying === true || pending;
         group.update([
             { id: 'view', className: 'prompt-progress-view prompt-progress-action', disabled: unavailable, active,
                 title: active ? 'Open another streamed response viewer' : 'View streamed response',
                 ariaLabel: `${active ? 'Open another' : 'View'} streamed response for ${entry.label || 'prompt'}` },
-            { id: 'retry', className: 'prompt-progress-retry prompt-progress-action', disabled: unavailable || entry.isGroupWaiting === true || pending,
+            { id: 'retry', className: 'prompt-progress-retry prompt-progress-action', disabled: promptActionDisabled,
                 title: 'Retry prompt attempt', ariaLabel: `Retry prompt ${entry.label || 'prompt'}` },
-            { id: 'cancel', className: 'prompt-progress-cancel prompt-progress-action', disabled: unavailable || entry.isGroupWaiting === true || pending,
+            { id: 'cancel', className: 'prompt-progress-cancel prompt-progress-action', disabled: promptActionDisabled,
                 title: 'Cancel prompt', ariaLabel: `Cancel prompt ${entry.label || 'prompt'}` }
         ]);
     }
@@ -6965,7 +7022,7 @@ class AIRPGChat {
         actionCell.appendChild(this.createPromptProgressActions(entry, row));
 
         const labelCell = document.createElement('td');
-        labelCell.textContent = entry.label || 'prompt';
+        labelCell.textContent = this.formatPromptProgressLabel(entry);
 
         const progressCell = document.createElement('td');
         progressCell.className = 'prompt-progress-progress-cell';
@@ -7036,7 +7093,7 @@ class AIRPGChat {
         row.classList.toggle('prompt-progress-row-idle', !entry.id);
         this.updatePromptProgressActions(cells.actions, entry, row);
         this.updatePromptProgressBar(cells.bar, entry);
-        setText(cells.label, entry.label || 'prompt');
+        setText(cells.label, this.formatPromptProgressLabel(entry));
         setText(cells.progressLabel, this.formatPromptProgressPercent(entry));
         const modelName = typeof entry.model === 'string' ? entry.model : '';
         const displayedModel = this.formatPromptProgressModelName(modelName);
@@ -7084,12 +7141,22 @@ class AIRPGChat {
         return headerDiv;
     }
 
+    formatPromptProgressLabel(entry) {
+        return entry?.label || 'prompt';
+    }
+
     formatPromptProgressOneLineLabel(entry, runningCount = 0) {
-        const baseLabel = entry?.label || 'prompt';
+        const baseLabel = this.formatPromptProgressLabel(entry);
         const extraCount = Math.max(0, Number.isInteger(runningCount) ? runningCount - 1 : 0);
         return extraCount > 0
             ? `${baseLabel} (and ${extraCount} more)`
             : baseLabel;
+    }
+
+    formatPromptProgressOneLineStat(entry) {
+        if (entry?.isRetrying === true) return 'Retrying…';
+        const status = this.isPromptProgressContext(entry) ? 'Importing context' : `${this.formatPromptProgressReceived(entry)} chars`;
+        return entry?.retries > 0 ? `${status} · Retry ${entry.retries}` : status;
     }
 
     createPromptProgressOneLine(entry, { runningCount = 0, progress = entry } = {}) {
@@ -7131,7 +7198,7 @@ class AIRPGChat {
 
         const received = document.createElement('span');
         received.className = 'prompt-progress-dock__one-line-stat';
-        received.textContent = this.isPromptProgressContext(entry) ? 'Importing context' : `${this.formatPromptProgressReceived(entry)} chars`;
+        received.textContent = this.formatPromptProgressOneLineStat(entry);
 
         const percent = document.createElement('span');
         percent.className = 'prompt-progress-dock__one-line-percent';
@@ -7162,7 +7229,7 @@ class AIRPGChat {
         window.AIRPG_WIDGETS.ProgressMeter.attach(row, { fill: cells.fill, contextClass: 'prompt-progress-dock__one-line-row--context' }).update({ fraction: Number.isFinite(fraction) ? fraction : 0, context: this.isPromptProgressContext(progress) });
         const values = [
             [cells.label, entry.id ? this.formatPromptProgressOneLineLabel(entry, runningCount) : 'no prompts running'],
-            [cells.received, this.isPromptProgressContext(entry) ? 'Importing context' : `${this.formatPromptProgressReceived(entry)} chars`],
+            [cells.received, this.formatPromptProgressOneLineStat(entry)],
             [cells.percent, this.formatPromptProgressApproxPercent(progress)]
         ];
         values.forEach(([element, value]) => {
@@ -7348,6 +7415,7 @@ class AIRPGChat {
         this.setPromptProgressActionState({ cancelButton, retryButton, row, isPending: true });
         try {
             await window.AIRPG_PAGE_FEEDBACK.promptAction(resolvedId, 'retry');
+            window.AIRPG_PAGE_FEEDBACK.notify(`Retry requested for ${label}.`);
         } catch (error) {
             this.showChatErrorPopup(error.stack || error.message);
         } finally {
@@ -7357,6 +7425,7 @@ class AIRPGChat {
 
     async handlePromptProgressCleared(payload) {
         // Remove any existing prompt progress UI and refresh adventure tab sections without a full reload.
+        this.updateTinyBrainStepStatus([]);
         this.schedulePromptProgressRender([], { force: true });
         this.restorePromptProgressFavicon();
 
@@ -7404,14 +7473,43 @@ class AIRPGChat {
             return;
         }
         const entries = Array.isArray(payload.entries) ? payload.entries : [];
+        this.updateTinyBrainStepStatus(entries);
         if (payload.done && (!entries.length)) {
             this.schedulePromptProgressRender([], { force: true });
             return;
         }
         if (entries.length) {
-            const hasCompletedEntry = entries.some(entry => entry?.isComplete === true);
-            this.schedulePromptProgressRender(entries, { force: hasCompletedEntry });
+            const hasImmediateUpdate = entries.some(entry => entry?.isComplete === true || entry?.isRetrying === true);
+            this.schedulePromptProgressRender(entries, { force: hasImmediateUpdate });
         }
+    }
+
+    updateTinyBrainStepStatus(entries) {
+        this.tinyBrainStatusEntries = entries.filter(entry => entry?.tinyBrainStep && entry.isComplete !== true);
+        let restoredToolStatus = false;
+        for (const context of this.pendingRequests.values()) {
+            const toolPrompt = context.requestStatusSpinnerToolPrompt;
+            if (!toolPrompt) continue;
+            // A tool can run a nested completion without advancing the runner's step.
+            const active = this.tinyBrainStatusEntries.some(entry => entry.id === toolPrompt.id
+                && entry.tinyBrainStep.checkpoint === toolPrompt.checkpoint
+                && entry.tinyBrainStep.attempt === toolPrompt.attempt);
+            if (active) continue;
+            Object.assign(context, context.requestStatusSpinnerBeforeTool);
+            context.requestStatusSpinnerToolPrompt = null;
+            context.requestStatusSpinnerBeforeTool = null;
+            restoredToolStatus = true;
+        }
+
+        const foreground = this.tinyBrainStatusEntries.filter(entry => !entry.isBackground);
+        const entry = this.getLongestRunningPromptProgressEntry(foreground.length ? foreground : this.tinyBrainStatusEntries);
+        const text = entry ? window.AIRPG_PAGE_FEEDBACK.formatTinyBrainStep(entry, { includeFamily: true }) : null;
+        const statuses = {
+            tinyBrain: entry?.isBackground ? null : text,
+            tinyBrainBackground: entry?.isBackground ? text : null
+        };
+        if (restoredToolStatus) this.renderRequestStatusSpinner(statuses);
+        else window.setChatSpinnerStatuses?.(statuses);
     }
 
     handlePromptProgressGroupFailure(payload) {
@@ -7472,7 +7570,7 @@ class AIRPGChat {
                 travelCompletionPlayed: false,
                 requestStatusSpinnerActive: false,
                 requestStatusSpinnerMessage: '',
-                requestStatusSpinnerUpdatedAt: 0
+                requestStatusSpinnerSequence: 0
             };
             this.pendingRequests.set(requestId, context);
         }
@@ -7510,17 +7608,30 @@ class AIRPGChat {
         const statusMessage = typeof message === 'string' && message.trim()
             ? message.trim()
             : 'Processing...';
+        const toolPrompts = stage?.endsWith(':tool_calls')
+            ? this.tinyBrainStatusEntries.filter(entry => entry.isGroupWaiting
+                && stage === `${entry.tinyBrainStep.label}:tool_calls`)
+            : [];
+        if (toolPrompts.length === 1) {
+            const { id, tinyBrainStep: { checkpoint, attempt } } = toolPrompts[0];
+            context.requestStatusSpinnerToolPrompt = { id, checkpoint, attempt };
+            context.requestStatusSpinnerBeforeTool ??= {
+                requestStatusSpinnerActive: context.requestStatusSpinnerActive,
+                requestStatusSpinnerMessage: context.requestStatusSpinnerMessage,
+                requestStatusSpinnerStage: context.requestStatusSpinnerStage,
+                requestStatusSpinnerScope: context.requestStatusSpinnerScope,
+                requestStatusSpinnerSequence: context.requestStatusSpinnerSequence
+            };
+        } else {
+            context.requestStatusSpinnerToolPrompt = null;
+            context.requestStatusSpinnerBeforeTool = null;
+        }
         context.requestStatusSpinnerActive = true;
         context.requestStatusSpinnerMessage = statusMessage;
         context.requestStatusSpinnerStage = stage || '';
         context.requestStatusSpinnerScope = scope || 'chat';
-        context.requestStatusSpinnerUpdatedAt = Date.now();
-
-        try {
-            window.showLocationOverlay?.(statusMessage);
-        } catch (error) {
-            console.debug('Failed to show chat status spinner:', error);
-        }
+        context.requestStatusSpinnerSequence = ++this.requestStatusSpinnerSequence;
+        this.renderRequestStatusSpinner();
     }
 
     getActiveRequestStatusSpinnerContext() {
@@ -7530,7 +7641,7 @@ class AIRPGChat {
                 continue;
             }
             if (!activeContext
-                || (context.requestStatusSpinnerUpdatedAt || 0) > (activeContext.requestStatusSpinnerUpdatedAt || 0)) {
+                || context.requestStatusSpinnerSequence > activeContext.requestStatusSpinnerSequence) {
                 activeContext = context;
             }
         }
@@ -7547,28 +7658,18 @@ class AIRPGChat {
             context.requestStatusSpinnerMessage = '';
             context.requestStatusSpinnerStage = '';
             context.requestStatusSpinnerScope = '';
-            context.requestStatusSpinnerUpdatedAt = 0;
+            context.requestStatusSpinnerSequence = 0;
+            context.requestStatusSpinnerToolPrompt = null;
+            context.requestStatusSpinnerBeforeTool = null;
         }
+        this.renderRequestStatusSpinner();
+    }
 
-        if (this.pendingMoveOverlay) {
-            return;
-        }
-
+    renderRequestStatusSpinner(statuses = {}) {
         const activeContext = this.getActiveRequestStatusSpinnerContext();
-        if (activeContext?.requestStatusSpinnerMessage) {
-            try {
-                window.showLocationOverlay?.(activeContext.requestStatusSpinnerMessage);
-            } catch (error) {
-                console.debug('Failed to restore chat status spinner:', error);
-            }
-            return;
-        }
-
-        try {
-            window.hideLocationOverlay?.();
-        } catch (error) {
-            console.debug('Failed to hide chat status spinner:', error);
-        }
+        const message = activeContext?.requestStatusSpinnerMessage || null;
+        const isTool = activeContext?.requestStatusSpinnerStage?.endsWith(':tool_calls');
+        window.setChatSpinnerStatuses?.({ ...statuses, chat: isTool ? null : message, tool: isTool ? message : null });
     }
 
     removeStatusMessage(requestId) {
@@ -8719,7 +8820,7 @@ class AIRPGChat {
                     this.pendingMoveOverlay = true;
                     const overlayDestination = safeItem(entries[0], 'a new location');
                     try {
-                        window.showLocationOverlay?.(`Moving to ${overlayDestination}...`);
+                        window.setChatSpinnerStatuses?.({ movement: `Moving to ${overlayDestination}...` });
                     } catch (error) {
                         console.debug([error]);
                     }
@@ -9653,7 +9754,7 @@ class AIRPGChat {
                 diffParts.push(this.escapeHtml(String(difficulty.label)));
             }
             if (typeof difficulty.dc === 'number') {
-                diffParts.push(`(DC ${difficulty.dc})`);
+                diffParts.push(`(DC ${formatCheckNumber(difficulty.dc)})`);
             }
             if (diffParts.length) {
                 lines.push(`<li><strong>Difficulty:</strong> ${diffParts.join(' ')}</li>`);
@@ -9688,7 +9789,7 @@ class AIRPGChat {
         if (roll && (typeof roll.die === 'number' || typeof roll.total === 'number')) {
             const segments = [];
             if (typeof roll.die === 'number') {
-                segments.push(`d20 ${roll.die}`);
+                segments.push(`d20 ${formatCheckNumber(roll.die)}`);
             }
             if (typeof roll.skillValue === 'number') {
                 const modifier = formatSignedNumber(roll.skillValue);
@@ -9705,7 +9806,7 @@ class AIRPGChat {
                 segments.push(`Circumstances ${modifier !== null ? modifier : roll.circumstanceModifier}`);
             }
             if (typeof roll.total === 'number') {
-                segments.push(`Total ${roll.total}`);
+                segments.push(`Total ${formatCheckNumber(roll.total)}`);
             }
 
             let rollText = segments.join(' → ');
@@ -9719,7 +9820,7 @@ class AIRPGChat {
         if (roll && (typeof roll.opponentDie === 'number' || typeof roll.opponentTotal === 'number')) {
             const segments = [];
             if (typeof roll.opponentDie === 'number') {
-                segments.push(`d20 ${roll.opponentDie}`);
+                segments.push(`d20 ${formatCheckNumber(roll.opponentDie)}`);
             }
             if (typeof roll.opponentSkillValue === 'number') {
                 const modifier = formatSignedNumber(roll.opponentSkillValue);
@@ -9730,7 +9831,7 @@ class AIRPGChat {
                 segments.push(`${opponentAttributeBonusLabel} ${modifier !== null ? modifier : roll.opponentAttributeBonus}`);
             }
             if (typeof roll.opponentTotal === 'number') {
-                segments.push(`Total ${roll.opponentTotal}`);
+                segments.push(`Total ${formatCheckNumber(roll.opponentTotal)}`);
             }
             let rollText = segments.join(' → ');
             if (roll.opponentDetail) {
@@ -9743,8 +9844,8 @@ class AIRPGChat {
         if (label) {
             resultParts.push(this.escapeHtml(String(label)));
         }
-        if (typeof margin === 'number') {
-            resultParts.push(`(margin ${margin >= 0 ? '+' : ''}${margin})`);
+        if (Number.isFinite(margin)) {
+            resultParts.push(`(margin ${formatSignedNumber(margin)})`);
         }
         if (type) {
             resultParts.push(`[${this.escapeHtml(String(type))}]`);
@@ -9826,37 +9927,7 @@ class AIRPGChat {
             return null;
         }
 
-        const normalizeNumber = (value) => {
-            if (typeof value !== 'number' || Number.isNaN(value)) {
-                return null;
-            }
-            if (Math.abs(value) < 1e-9) {
-                return 0;
-            }
-            return value;
-        };
-
-        const formatDecimal = (value) => {
-            const normalized = normalizeNumber(value);
-            if (normalized === null) {
-                return null;
-            }
-            const fixed = normalized.toFixed(2);
-            const trimmed = fixed.replace(/\.?0+$/, '');
-            return trimmed.length ? trimmed : '0';
-        };
-
-        const formatSignedDecimal = (value) => {
-            const normalized = normalizeNumber(value);
-            if (normalized === null) {
-                return null;
-            }
-            const magnitude = formatDecimal(Math.abs(normalized));
-            if (magnitude === null) {
-                return null;
-            }
-            return normalized >= 0 ? `+${magnitude}` : `-${magnitude}`;
-        };
+        const formatDecimal = value => Number.isFinite(value) ? formatCheckNumber(value) : null;
 
         const lines = [];
 
@@ -9864,8 +9935,8 @@ class AIRPGChat {
         if (typeof summary.hit === 'boolean') {
             resultParts.push(summary.hit ? 'Hit' : 'Miss');
         }
-        if (typeof summary.hitDegree === 'number' && !Number.isNaN(summary.hitDegree)) {
-            resultParts.push(`(degree ${summary.hitDegree >= 0 ? '+' : ''}${summary.hitDegree})`);
+        if (Number.isFinite(summary.hitDegree)) {
+            resultParts.push(`(degree ${formatSignedNumber(summary.hitDegree)})`);
         }
         if (resultParts.length) {
             lines.push(`<li><strong>Result:</strong> ${resultParts.join(' ')}</li>`);
@@ -9877,7 +9948,7 @@ class AIRPGChat {
             attackerParts.push(this.escapeHtml(String(attacker.name)));
         }
         if (typeof attacker.level === 'number') {
-            attackerParts.push(`Level ${attacker.level}`);
+            attackerParts.push(`Level ${formatCheckNumber(attacker.level)}`);
         }
         if (attacker.weapon) {
             attackerParts.push(`Weapon: ${this.escapeHtml(String(attacker.weapon))}`);
@@ -9927,7 +9998,7 @@ class AIRPGChat {
             defenderParts.push(this.escapeHtml(String(defender.name)));
         }
         if (typeof defender.level === 'number') {
-            defenderParts.push(`Level ${defender.level}`);
+            defenderParts.push(`Level ${formatCheckNumber(defender.level)}`);
         }
         if (defender.defenseSkill) {
             const defenseSkill = defender.defenseSkill;
@@ -9958,10 +10029,10 @@ class AIRPGChat {
         if (difficulty.value || typeof difficulty.defenderLevel === 'number' || difficulty.defenseSkill) {
             const diffParts = [];
             if (typeof difficulty.value === 'number') {
-                diffParts.push(`Hit DC ${difficulty.value}`);
+                diffParts.push(`Hit DC ${formatCheckNumber(difficulty.value)}`);
             }
             if (typeof difficulty.defenderLevel === 'number') {
-                diffParts.push(`Defender Level ${difficulty.defenderLevel}`);
+                diffParts.push(`Defender Level ${formatCheckNumber(difficulty.defenderLevel)}`);
             }
             if (difficulty.defenseSkill && difficulty.defenseSkill.name) {
                 const defenseSkill = difficulty.defenseSkill;
@@ -9991,7 +10062,7 @@ class AIRPGChat {
                         ? (formatSignedNumber(capValue) ?? String(capValue))
                         : null;
                     const levelText = typeof difficulty.defenderLevel === 'number'
-                        ? `5 + Lvl ${difficulty.defenderLevel}`
+                        ? `5 + Lvl ${formatCheckNumber(difficulty.defenderLevel)}`
                         : null;
                     const capDetails = [];
                     if (capText !== null) {
@@ -10022,7 +10093,7 @@ class AIRPGChat {
         if (typeof roll.die === 'number' || typeof roll.total === 'number' || roll.attackSkill || roll.attackAttribute) {
             const rollSegments = [];
             if (typeof roll.die === 'number') {
-                rollSegments.push(`d20 ${roll.die}`);
+                rollSegments.push(`d20 ${formatCheckNumber(roll.die)}`);
             }
             if (roll.attackSkill && typeof roll.attackSkill.value === 'number') {
                 const skillName = roll.attackSkill.name ? `${this.escapeHtml(String(roll.attackSkill.name))} ` : '';
@@ -10058,7 +10129,7 @@ class AIRPGChat {
                 rollSegments.push(`Circumstances ${modifier !== null ? modifier : roll.circumstanceModifier}`);
             }
             if (typeof roll.total === 'number') {
-                rollSegments.push(`Total ${roll.total}`);
+                rollSegments.push(`Total ${formatCheckNumber(roll.total)}`);
             }
 
             if (rollSegments.length) {
@@ -10074,27 +10145,27 @@ class AIRPGChat {
         if (typeof damage.total === 'number' || typeof damage.raw === 'number' || damage.weaponName || (damage.damageAttribute && (damage.damageAttribute.name || typeof damage.damageAttribute.modifier === 'number'))) {
             const damageParts = [];
             if (typeof damage.total === 'number') {
-                damageParts.push(`Total ${damage.total}`);
+                damageParts.push(`Total ${formatCheckNumber(damage.total)}`);
             }
             if (typeof damage.preEffectivenessTotal === 'number' && damage.preEffectivenessTotal !== damage.total) {
-                damageParts.push(`Pre-multiplier ${damage.preEffectivenessTotal}`);
+                damageParts.push(`Pre-multiplier ${formatCheckNumber(damage.preEffectivenessTotal)}`);
             }
             if (typeof damage.multiplier === 'number') {
                 const multiplierText = formatDecimal(damage.multiplier) ?? String(damage.multiplier);
                 if (typeof damage.effectiveness === 'number') {
-                    damageParts.push(`Multiplier ×${multiplierText} (Effectiveness ${damage.effectiveness})`);
+                    damageParts.push(`Multiplier ×${multiplierText} (Effectiveness ${formatCheckNumber(damage.effectiveness)})`);
                 } else {
                     damageParts.push(`Multiplier ×${multiplierText}`);
                 }
             }
             if (typeof damage.applied === 'number' && damage.applied !== damage.total) {
-                damageParts.push(`Applied ${damage.applied}`);
+                damageParts.push(`Applied ${formatCheckNumber(damage.applied)}`);
             }
             if (typeof damage.raw === 'number' && damage.raw !== damage.total) {
-                damageParts.push(`Raw ${damage.raw}`);
+                damageParts.push(`Raw ${formatCheckNumber(damage.raw)}`);
             }
             if (typeof damage.toughnessReduction === 'number' && damage.toughnessReduction) {
-                damageParts.push(`Toughness -${Math.abs(damage.toughnessReduction)}`);
+                damageParts.push(`Toughness -${formatCheckNumber(Math.abs(damage.toughnessReduction))}`);
             }
             if (damageParts.length) {
                 lines.push(`<li><strong>Damage:</strong> ${damageParts.join(' • ')}</li>`);
@@ -10105,10 +10176,10 @@ class AIRPGChat {
                 weaponParts.push(this.escapeHtml(String(damage.weaponName)));
             }
             if (typeof damage.weaponRating === 'number') {
-                weaponParts.push(`Rating ${damage.weaponRating}`);
+                weaponParts.push(`Rating ${formatCheckNumber(damage.weaponRating)}`);
             }
             if (typeof damage.baseWeaponDamage === 'number') {
-                weaponParts.push(`Base ${damage.baseWeaponDamage}`);
+                weaponParts.push(`Base ${formatCheckNumber(damage.baseWeaponDamage)}`);
             }
             if (weaponParts.length) {
                 lines.push(`<li><strong>Weapon:</strong> ${weaponParts.join(' • ')}</li>`);
@@ -10151,14 +10222,14 @@ class AIRPGChat {
                     }
                 }
 
-                const attributeModifierText = formatSignedDecimal(calc.attributeModifier);
+                const attributeModifierText = formatSignedNumber(calc.attributeModifier);
                 const preRoundedText = formatDecimal(calc.preRoundedDamage);
                 if (attributeModifierText && preRoundedText) {
                     segments.push(`Attribute modifier ${attributeModifierText} → ${preRoundedText}`);
                 }
 
                 if (Number.isFinite(calc.roundedDamageComponent)) {
-                    segments.push(`round(...) = ${calc.roundedDamageComponent}`);
+                    segments.push(`round(...) = ${formatCheckNumber(calc.roundedDamageComponent)}`);
                 }
 
                 if (Number.isFinite(calc.constantBonus) && Number.isFinite(calc.unmitigatedDamage)) {
@@ -10185,7 +10256,7 @@ class AIRPGChat {
                     const preEffectivenessText = formatDecimal(calc.preEffectivenessDamage) ?? String(calc.preEffectivenessDamage);
                     const multiplierText = formatDecimal(calc.damageEffectivenessMultiplier) ?? String(calc.damageEffectivenessMultiplier);
                     const effectivenessText = Number.isFinite(calc.damageEffectiveness)
-                        ? ` (effectiveness ${calc.damageEffectiveness})`
+                        ? ` (effectiveness ${formatCheckNumber(calc.damageEffectiveness)})`
                         : '';
 
                     if (calc.damageEffectivenessMultiplier === 0.5) {
@@ -10231,18 +10302,16 @@ class AIRPGChat {
         if (typeof target.startingHealth === 'number' || typeof target.remainingHealth === 'number') {
             const targetParts = [];
             if (typeof target.startingHealth === 'number') {
-                const startingHealth = this.formatHealthDisplayValue(target.startingHealth);
-                targetParts.push(`Start ${startingHealth}`);
+                targetParts.push(`Start ${formatCheckNumber(target.startingHealth)}`);
             }
             if (typeof target.remainingHealth === 'number') {
-                const remainingHealth = this.formatHealthDisplayValue(target.remainingHealth);
-                targetParts.push(`End ${remainingHealth}`);
+                targetParts.push(`End ${formatCheckNumber(target.remainingHealth)}`);
             }
             if (typeof target.healthLostPercent === 'number') {
-                targetParts.push(`Lost ${target.healthLostPercent}%`);
+                targetParts.push(`Lost ${formatCheckNumber(target.healthLostPercent)}%`);
             }
             if (typeof target.remainingHealthPercent === 'number') {
-                targetParts.push(`Remaining ${target.remainingHealthPercent}%`);
+                targetParts.push(`Remaining ${formatCheckNumber(target.remainingHealthPercent)}%`);
             }
             if (typeof target.defeated === 'boolean') {
                 targetParts.push(target.defeated ? 'Defeated' : 'Standing');
@@ -10836,7 +10905,7 @@ class AIRPGChat {
                 ? payload.message.trim()
                 : 'Loading...';
             try {
-                window.showLocationOverlay?.(overlayMessage);
+                window.setChatSpinnerStatuses?.({ movement: overlayMessage });
                 this.pendingMoveOverlay = true;
             } catch (error) {
                 console.debug('Failed to show overlay for spinner:start status:', error);
@@ -10848,7 +10917,7 @@ class AIRPGChat {
                 ? payload.message.trim()
                 : 'Loading...';
             try {
-                window.showLocationOverlay?.(overlayMessage);
+                window.setChatSpinnerStatuses?.({ movement: overlayMessage });
                 this.pendingMoveOverlay = true;
             } catch (error) {
                 console.debug('Failed to update overlay for spinner:update status:', error);
@@ -10857,7 +10926,7 @@ class AIRPGChat {
         }
         if (stageRaw === 'spinner:stop') {
             try {
-                window.hideLocationOverlay?.();
+                window.setChatSpinnerStatuses?.({ movement: null });
             } catch (error) {
                 console.debug('Failed to hide overlay for spinner:stop status:', error);
             }
@@ -11151,7 +11220,7 @@ class AIRPGChat {
             }
             if (this.pendingMoveOverlay && !this.locationRefreshPending) {
                 try {
-                    window.hideLocationOverlay?.();
+                    window.setChatSpinnerStatuses?.({ movement: null });
                 } catch (_) {
                     // ignore overlay errors
                 }
@@ -11945,7 +12014,7 @@ class AIRPGChat {
             const hasPendingChat = this.pendingRequests && this.pendingRequests.size > 0;
             if (overlayWasRequested && !hasPendingChat) {
                 try {
-                    window.hideLocationOverlay?.();
+                    window.setChatSpinnerStatuses?.({ movement: null });
                 } catch (_) {
                     // ignore overlay errors
                 }

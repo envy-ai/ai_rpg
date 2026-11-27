@@ -123,6 +123,7 @@ Notes:
 - Supported upload MIME types are PNG, JPEG, WebP, and GIF. JPEG accepts `image/jpeg` and `image/jpg`.
 - `imageDataUrl` must be a base64 data URL. The server validates the decoded bytes against the declared PNG, JPEG, WebP, or GIF signature. SVG uploads are rejected.
 - Uploaded images are stored in `public/generated-images/` with an extension matching the submitted MIME type. Metadata has `source: 'upload'` and records the target entity type/id.
+- Uploading artwork to a family-bound item updates the family's image for that rarity and the live copies at that tier through the same operation used by the item editor.
 - Location uploads replace the base `location.imageId`, clear pending base-image tracking for that location, and clear cached weather/lighting variants for the replaced base image.
 - `thing`, `item`, and `scenery` all resolve to known `Thing` records and return `entityType: 'thing'`. `npc` and `player` resolve through the character registry and validate that NPC uploads do not target the player and player uploads do not target NPCs.
 

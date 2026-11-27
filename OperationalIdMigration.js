@@ -4,6 +4,7 @@ const IdGenerator = require('./IdGenerator.js');
 const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const UUID = new RegExp(`^${UUID_SOURCE}$`, 'i');
 const UUID_PART = new RegExp(UUID_SOURCE, 'i');
+const UUID_CITATION = new RegExp(`(^|[^A-Za-z0-9_-])(${UUID_SOURCE})(?![A-Za-z0-9_-])`, 'gi');
 const references = new Set(['id', 'imageId', 'sourceImageId', 'operationId', 'turnId', 'requestId', 'parentId',
     'confirmationId', 'chatEntryId', 'sourceEntryId', 'arrivalId', 'worldLineageId', 'evidenceIds', 'usedBy', 'techniqueRecordId',
     'techniqueOperationIds', 'receiptIds', 'mutationId', 'techniqueOperationId', 'techniqueToolCallId',
@@ -11,6 +12,7 @@ const references = new Set(['id', 'imageId', 'sourceImageId', 'operationId', 'tu
     'startEntryId', 'endEntryId', 'lastHousekeepingTurnId', 'lastReviewedTurnId']);
 const opaque = new Set(['chargeEventScope', 'providerResponseId', 'providerRequestId', 'wirePromptId',
     'comfyPromptId', 'filename', 'filePath', 'filepath', 'url', 'prompt', 'generationPrompt', 'systemPrompt']);
+const factionPlanCitationFields = new Set(['condition', 'closingCondition', 'role', 'plan', 'nextSteps', 'awarenessConstraints']);
 
 function migrateOperationalIds(snapshot, { domainReplacements = {} } = {}) {
     const serialized = structuredClone(snapshot);
@@ -107,6 +109,12 @@ function migrateOperationalIds(snapshot, { domainReplacements = {} } = {}) {
     const rewrite = (value, field = '', path = []) => {
         if (typeof value === 'string') {
             if (field === 'acceptedXml' && path.includes('eventReplay')) return rewriteXml(value, path.join('.'));
+            if (path[0] === 'metadata' && path[1] === 'factionHousekeepingState') {
+                if (path[2] === 'consumedStandingEvidence' && field === 'reference') return mapped(value);
+                if (path[2] === 'factionPlans' && factionPlanCitationFields.has(field)) {
+                    return value.replace(UUID_CITATION, (_, separator, id) => `${separator}${mapped(id)}`);
+                }
+            }
             return references.has(field) ? derived.get(value) || mapped(value) : value;
         }
         if (!value || typeof value !== 'object') return value;

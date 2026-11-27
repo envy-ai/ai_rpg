@@ -1,3 +1,21 @@
+[Item saves](api/things.md#put-apithingsid) preserve unchanged artwork. Explicit image changes and [image uploads](api/images.md#post-apiimagesupload) update the selected family's rarity tier and its live copies.
+
+[Item edits](api/things.md#put-apithingsid) expose the stack count beside Level and preserve untouched fields and undisplayed effects. [Family validation](classes/CanonicalItemFamilyService.md) recognizes equivalent empty price, weight, and properties fields on existing items.
+
+[Equipped attribute bonuses](config.md#equipped-attribute-bonuses) use a configurable curve for stacked gear and installed modules. The [difficulty DC formulas](config.md#difficulty-dc-formulas) set the spacing between Medium, Hard, Very Hard, and Legendary checks across levels.
+
+[Starting technique generation](classes/StartingTechniques.md) catches an incomplete buff or debuff before its XML component closes. Corrections name the missing fields and distinguish the affected stat from the skill used to scale the technique.
+
+[Adventure exit-button travel](classes/ActionItemDetails.md) skips the item-selection prompt for automatic movement. Travel with a player-written action can still expand referenced items.
+
+[NPC departures](classes/Events.md) to the current scene ask for a plausible different destination or an explicit cancellation. Movement summaries use the applied event phases.
+
+[World Profiles](classes/SettingInfo.md) can turn off level-up healing to preserve the actor's HP percentage as maximum HP grows.
+
+[TinyBrain scene summaries](classes/SceneSummaries.md) use a per-scene XML schema so the live guard catches a details list opened inside an unclosed summary.
+
+[Retry Prompt](ui/modals_overlays.md) interrupts an active model request and starts a fresh response at the same step. See the [prompt progress lifecycle](classes/LLMClient.md#prompt-progress-and-cancellation) for how retries appear in the dock and viewer.
+
 [TinyBrain checkpoint validation](classes/TinyBrainPromptRunner.md) rejects starting-technique placeholder names and dangling parent prerequisites before roster acceptance, allows same-stop canonical vehicle destination corrections, and derives a failed container check's permanent-opening result without another question. [Technique intent](classes/PlayerTechniqueIntent.md) keeps malformed inferred existing references correctable until their full operation parses; valid attempts, novel reservations, explicit selections and committed receipts retain their protections.
 
 [Ability attachment authoring](classes/AbilityAttachmentAuthoring.md) recovers valid catalogue references missed by the initial lookup with targeted full-entry review in the current correction conversation. Keeping the exact reference in corrected attachment XML explicitly confirms its identity and relevance after reading the supplied mechanics; dropping it declines. Original selection answers, per-ability isolation, revision pins, retry budgets and atomic preview/apply remain intact, with no base-context refresh. Empty catalogues use the new-candidate structure for activated mechanics.
@@ -8,6 +26,8 @@ Event technique lookups use the current actor roster for the event's location, s
 
 TinyBrain player actions use the same destination preview indoors and outdoors. Exterior planning can run for a local action with no destination. [Player action travel](api/chat.md)
 
+Live prompt output filters model `</think>` tags and shows a warning on the first one per game session. Completion timing also identifies the prompt and checkpoint for each affected transport. [LLM response normalization](classes/LLMClient.md) · [Completion timing](classes/PromptAuditLog.md#initial-output-latency) · [Warning dialog](ui/modals_overlays.md)
+
 Player actions can use an owned ability for an ordinary object interaction. A known item target rejected by the character-only technique parser stays correctable as the intended object interaction. [Player technique intent](classes/PlayerTechniqueIntent.md)
 
 [Native base projection](classes/BaseContextProjection.md) retains the current player's canonical ID for compact technique rendering and refreshes only that actor's live technique summaries for updates. [Gameplay HTTP settlement](classes/RewardGameplayRuntime.md) reports genuine late continuation failures through the existing persistent error windows even after an HTTP response; synchronous event failures reach the normal chat error path before success. Original committed-error causes and existing failure identities are preserved.
@@ -15,6 +35,8 @@ Player actions can use an owned ability for an ordinary object interaction. A kn
 An explicit task location matching the player's live scene uses the frozen base and its append-only updates, avoiding a second scene block in event and need-bar prompts. [Native task scope](classes/BaseContextProjection.md)
 
 [Starting techniques](classes/StartingTechniques.md) validate weapon toughness against the effect's attack check or the revision's shared attack check in both standard and TinyBrain generation.
+
+[Ability attachments](classes/AbilityAttachmentAuthoring.md) validate authored technique check references before installation. [Starting technique](classes/StartingTechniques.md) corrections identify the exact saved revision and field when catalogue reuse is the cause.
 
 [Technique paid-cost records](classes/TechniqueService.md#paid-cost-context-records) append code-owned, escaped `<committedReceipt>` evidence with exact payment-time amounts, balances, resource direction and operation identity after accepted technique transactions. Player and visible ready party/local payments include health, need and item-charge costs, including paid failed attempts. Shared standard/TinyBrain need guidance recognizes these already-applied costs while retaining unrelated resource changes; existing receipt retries do not pay twice.
 
@@ -110,9 +132,9 @@ The [canonical portable-item families and grouped stacks implementation](superpo
 
 [ItemContextProjection](classes/ItemContextProjection.md) uses one name heading per group and a shared legend for its rarity, level, exact item ID and quantity rows. The player, party and local NPC XML omits whitespace from empty optional sections. Applied actor and Thing status effects use Markdown name-and-description lists in the base and its [updates](classes/BaseContextProjection.md). Full item XML retains on-use and on-equip effect definitions, bonuses and mod payloads.
 
-[ActionItemDetails](classes/ActionItemDetails.md) gives ordinary action turns compact family IDs and per-tier totals, keeps unbound records exact, and expands up to ten relevant families by holder in the turn context update. The early lookup labels remote matches by location when the corresponding family has no visible local copy.
+[ActionItemDetails](classes/ActionItemDetails.md) gives ordinary action turns compact family IDs and per-tier totals, keeps unbound records exact, and expands up to ten relevant families by holder in the turn context update. The item-selection prompt uses a live XML schema and labels remote matches by location when the corresponding family has no visible local copy.
 
-[ItemFamilyCollections](classes/ItemFamilyCollections.md) composes native collection cards and anchored popups for same-name variants, summary tooltips, level/count badges and checked aggregate transfers. [ItemFamilyMigration](classes/ItemFamilyMigration.md) requests keepers only for competing designs, preserves nonconflicting legacy items with unknown templates, resumes undecided choices and reviews shared artwork once at the final stage, retaining saved choices and explicit apply.
+[ItemFamilyCollections](classes/ItemFamilyCollections.md) composes native collection cards and anchored popups for same-name variants, stack editing, summary tooltips, level/count badges and checked aggregate transfers. [ItemFamilyMigration](classes/ItemFamilyMigration.md) requests keepers only for competing designs, preserves nonconflicting legacy items with unknown templates, resumes undecided choices and reviews shared artwork once at the final stage, retaining saved choices and explicit apply.
 
 The [item summon chooser](ui/modals_overlays.md) shows searchable breadcrumbs for nested containers and distinguishes actor inventories from barter stock. It keeps contained items at the destination selectable and reports broken holder links through the existing chooser feedback.
 
@@ -160,9 +182,25 @@ Item-family prompts share the ordinary base context (their item-specific context
 
 [Fresh item/scenery generation](classes/ThingGenerationSchema.md) now requires nonblank short descriptions, including every newly authored family tier and complete generated XML output. Required-field errors remain in parser correction; manual imports, hydration and physical splits keep their contracts. [Legacy family reuse](classes/ItemReuseService.md) fills only a selected new instance's missing summary through the existing logged helper before commit, with session memoization and runtime/queue ownership preserved. No saved-family rewrite, bulk backfill or invented summary is introduced.
 
-[Location Things generation](classes/LocationThingGenerationPlan.md) retains one logical queue owner through standard/TinyBrain roster, nested families, expansion, corrections and naming. Its initial shared roster prompt asks for at least a quarter of portable entries, rounded up, to introduce new designs; more may be new, and the quota is prompt guidance only. When location creation inherits a parent owner, its lazy Things/NPC branches run as complete sequential programs so sibling NPC work cannot slip between item checkpoints; independent unowned creation retains configured parallelism.
+[Location Things generation](classes/LocationThingGenerationPlan.md) retains one logical queue owner through standard/TinyBrain roster, nested families, expansion, corrections and naming. Its shared roster prompt specifies the -10 through 10 relative level offset and asks for at least a quarter of portable entries, rounded up, to introduce new designs. When location creation inherits a parent owner, its lazy Things/NPC branches run as complete sequential programs so sibling NPC work cannot slip between item checkpoints; independent unowned creation retains configured parallelism.
 
 [Location NPC generation](classes/LocationNpcGenerationProgram.md) now uses a compact XML roster and one schema-checked TinyBrain checkpoint per NPC when its family switch is enabled. The roster fixes name, kind, quantity and brief durable description; [detached validation](classes/LocationNpcGenerationPlan.md) injects those known fields, validates remaining fields and memories before native creation, and locally assembles the accepted XML. [Shared NPC technique guidance](classes/GeneratedNpcTechniques.md) distinguishes canonical technique IDs from disciplines and skills, shows a nested XML public catalogue or explicitly requires an empty selection, and gives field-specific repair errors. Standard full-batch generation remains available.
+
+[NPC profile and short-description prompts](classes/Player.md#npc-generation-prompt-fields) describe enduring traits and omit current location, actions, and temporary state. This applies to standard, TinyBrain, and hostile-presence generation.
+
+[Generic prompts](api/chat.md#post-apichat) skip the background important-memory chooser while retaining their existing context and storage modes.
+
+[TinyBrain NPC thoughts](api/chat.md#post-apichat) appear in the player's reasoning debug bubble when the XML passes validation and enter model history before the player action or interlude prose when the result is saved. Summaries cover the hidden thoughts without counting them toward the trigger. The player-action branch for pre-resolved attacks shares the thought and dialogue audits with ordinary player actions, while-you-were-away, and [while-you-were-crafting](api/crafting.md#chat-events-and-time).
+
+[TinyBrain NPC turns](api/chat.md#post-apichat) audit first-draft dialogue, publish the audit in **LLM Reasoning Debug**, and apply its corrections in a second draft.
+
+[History and summary limits](config.md#history-windows-recent_history_turns-vs-client_message_history) count published narration entries. Player inputs, NPC action plans, travel notices, and hidden story notes remain available as context with zero weight toward those limits. [Scene summary coverage](classes/SceneSummaries.md#shared-scene-summary-index) keeps its existing index of eligible rows.
+
+[Live entity description checking](classes/LiveDeslop.md#entity-descriptions) applies the configured slop words and regexes during XML description generation. Description fields skip n-gram checks.
+
+[Expanded check results](ui/chat_interface.md#insights-and-attachments) display fractional values to one decimal place and retain original precision in saved receipts.
+
+[Location NPC generation](classes/LocationNpcGenerationProgram.md) supplies a newest-first list of up to 30 distinct recent hostiles to guide variety in creature types, combat roles, and attribute spreads.
 
 [World Profiles](classes/SettingInfo.md) provides optional **Location Item Generation Notes** under Prompt Guidance. [Location Things generation](classes/LocationThingGenerationPlan.md) appends nonblank notes as `Additional instructions:` at the end of standard/TinyBrain roster and expansion prompts; [settings autofill](api/settings.md) preserves existing notes and can fill a blank field. [Playwright](playwright.md) documents deterministic playthrough and vehicle fixture session overrides.
 
@@ -227,13 +265,15 @@ component geometry, focus/error styling and nontext input roles.
 
 [Comment chat bubbles](ui/chat_interface.md) render ordinary Markdown while hiding their control `#` and first separator space only in display. [Native message styles](ui/assets_styles.md) give them a subtly different blue-grey background; stored/editable content and comment filtering remain intact.
 
-[TinyBrain event checks](classes/Events.md) append need-bar planning and validated characters stages to the same conversation when both families are enabled. The [need-bar planner](classes/TinyBrainPromptRunner.md) asks for a Markdown outline grouped by affected character in both standalone and combined checks. Combined checks reuse one base context, log, progress group and queue lease while preserving need-bar model overrides, suppression, section boundaries and application order. [Family routing](classes/TinyBrainPromptFamilies.md) and the [failure-owner alias](classes/PromptFailureReporter.md) document the shared lifecycle.
+[TinyBrain event checks](classes/Events.md) append need-bar planning and validated grouped-change stages to the same conversation when both families are enabled. The [need-bar planner](classes/TinyBrainPromptRunner.md) asks for a Markdown outline grouped by affected character in both standalone and combined checks. Each applicable bar is evaluated separately against its own rules. In the final XML, one change can list several characters and each character can receive several changes to the same need. Within each batch the game applies decreases before increases. Combined checks reuse one base context, log, progress group and queue lease while preserving need-bar model overrides, suppression, section boundaries and application order. [Family routing](classes/TinyBrainPromptFamilies.md) and the [failure-owner alias](classes/PromptFailureReporter.md) document the shared lifecycle.
 
 [While You Were Crafting](api/crafting.md#chat-events-and-time) gives NPCs time to pursue their own wants and needs while the crafter is occupied. The crafting outcome is supplied for continuity only. TinyBrain validates private Markdown worksheets before asking for prose. The ordinary event and need-bar checks apply the narrated activity.
 
 [Shared response validation](classes/ResponseValidation.md) collects up to ten distinct independent problems per rejected response, flattening nested errors and retaining paths, repair guidance and causes. Coverage includes technique XML/mechanics and actor-aware attachment recipes, starting-technique actors/candidates, action-resolution fields/records, initial faction standings, faction worksheets, and selected TinyBrain need-bar/reward/WYWA boundaries. The completion gate collects configured missing tags after valid XML; domain validation follows once those structural prerequisites pass. [Retry feedback](classes/XmlRetryFeedback.md) presents the numbered problems together with strict rejection and existing budgets; dependency-blocked checks and unconverted parsers can still report one issue.
 
 [Discipline-first authoring](superpowers/plans/2026-11-01-discipline-outer-authoring.md) groups technique references/candidates under shared XML parents across attachment, initial, first-use and narrative-learning prompts. Repeated parent IDs or normalized titles append children in encounter order with canonical metadata retained. [TechniqueXml](classes/TechniqueXml.md) translates into unchanged internal DTOs and treats conditional empty parent metadata as omission; [TinyBrain starting techniques](classes/StartingTechniques.md) approve parent metadata once, [native first-use](classes/PlayerTechniqueIntent.md) uses disciplineXml, and [event learning](classes/TechniqueEvents.md) keeps deterministic rename-safe replay. The [live acceptance result](superpowers/plans/2026-11-01-discipline-outer-authoring.md#live-acceptance) records successful startup and the final post-run validation follow-up.
+
+Generated quests and main-quest stages can promise a new technique. The server supplies its provenance and prepares the reward once before validating it. [Quest technique rewards](classes/QuestTechniqueRewards.md)
 
 The [TinyBrain validation audit](superpowers/plans/2026-11-01-tinybrain-validation-guidance.md) records all 18 routed families, shared optional-scalar empty/omission fixes, exact field correction guidance, reviewed final boundaries, and verification scope.
 
@@ -246,11 +286,13 @@ individual running-prompt table rows retain their own progress and controls.
 
 The [Play exit controls](ui/chat_interface.md) accept pencil/trash clicks on hover or keyboard focus without passing them through to travel, retaining native Tab/Enter/Space activation and delete confirmation.
 
-[TinyBrain ability attachment batches](classes/AbilityAttachmentAuthoring.md) share one catalogue outline and native runner conversation across owned abilities, independent pending choices and single manual drafts. Per-ability selection/authoring checkpoints preserve exact selected revision pins and retry locally; shared authoring-phase guidance distinguishes a completed or skipped lookup from the required `<abilityAttachments>` response. Owned application remains atomic. The [family switch](config.md) retains standard generation when disabled.
+[TinyBrain ability attachment batches](classes/AbilityAttachmentAuthoring.md) share one catalogue outline and native runner conversation across owned abilities, independent pending choices and single manual drafts. Per-ability checkpoints preserve exact revision pins and retry locally. The catalogue lookup schema rejects nested selection and attachment roots before the authoring phase. Owned application remains atomic. The [family switch](config.md) retains standard generation when disabled.
 
 [Player technique correction](classes/PlayerTechniqueIntent.md) preserves pending attempt identities when ordinary checks or attacks move or disappear, including known-ability attack shims and distinct repeated attempts. [Resolution-plan feedback](classes/PlayerActionResolutionPlan.md) requests a full corrected plan when nothing executed, and only the unexecuted suffix after completed receipts.
 
-The shared [TinyBrain prose audit](classes/TinyBrainPromptRunner.md) requests one concise XML revision verdict across eleven narrative templates, retaining factual/domain checks while accepting unambiguous descriptive item wording. [Harvest and salvage narration](api/crafting.md#consumption-and-output) uses one finalized recovered-output list with native stack quantities after item-name validation.
+[Player-action prose](classes/TinyBrainPromptRunner.md) checks for plain language and natural spoken dialogue in both its draft audit and final writing instructions, including travel arrivals. Titled TinyBrain dialogue audits are saved as collapsible **LLM Reasoning Debug** bubbles and excluded from future prompt history. The dialogue audit opts in to plain-text live deslop. [Chat interface](ui/chat_interface.md)
+
+The shared [TinyBrain prose audit](classes/TinyBrainPromptRunner.md) requests one XML revision verdict across eleven narrative templates. Corrections go in a Markdown list of up to five bullets inside `<issues>`, with one to three sentences per bullet. [Harvest and salvage narration](api/crafting.md#consumption-and-output) uses one finalized recovered-output list with native stack quantities after item-name validation.
 
 [Barter currency](api/npcs.md) applies the configurable `formulas.barter.currency_multiplier` (default `1 + (level / 3)`) once to fresh merchant baseline estimates at initial/daily stock refresh. The NPC's own level is authoritative; existing balances, haggling and transfers are unaffected. [Shared formula validation](utils/barter-currency-formula.md) runs on startup/reload and at the merchant's current level.
 
@@ -348,7 +390,11 @@ failures retain their original diagnostics until successful explicit recovery.
 
 `faction_housekeeping.interval` independently controls faction reviews (default 11) using the existing eligible-turn clock, with no offset or new save counter. See [configuration](config.md#housekeeping-and-quest-check-intervals) and [FactionHousekeepingService](classes/FactionHousekeepingService.md).
 
-Normal player turns now finish event and need-bar checks before the due or event-signaled quest check, then run automatic housekeeping and faction housekeeping. Sectioned travel releases its event prompt queue before the same quest-before-maintenance phase. Cadence and forced-event signal-only checks retain their existing gates; quest objective/reward application stays in the later response stage. See [PlayerTurnPostEventPhases](classes/PlayerTurnPostEventPhases.md), [Events](classes/Events.md), and [chat processing](api/chat.md).
+Faction housekeeping checks saved triggers first and reserves detailed planning for first reviews and activated or missed triggers. Plans outside that scope carry forward. See the [trigger review implementation plan](superpowers/plans/2026-11-24-faction-housekeeping-triggers.md).
+
+Chat interval prompts count a completed player-action cycle once, after the player and any responding characters have finished their actions. The due or event-signaled quest check precedes automatic housekeeping and faction housekeeping. See [PlayerTurnPostEventPhases](classes/PlayerTurnPostEventPhases.md), [Events](classes/Events.md), and [chat processing](api/chat.md).
+
+[Quest checks](api/quests.md#quest-checks-and-rewards) use the supplied recent history and consume completion signals after standalone player arrivals. The checker receives the committed movement and keeps unfinished objectives tied to their original indices.
 
 Housekeeping now sees same-turn pending quest offers in its task-specific XML context and is instructed not to recreate them. The shared [QuestConfirmationManager](classes/QuestConfirmationManager.md) reuses the first pending offer for a same-player exact normalized-name match, preserving its candidate, rewards, ID and chat linkage; event results deduplicate that confirmation reference.
 
@@ -491,6 +537,14 @@ Startup parser exhaustion and optional terminal prompt failures use that same vi
 Quest generation accepts empty item-reward placeholders and sends XML/domain or forbidden-tool failures back through bounded correction replies before any quest mutation; see [Quest](classes/Quest.md), [Events](classes/Events.md), and [LLMClient](classes/LLMClient.md).
 
 The [active quest list](classes/Quest.md#shared-play-display-collection) always places main-quest cards first, preserving recency order within each group and the completed list.
+
+[World Profiles](classes/SettingInfo.md) can define the categories used for automatic technique generation. The [applied category list](classes/TechniqueService.md#automatic-discipline-categories) is saved with the world. New techniques use the best-fitting named category or public Miscellaneous, and existing technique memberships are preserved.
+
+[Player-action combat prompts](classes/PlayerActionResolutionPlan.md#scope) route damaging spells and attacks against tracked creatures through their attack or technique resolver. Draft review catches pending attacks whose only result was a standalone skill check.
+
+[TinyBrain checkpoint status](classes/TinyBrainPromptRunner.md#checkpoint-status) comes from the shared runner for every family. Play shows the current checkpoint and attempt in the status strip.
+
+[Main-quest prompts](classes/MainQuestService.md#prompts) preserve the active turn's inventory format in their fresh base context, keeping the early format instructions aligned with the shared prefix.
 
 New [quest offer decisions](classes/QuestConfirmationManager.md) can switch between accepted and declined until the next gameplay action starts. The original private candidate, rewards and quest/objective IDs survive revision and save/load; comments and informational questions preserve the window. Quest edits, completion, reward processing and abandonment lock the affected decision. Existing finalized offers from older saves remain final. The [quest API](api/quests.md) and [inline cards](ui/chat_interface.md) share this state across clients.
 
@@ -801,12 +855,12 @@ source dimensions; the original Qwen Image 2.1 edit workflow remains available.
 | [classes/EventsEventTypes.md](classes/EventsEventTypes.md)                 | Event type table with payload shapes, application behavior, and TinyBrain zero-health defeat outcome requirements.                                      |
 | [classes/EventsXmlEventSchema.md](classes/EventsXmlEventSchema.md)         | XML event-check schema, LLM-facing event tag guidance, and camelCase/snake_case/flatcase parser compatibility.                                            |
 | [classes/Faction.md](classes/Faction.md)                                   | Faction model, indexes, reputation, relations, generated oval-masked emblems, card/location/Region Map overlays, and direct field upsert behavior.                                                                         |
-| [classes/FactionHousekeepingPrompt.md](classes/FactionHousekeepingPrompt.md) | Standard/TinyBrain faction-development reasoning and compact proposal contracts, tested wrapper/program handoff, earlier saved-game preview, and canonical flow-chart links. |
-| [classes/FactionHousekeepingService.md](classes/FactionHousekeepingService.md) | Independent faction cadence, bounded whole-turn history with exact older evidence references and backlog cursors, full faction authoring, sparse relations, atomic saved plans, and the shared Markdown plan digest. |
-| [classes/MainQuest.md](classes/MainQuest.md) | Main quest record (spine, roles, stages, endings, pressure ids, saved Hero’s Journey choice), single-active rule, offer state, player view, `mainQuests.json` persistence. |
+| [classes/FactionHousekeepingPrompt.md](classes/FactionHousekeepingPrompt.md) | Standard and TinyBrain trigger assessments, scoped worksheet and synthesis, XML validation, and program handoff. |
+| [classes/FactionHousekeepingService.md](classes/FactionHousekeepingService.md) | Independent faction cadence, bounded whole-turn history with exact older evidence references and backlog cursors, scoped trigger review and merge, full faction authoring, sparse relations, and shared plan publication. |
+| [classes/MainQuest.md](classes/MainQuest.md) | Main quest records, saved stage and substage ranges, quest links and outcomes, Hero’s Journey, and `mainQuests.json` persistence. |
 | [classes/MainQuestHeroJourney.md](classes/MainQuestHeroJourney.md) | Twelve ordered Hero’s Journey beats, shared prompt reference and player-agency guidance for newly selected main quests and sequels. |
 | [classes/PlayerTurnPostEventPhases.md](classes/PlayerTurnPostEventPhases.md) | Shared post-event quest-before-maintenance sequencing for normal and sectioned travel turns, with once-only maintenance and failure boundaries. |
-| [classes/MainQuestService.md](classes/MainQuestService.md) | Main quest config, selected twelve-beat stage override and standard/TinyBrain prompt alignment, escalating stages, combat and unexplored-region travel, base-context prompts and parsers, TinyBrain sections, prompt block and prominence, plot-analysis pin, admitted lifecycle runtime, explicit current-stage quest recovery without skeleton changes, reward-safe replacement and stale commit checks. |
+| [classes/MainQuestService.md](classes/MainQuestService.md) | Premise and stage planning, lazy substage and quest generation, standard and TinyBrain progress checks, future replanning, and successful ending rewards and recovery. |
 | [api/main_quest.md](api/main_quest.md) | Main quest endpoints, admitted background start and automatic checks tracked through full stage settlement, realtime events. |
 | [classes/FactionFavor.md](classes/FactionFavor.md) | Faction favor record validation against reputation tiers, and favor XML parsing. |
 | [classes/FactionFavorEffectRegistry.md](classes/FactionFavorEffectRegistry.md) | Typed favor effects, including fixed or target-filled hydrated grant-item containers, with prepare/apply split and scoped rollback. |
@@ -841,7 +895,7 @@ source dimensions; the original Qwen Image 2.1 edit workflow remains available.
 | [classes/QuestRewardEditor.md](classes/QuestRewardEditor.md) | Typed native quest authoring and server-prepared immutable promises. |
 | [classes/QuestRewardPresentation.md](classes/QuestRewardPresentation.md) | Safe reward descriptions and mandatory dependent delivery choices. |
 | [classes/CharacterPropertyUi.md](classes/CharacterPropertyUi.md) | Native ownership editors, character property lists and map owner labels. |
-| [classes/FactionHousekeepingState.md](classes/FactionHousekeepingState.md) | Validated isolated faction-plan snapshots and successful-review boundaries with empty older-save defaults. |
+| [classes/FactionHousekeepingState.md](classes/FactionHousekeepingState.md) | Validated faction activities, per-faction first-review markers, consumed evidence, and older-save migration. |
 | [classes/InitialFactionStandings.md](classes/InitialFactionStandings.md)   | Strict, configurable, atomic generation of the new player's initial standing with every active faction.                                                                                                                    |
 | [classes/Globals.md](classes/Globals.md)                                   | Runtime state, current player/location/region helpers, prompt wiring, realtime emits, world time, calendar-date indexing, and per-season exterior/interior image guidance.                            |
 | [classes/IdGenerator.md](classes/IdGenerator.md)                           | First-three-word persisted domain IDs, historical reservations and migration counters.                                                                                                  |
@@ -917,7 +971,7 @@ source dimensions; the original Qwen Image 2.1 edit workflow remains available.
 | [classes/StatusEffect.md](classes/StatusEffect.md)                         | Fixed and percentage status modifiers, maximum-health percentages, status-owned technique grants, durations, need deltas, and expiry semantics. |
 | [classes/TechniqueRuntimeState.md](classes/TechniqueRuntimeState.md) | Technique catalogue, personal mechanics and equipment-access digest used to invalidate stale live story candidates; receipt exclusion and scoped prompt context. |
 | [classes/TechniqueFormulaVariables.md](classes/TechniqueFormulaVariables.md) | Automatic level, skill-rank and attribute-modifier variables shared by server/browser, authoritative values, legacy alias preservation, and the reusable reference-table popup. |
-| [classes/GeneratedNpcTechniques.md](classes/GeneratedNpcTechniques.md) | NPC catalogue selections and automatic initial authoring after progression/gear, strict references, preserved failure causes, and hostile spawn integration. |
+| [classes/GeneratedNpcTechniques.md](classes/GeneratedNpcTechniques.md) | NPC catalogue selections, skill-reference correction during NPC generation, automatic initial authoring after progression/gear, and hostile spawn integration. |
 | [classes/StartingTechniques.md](classes/StartingTechniques.md) | Automatic LLM-authored starting repertoires for new players/NPCs, catalogue reuse, validated batch learning, empty/completed initialization receipts, and retry-safe creation hooks. |
 | [classes/Technique.md](classes/Technique.md) | Saved disciplines, immutable technique definitions, personal revisions, resource costs, scaling formulas, effects, prerequisites, and item grants. |
 | [classes/TechniqueBalancePolicy.md](classes/TechniqueBalancePolicy.md) | Standard healing/damage and area/mixed/status component recipes, equipped-weapon damage selection, target-count pricing, configurable status coefficients, immutable policy snapshots and typed personal improvements. |
@@ -932,7 +986,8 @@ source dimensions; the original Qwen Image 2.1 edit workflow remains available.
 | [classes/ActionImages.md](classes/ActionImages.md) | Lazy ability/technique/discipline icons using shared image jobs, transparent upper-right horizontal-dot menus, retained terminal outcomes, and explicit prompt editing/regeneration. |
 | [classes/PopupDismissal.md](classes/PopupDismissal.md) | Shared native-disclosure popup dismissal, immediate action/outside closing, exclusive opening, Escape focus restoration and detached cleanup. |
 | [classes/ActionIconTarget.md](classes/ActionIconTarget.md) | Persisted actor-scoped ability and catalogue-scoped technique/discipline art, strict target identity and stale-runtime protection. |
-| [classes/PlayerTechniqueIntent.md](classes/PlayerTechniqueIntent.md) | Main player-action technique discovery, static native/combined-plan normalization, server IDs, rejection locks and authoritative pre-prose execution. |
+| [classes/PlayerTechniqueIntent.md](classes/PlayerTechniqueIntent.md) | Main player-action technique discovery, static native/combined-plan normalization, implicit self targets, attack routing, server IDs, rejection locks and authoritative pre-prose execution. |
+| [classes/TechniqueCircumstanceModifiers.md](classes/TechniqueCircumstanceModifiers.md) | Live technique attack, skill and opposed check modifiers using ordinary attack guidance, native rolls and saved check outcomes. |
 | [classes/TechniquePrompt.md](classes/TechniquePrompt.md) | Pre-narration technique selection/discovery, reusable discipline naming, shared unresolved-example correction validation, strict nested XML and self-target examples, bounded character facts, correction logging, explicit ignored-incapacity feedback and replay-safe authoritative results. |
 | [classes/TechniqueEvents.md](classes/TechniqueEvents.md) | Typed learning/improvement/evidence commands and exact committed-effect notification references preventing duplicate application. |
 | [classes/Thing.md](classes/Thing.md)                                       | Item/scenery model, persisted image prompts, stacks, standard-value currency conversion, concurrency-safe pending containers with logged/retried seed-minimum validation and valid extra contents, atomic placement, tool-free sensible numeric generation, mod fields, effects, values, mechanics checksums, and placement. |
@@ -1106,7 +1161,7 @@ source dimensions; the original Qwen Image 2.1 edit workflow remains available.
 | [slashcommands/NeedBarsCommand.md](slashcommands/NeedBarsCommand.md)                           | `/needbars` lists or directly edits need bars.                                   |
 | [slashcommands/OrphanedLocationsCommand.md](slashcommands/OrphanedLocationsCommand.md)         | `/orphaned_locations` lists locations with missing region links or usable exits. |
 | [slashcommands/PlotAnalysisCommand.md](slashcommands/PlotAnalysisCommand.md)                   | `/plot_analysis` displays the latest background plot analysis.                   |
-| [slashcommands/MainQuestCommand.md](slashcommands/MainQuestCommand.md) | `/mainquest` starts, inspects, checks, generates/regenerates the current stage's quest while preserving the stage skeleton, or abandons the main quest. |
+| [slashcommands/MainQuestCommand.md](slashcommands/MainQuestCommand.md) | `/mainquest` starts, inspects, checks, resumes interrupted substage entry, regenerates the current ordinary quest, or abandons the main quest. |
 | [slashcommands/FactionFavorsCommand.md](slashcommands/FactionFavorsCommand.md) | `/faction_favors generate` generates favors for factions that have none. |
 | [slashcommands/PromptStatsCommand.md](slashcommands/PromptStatsCommand.md)                     | `/promptstats` inspects or clears prompt output-character averages.              |
 | [slashcommands/QuestCheckCommand.md](slashcommands/QuestCheckCommand.md)                       | `/quest_check` immediately runs and applies the dedicated quest checker.         |

@@ -9,6 +9,10 @@ Core layouts stay here; enabled mod layouts stay in each mod's named fragment. S
 [XmlGenerationSchema](../../docs/classes/XmlGenerationSchema.md) for flag semantics,
 file references, mod extension fragments and bounded tag-only forcing.
 
+The technique candidate schema uses `<requires when="kind" equals="buff debuff" children="statusModifierKind statusName statusDescription"/>` to require status fields within the selected recipe or component. The declaration is schema metadata.
+
+- `scene-summary-entry.schema.xml` describes one TinyBrain scene entry with a required index and summary, optional details and repeatable quotes.
+
 - `item.schema.xml`: canonical item fields; name/description required, other core
   fields optional to preserve parser semantics.
 - `single-item.schema.xml`: exactly one item under items.
@@ -46,8 +50,10 @@ New-game families and shared fragments:
 - `ability-attachments`, `technique-candidate`, `technique-discipline`,
   `starting-techniques`, `starting-technique-plan`, `starting-technique`:
   reusable nested executable mechanics and separate staged envelopes.
+- `technique-selections`: ability-attachment catalogue lookup with zero or more direct `techniqueId` leaves. The parser validates exact identities and uniqueness.
 - `npc-names`, `item-names`, `location-names`, `region-names`: name corrections.
 - `item-name-repair`: names-only detached portable-proposal corrections with exact supplied IDs; native semantic validation preserves original request/roster mappings and mechanics.
+- `item-family-selection`: early player-action item lookup with zero or more `familyId` elements. The final parser validates count, uniqueness and availability.
 - `game-intro`, `revision-decision`, `edited-text`, `image-prompts`, and
   `short-description-{item,location,region,ability,technique,npc,faction}`: structured
   narration/audits/assets/summaries. True prose and single image prompt text

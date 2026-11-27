@@ -1409,6 +1409,65 @@ class Thing {
     this.#lastUpdated = new Date().toISOString();
   }
 
+  patchPrimaryCauseStatusEffects({ target, equipper } = {}) {
+    const roles = [
+      { value: target, entry: this.#getCauseStatusEffectEntry('target'), flag: 'applyToTarget', field: 'causeStatusEffectOnTarget' },
+      { value: equipper, entry: this.#getCauseStatusEffectEntry('equipper'), flag: 'applyToEquipper', field: 'causeStatusEffectOnEquipper' }
+    ].filter(role => role.value !== undefined).map(role => {
+      if (role.value === null) return { ...role, replacement: null };
+      const supplied = role.value;
+      const previous = role.entry?.effect;
+      const effect = supplied && typeof supplied === 'object' && this.#normalizeCauseStatusEffectEntry({
+        ...supplied,
+        id: previous?.id ?? supplied.id,
+        appliedAt: supplied.appliedAt ?? previous?.appliedAt
+      }, { [role.flag]: true });
+      if (!effect) {
+        throw new Error(`thing.${role.field} requires a named or described status effect. Supply the effect fields or null to clear the displayed effect.`);
+      }
+      return { ...role, replacement: effect };
+    });
+    const updated = this.#causeStatusEffect.flatMap(entry => {
+      const changedRoles = roles.filter(role => role.entry === entry);
+      if (!changedRoles.length) return [entry];
+      const retained = { ...entry };
+      for (const role of changedRoles) retained[role.flag] = false;
+      const retainedEffect = retained.applyToTarget || retained.applyToEquipper;
+      const replacements = changedRoles.map(role => role.replacement).filter(Boolean);
+      return retainedEffect ? [retained, ...replacements] : replacements;
+    });
+    for (const role of roles.filter(role => !role.entry && role.replacement)) {
+      updated.push(role.replacement);
+    }
+    // A collision with a sibling must not overwrite that sibling's mechanics.
+    const byDescription = new Map();
+    const ids = new Set();
+    for (const entry of updated) {
+      const value = entry.effect.toJSON();
+      const description = value.description.toLowerCase();
+      const prior = byDescription.get(description);
+      if (prior) {
+        const { id: previousId, ...previousFields } = prior.effect.toJSON();
+        const { id: nextId, ...nextFields } = value;
+        if (JSON.stringify(previousFields) !== JSON.stringify(nextFields)) {
+          throw new Error(`thing.causeStatusEffects uses the same description for different effects. Give the edited effect a distinct description: ${JSON.stringify(value.description)}.`);
+        }
+        prior.applyToTarget ||= entry.applyToTarget;
+        prior.applyToEquipper ||= entry.applyToEquipper;
+        continue;
+      }
+      const effect = ids.has(value.id) ? new StatusEffect({
+        ...value, id: null,
+        techniqueGrants: value.techniqueGrants.map(({ id, sourceStatusId, ...grant }) => grant)
+      }) : entry.effect;
+      ids.add(effect.id);
+      byDescription.set(description, { ...entry, effect });
+    }
+    this.#causeStatusEffect = [...byDescription.values()];
+    this.#syncFieldsToMetadata();
+    this.#lastUpdated = new Date().toISOString();
+  }
+
   #triggerStatusEffectEnrichment() {
     if (!this.#enableStatusEffectEnrichment) {
       return;
@@ -2457,7 +2516,8 @@ class Thing {
       needBarMaximums: effect.needBarMaximums,
       maxHealthPercent: effect.maxHealthPercent,
       techniqueGrants: effect.techniqueGrants,
-      duration
+      duration,
+      appliedAt: effect.appliedAt
     });
 
     const entry = {
@@ -2562,6 +2622,11 @@ class Thing {
   #applyMetadataFieldsFromMetadata() {
     const meta = this.#metadata;
 
+    for (const field of ['weight', 'value']) {
+      if (typeof meta[field] === 'string' && ItemCatalogue.isUnsetOptionalMetadataValue(meta[field])) {
+        meta[field] = null;
+      }
+    }
     this.#slot = this.#sanitizeSlot(meta.slot);
     if (typeof meta.shortDescription === 'string') {
       this.#shortDescription = meta.shortDescription.trim();

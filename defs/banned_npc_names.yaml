@@ -55,3 +55,5 @@ banned_npc_name_regexes:
   - "/Griz/"
   - "/Scuttl/"
   - "/Glitch/"
+  - "/Unit/"
+  - "/Seven/"

@@ -447,7 +447,7 @@ Use this when an existing animate entity arrives at the current location from el
 
 ### `npc_departure`
 
-Use this when an animate entity leaves the scene for another destination. Include a concrete best-known destination region and destination location. The departure destination must not be `unknown`, blank, or the current location; if the exact destination is not established, choose the most plausible concrete region and location so the character can be tracked offscreen. If a party member stops accompanying the player and goes to a destination, use this event so they can leave the party before moving there. Do not use this for party members simply remaining with the player.
+Use this when an animate entity leaves the current scene. A character fleeing can go to a plausible distinct location in the same or another region, even if the prose gives only their direction of retreat. Use a concrete destination that fits the scene and does not resolve to the current location or the NPC’s existing location. If you selected the current location, choose a plausible different location. If the character only moves within the scene or no plausible distinct destination can be chosen, omit the event or leave destinationLocation empty to cancel it. If a party member stops accompanying the player and goes to a destination, use this event so they can leave the party before moving there. Do not use this for party members simply remaining with the player.
 
 ```xml
 <npcDeparture>

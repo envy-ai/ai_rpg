@@ -1,23 +1,45 @@
-Final synthesis: consolidate the nine reasoning steps into a SHORT, usable set of faction plans for future base-context inclusion. Resolve revisions identified by the continuity check; omit or withhold invalid, redundant, unsupported, or unnecessary ideas. Do not reproduce the worksheet, assessments, evidence inventory, or reasoning transcript. Include only factions with a specific ongoing plan or current next step that matters; avoid a catalog of every supplied organization.
+Consolidate the nine reasoning steps into short, scoped changes. Resolve any revisions identified by the continuity check. Leave unrelated factions and out-of-scope triggers alone, including nearly activated or not activated siblings of any eligible trigger. Keep all activity as future intention, while preserving established outcomes and player agency.
 
-Return ONLY this compact XML payload:
+Return only this XML payload. Omit lists that have no entries. Repeat entries only for justified changes.
 <factionHousekeepingProposal>
   <newFactions>
     <faction>
       <localRef>draft:short-label</localRef>
       <name>Proposed faction name</name>
-      <concept>Brief reusable creation concept: unmet organizational role, stake, means, and plausible local presence.</concept>
+      <concept>Brief reusable creation concept covering the unmet organizational role, stake, means, and plausible local presence.</concept>
+      <basis><factionRef>Exact faction ID in the accepted scope</factionRef><triggerId>Exact eligible trigger ID, when trigger-based</triggerId></basis>
     </faction>
   </newFactions>
-  <factionPlans>
-    <factionPlan>
-      <factionRef>Exact supplied existing faction ID, or matching new-faction draft:label</factionRef>
+  <triggerDispositions>
+    <triggerDisposition>
+      <factionRef>Exact faction ID in the accepted scope</factionRef>
+      <triggerId>Exact eligible trigger ID</triggerId>
+      <disposition>close</disposition>
+    </triggerDisposition>
+  </triggerDispositions>
+  <activities>
+    <activity>
+      <factionRef>Exact existing faction ID or matching draft:label</factionRef>
+      <basis><factionRef>Exact faction ID in the accepted scope</factionRef><triggerId>Exact eligible trigger ID, when trigger-based</triggerId></basis>
+      <condition>What new observable development should next open review of this activity?</condition>
+      <closingCondition>Optional fact that would show the future opportunity expired or became impossible.</closingCondition>
+      <closesAtWorldMinute>Optional exact closing time in canonical world minutes, as a whole number.</closesAtWorldMinute>
       <role>Concise role relative to the relevant objectives.</role>
-      <plan>Specific current or prospective plan, including relevant objective/thread references, targets, place, and timing or conditions where needed.</plan>
-      <nextSteps><step>One concrete next action or deliberate wait condition, including plausible introduction where needed.</step></nextSteps>
-      <awarenessConstraints>Specific per-thread exposure constraints and any known-deadline exception with its exact supplied public passage reference; retain those exact references while their conditions remain relevant so future bounded reviews can retrieve the evidence. Missing historical evidence is unknown, not proof that communication never occurred. State when no discretionary advance is currently eligible.</awarenessConstraints>
-    </factionPlan>
-  </factionPlans>
+      <plan>Specific intended attempt, including target, place, timing or conditions, and relevant objective or thread references.</plan>
+      <nextSteps><step>Concrete next action or justified wait with a plausible player introduction.</step></nextSteps>
+      <awarenessConstraints>Per-thread exposure constraints and any still-active communicated deadline with its exact public-passage reference. Retain relevant exact public-passage references.</awarenessConstraints>
+    </activity>
+  </activities>
 </factionHousekeepingProposal>
 
-Both lists may be empty or omitted when they contain no entries; keep the factionHousekeepingProposal root. Repeat faction and factionPlan only where needed. Each new faction concept needs one matching plan; each faction reference may have only one plan. Existing IDs come from the supplied factions; draft references must match a newFactions entry, use draft: followed by letters/digits/hyphens/underscores, and create no persistent identity. Combine multiple relevant roles/actions concisely within one plan. Every plan needs at least one specific next step; a justified wait for public context is a valid step. Plans are future attempts, never guaranteed outcomes, completed actions, or claims of player exposure. New faction entries are creation proposals, not applied records. Keep prose fields brief and text-only, lists nested in XML, and omit attributes and extra fields.
+Give each eligible trigger exactly one triggerDisposition.
+
+- close retires the trigger and its guidance. Omit activity fields in a close disposition. Close is the only disposition for a standing trigger and records that this occurrence was reviewed.
+- replace retires the trigger and replaces it with a successor. Supply a concrete new condition under triggerDisposition, with any closing fields and either complete guidance or no guidance.
+- retain keeps the trigger ID and rearms it with a fresh condition. Supply condition under triggerDisposition and include any closing fields that should apply to the new condition. If omitted, the old closing fields are removed. Supply complete guidance to update it or omit all four guidance fields to keep its previous guidance.
+
+For an actionable activation, plan and nextSteps may identify a tentative immediate attempt. The next review condition must require a fresh development, such as evidence of the attempt's outcome, so the same historical activation cannot open more work. A missed trigger's closure stands. Any follow-up activity must address a distinct future opportunity or consequence of the closure. Keep exact evidence references in conditions and guidance wherever future reviews need them. A watch-only activity may omit all guidance. A planned activity needs all four guidance fields and at least one step.
+
+For an eligible trigger basis, use the exact factionRef and triggerId together. For a first-review basis, use the listed factionRef and omit triggerId. A faction may finish its first review with no planned activities. A new activity for an existing faction needs a basis for that same faction. Propose a draft faction only for an unmet role supported by its accepted basis. Use a unique localRef in the form draft:short-label, with letters, digits, hyphens or underscores and a first letter or digit. Include at least one matching initial activity with complete guidance for each draft and use the draft's exact basis for each of its activities.
+
+Omit unknown optional closing fields. Use plain text in scalar fields and nested XML for lists, escape XML-special characters, and omit attributes and extra fields. Return no worksheet reasoning, assessment, or scope inventory.

@@ -80,6 +80,22 @@ Provide a response in prose, strictly adhering to the outcome of the attack. Use
 {% endif %}
 
 {% if isAttack %}
+Choose only the NPCs whose reaction or dialogue belongs in this beat and list their names in Markdown, one per bullet. Consider the defender's immediate reaction and any other NPC who has a concrete reason to respond. Do not plan retaliation or another attack. If no NPC should respond, answer exactly N/A.
+
+{% llm_dummy_action %}
+
+{% include "_includes/tinybrain-npc-thoughts-audit.njk" %}
+
+Draft Response: Write the first player-facing draft of the attack and its immediate consequences, using no more than {{ config.prose_length }}. Follow the resolved attack outcome above. Keep NPC thoughts private, and leave retaliation for a later turn. Output prose only.
+
+{% include "_includes/player-action-dialogue.njk" %}
+
+{% llmparse('player_action_required_prose') %}
+
+{% include "_includes/tinybrain-dialogue-audit.njk" %}
+
+Write a second draft that applies the dialogue audit while preserving the resolved attack outcome. Use no more than {{ config.prose_length }}. Keep NPC thoughts private, and leave retaliation for a later turn. Return a single <turnResult> XML document with one direct <prose> child containing the revised narration as CDATA.
+
 {% include "_includes/player-action-dialogue.njk" %}
 {% else %}
 
@@ -146,9 +162,22 @@ Review only the text inside <playerAction>. Did the player explicitly commit thi
 The player explicitly committed the action to {{ explicitActionDuration.text }}. For any non-travel result, this duration is authoritative: narrate through the full {{ explicitActionDuration.text }} unless there is a specific reason for an interruption. Do not shorten it to the amount of action shown in an excerpt, reading time, or the opening moments of the scene.
 {% endif %}
 
-Now, in markdown format, list each of the 1-3 NPCs (or more, if specifically addressed) you picked to respond or act. For each NPC, identify their current emotional state, any established longer-term desire relevant to this scene, and what they want in this immediate moment. Immediate wants may be ordinary. Do not invent a new secret, problem, agenda, or plot goal to give the NPC motivation. If no established longer-term desire is relevant, say so rather than creating one.
+Now, in markdown format, list each of the 1-3 NPCs (or more, if specifically addressed) you picked to respond or act. For each NPC, identify their current emotional state, any established longer-term desire relevant to this scene, and what they want in this immediate moment. Immediate wants may be ordinary. Do not invent a new secret, problem, agenda, or plot goal to give the NPC motivation. If no established longer-term desire is relevant, say so rather than creating one. If the player is attempting to have a deeper conversation with a particular NPC, limit your list to just that one NPC.
 
-{% llm_dummy_action %}
+{% llm_dummy_action_debug('NPC initiative list') %}
+
+Are the following criteria met?
+- There are multiple NPCs that meet the criteria for taking initiative in this beat.
+- The player is not interacting with any specific *single* NPC.
+- It would add interest or depth to the scene for multiple NPCs to interact with each other.
+
+Answer each criterion with one sentence, followed by ✅ or ❌.
+
+Then, if there are multiple NPCs and at least one of the other criteria is ✅, answer in one sentence why it does or does not make sense for two or more NPCs to interact **with each other** in this beat (conversations, banter, or other forms of engagement), followed by ✅ if it makes sense or ❌ if not. If you answered ✅, provide the interaction details below for the NPCs:
+
+- NPC 1 Name, NPC 2 Name[, NPC 3 Name...]: Describe how the NPCs interact or engage **with each other** in this beat in one sentence.
+
+{% llm_dummy_action_debug('NPC interaction audit') %}
 
 {% if isExterior %}
 The player starts outside a building, structure, or similar location. List only events that depend on entering a structure the player does not enter this turn. If this action includes entering, allow interior events after entry. Use Markdown with no more than 5 items and 8 words per item. If nothing is deferred, respond with N/A.
@@ -189,6 +218,23 @@ Decide whether any selected NPC has a natural reason to take initiative during t
 List the NPCs who will take initiative and what they will do in markdown format, with one sentence per NPC. If none should take initiative during this beat, answer N/A. Planning an NPC attack here is not permission to invent its outcome. {% if not useLegacyPlayerChecks %}Include every committed attack in the upcoming resolution plan.{% else %}Adhere to the existing legacy attack/check results without rerolling them.{% endif %}
 
 {% llm_dummy_action %}
+
+{% include "_includes/tinybrain-npc-thoughts-audit.njk" %}
+
+Are there any NPCs (including hidden ones) that meet the following criteria?
+ - They are not members of the party.
+ - They are not one of the 1-3 NPCs already selected for the scene.
+ - They want to take some action or have a desire relevant to the party in the current scene (this could include interacting with any party member in a friendly, hostile, or neutral manner, including dialogue, attacking, or other forms of engagement)
+
+If the answer is yes, select one of these NPCs and add them to the list of NPCs taking initiative for this beat. Do this even if you have already selected 3 NPCs to act (for a total limit of 4).
+
+Which NPC, if any, meets the criteria above and should be added to the list of NPCs taking initiative for this beat? List them in this format:
+
+- NPC Name: One sentence describing the action they will take.
+
+or, if no NPC meets the criteria, answer N/A.
+
+{% llm_dummy_action_debug('External NPC initiative audit') %}
 
 Identify every supported hidden-character contest that is actually committed to occur during this turn, based on <playerAction> and the NPC initiative plan above. This is mechanical planning only; do not write prose. {% if config.chat_tools.mutating_prompts_only %}Use only the supplied context; no native tools are available.{% else %}At this checkpoint, use only read-only lookup tools if information is missing.{% endif %} Do not request player input or call tools that change state or resolve checks.
 
@@ -259,7 +305,7 @@ Pick whichever one you feel is most interesting, dramatic, funny, or fun to writ
 {% if useLegacyPlayerChecks %}
 Draft Response: Generate a preliminary but full draft that continues the story based on the current context, strictly adhering to this degree of success/failure: "{{ success_or_failure }}" regardless of how hard the action is. This is just a first attempt. Use no more than {{ config.prose_length }}.
 {% else %}
-Draft Response: Generate a preliminary but full draft that continues the story based on the current context. This is just a first attempt. Use no more than {{ config.prose_length }}. Apply the authoritative check-outcome contract above to every result, including damage and defeat. Do not reroll resolved actions. {% if not useLegacyPlayerChecks %}If the draft proposes a new attack or meaningful uncertain action, describe only the attempt and leave its result undecided until the supplemental resolution plan immediately afterward. Never invent its success, damage, or defeat.{% else %}Existing legacy mechanics are already resolved. Follow those results without introducing another unresolved attack or uncertain action.{% endif %} The user may signal a preferred skill or ability in [square brackets]; otherwise use your judgment. Do not reference the same object, detail, or plot element in consecutive turns unless something about it has changed. If a detail was established in a previous turn, do not have characters reflect on it again unless new information emerges or a character is actively interacting with it. Characters must not repeat the same metaphor type, observation pattern, or speech tic multiple times in a scene. Vary characters' responses without adding unrelated plot. Do NOT append "What do you do?" or address the player directly.
+Draft Response: Generate a preliminary but full draft that continues the story based on the current context. This is just a first attempt. Use no more than {{ config.prose_length }}. Apply the authoritative check-outcome contract above to every result, including damage and defeat. Do not reroll resolved actions. {% if not useLegacyPlayerChecks %}For any unresolved attack or meaningful uncertain action, describe the attempt and leave its result open until the supplemental resolution plan immediately afterward. Never invent its success, damage, or defeat.{% else %}Existing legacy mechanics are already resolved. Follow those results without introducing another unresolved attack or uncertain action.{% endif %} The user may signal a preferred skill or ability in [square brackets]; otherwise use your judgment. Do not reference the same object, detail, or plot element in consecutive turns unless something about it has changed. If a detail was established in a previous turn, do not have characters reflect on it again unless new information emerges or a character is actively interacting with it. Characters must not repeat the same metaphor type, observation pattern, or speech tic multiple times in a scene. Vary characters' responses without adding unrelated plot. Do NOT append "What do you do?" or address the player directly.
 {% endif %}
 {% if ((currentPlayer.currentQuests or []) | rejectattr('questLineId') | length) > config.soft_quest_limit %}
 Note that the current player's active quest count of {{ (currentPlayer.currentQuests or []) | rejectattr('questLineId') | length }} exceeds the soft quest limit of {{ config.soft_quest_limit }}, so if possible, refrain from giving the player additional tasks that could be interpreted as quests unless they specifically request them.
@@ -278,7 +324,7 @@ Write your draft response now.
 {{ techniqueSelectionInstructions }}
 {% llmparse('technique_selection') %}
 
-Review that provisional draft for additional unresolved checks or attacks. Return one resolutionPlan in the same four-variant child-element format above, containing only newly introduced, unresolved actions. Include all required actor/target mechanics fields. Do not repeat any authoritative action already resolved. Return <resolutionPlan/> if none remain. The game resolves this batch before revision.
+Review that provisional draft for additional unresolved checks or attacks, including any pending attack from the player's original action. A standalone skill check leaves a direct attack pending until an attack or technique resolves it against the target. Return one resolutionPlan in the same four-variant child-element format above for all pending actions. Include all required actor/target mechanics fields. Do not repeat any authoritative action already resolved. Return <resolutionPlan/> if none remain. The game resolves this batch before revision.
 
 {% llmparse('player_action_resolution_plan') as draftResolutions %}
 {% endif %}
@@ -341,10 +387,8 @@ Answer this question succinctly based on your draft response above. If it is not
 
 {% llm_dummy_action %}
 
-10. Does each character have a unique voice? A quirk is not a voice. Having a character that talks like a "generic smart person" or a "generic lawyer" is so overdone that it actually makes them less unique than if they'd just spoken plainly. Identify any characters where you used generic voice quirk tropes and list them here in markdown, along with fixed dialogue.
-{% include "_includes/player-action-dialogue-audit.njk" %}
-
-{% llm_dummy_action %}
+{% set tinyBrainNumberDialogueAudit = true %}
+{% include "_includes/tinybrain-dialogue-audit.njk" %}
 
 {% for step in modPlayerActionPromptSteps('3m') %}
 {{ step.tinyBrainText or step.text }}
@@ -352,7 +396,7 @@ Answer this question succinctly based on your draft response above. If it is not
 {% llmparse('mod_step_' ~ step.number) %}
 {% endfor %}
 
-Write a second draft that fixes the above issues, using no more than {{ config.prose_length }}. Adhere to every authoritative skill-check, opposed-check, and attack outcome above, {% if not useLegacyPlayerChecks %}including the supplemental resolutions{% else %}including the existing legacy resolutions{% endif %}. Do not reroll or reapply an action. {% if not useLegacyPlayerChecks %}Any newly proposed uncertain action or attack must remain an attempt without an invented outcome until the next resolution-plan checkpoint.{% else %}Do not introduce another unresolved attack or uncertain action; follow the existing legacy results.{% endif %} Fix formatting issues. Use <hidden>...</hidden> notes only for new or changed facts that are not already visible in the context; these notes do not count toward the length limit.
+Write a second draft that fixes the above issues, using no more than {{ config.prose_length }}. Adhere to every authoritative skill-check, opposed-check, and attack outcome above, {% if not useLegacyPlayerChecks %}including the supplemental resolutions{% else %}including the existing legacy resolutions{% endif %}. Do not reroll or reapply an action. {% if not useLegacyPlayerChecks %}Describe any unresolved uncertain action or attack as an attempt until the next resolution-plan checkpoint supplies its outcome.{% else %}Do not introduce another unresolved attack or uncertain action; follow the existing legacy results.{% endif %} Fix formatting issues. Use <hidden>...</hidden> notes only for new or changed facts that are not already visible in the context; these notes do not count toward the length limit.
 
 {% include "_includes/player-action-dialogue.njk" %}
 {% llm_dummy_action %}
@@ -361,7 +405,7 @@ Write a second draft that fixes the above issues, using no more than {{ config.p
 {{ techniqueSelectionInstructions }}
 {% llmparse('technique_selection') %}
 
-Audit the second draft for any remaining unresolved checks or attacks. Return only a supplemental resolutionPlan in the same child-element format, with complete mechanics fields for each genuinely new action. Do not repeat previous resolutions. Return <resolutionPlan/> if none remain.
+Audit the second draft for any remaining unresolved checks or attacks. Verify that every narrated hit, injury, or defeat from a direct attack has a corresponding attack or technique result for that target. Return only a supplemental resolutionPlan in the same child-element format, with complete mechanics fields for each pending action. Do not repeat previous resolutions. Return <resolutionPlan/> if none remain.
 
 {% llmparse('player_action_resolution_plan') as revisionResolutions %}
 {% endif %}

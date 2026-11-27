@@ -1,3 +1,4 @@
+const Globals = require('./Globals.js');
 const { TinyBrainPromptRunner } = require('./TinyBrainPromptRunner.js');
 
 const TINY_BRAIN_PROMPT_FAMILIES = Object.freeze({
@@ -131,6 +132,7 @@ async function runTinyBrainPromptProgram({
     templateContext,
     tinyBrain,
     runnerOptions,
+    debugChatOptions,
     continuationState = null,
     refreshContinuationBaseContext = false
 } = {}) {
@@ -141,7 +143,27 @@ async function runTinyBrainPromptProgram({
     if (tinyBrain.programTemplateName !== expectedTemplate) {
         throw new Error(`Tiny-brain prompt family "${tinyBrain.family}" has an invalid program template.`);
     }
-    const runner = new TinyBrainPromptRunner(runnerOptions);
+    const playerAtStart = Globals.currentPlayer;
+    const runner = new TinyBrainPromptRunner({
+        onDebugCheckpoint: ({ title, content }) => {
+            if (playerAtStart !== Globals.currentPlayer) {
+                throw new DOMException('Tiny-brain debug checkpoint was superseded by a player or save change.', 'AbortError');
+            }
+            Globals.appendChatEntry({
+                role: 'system',
+                type: 'llm-reasoning-debug',
+                summaryTitle: title,
+                content,
+                ...(debugChatOptions?.parentId ? { parentId: debugChatOptions.parentId } : {}),
+                metadata: { excludeFromBaseContextHistory: true }
+            }, {
+                ...debugChatOptions,
+                emitClientRefresh: true,
+                refreshPayload: { reason: 'llm_reasoning_debug' }
+            });
+        },
+        ...runnerOptions
+    });
     return runner.run({
         initialRenderedTemplate,
         templateContext,

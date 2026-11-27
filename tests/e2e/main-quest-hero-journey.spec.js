@@ -19,9 +19,17 @@ test('main quest offer defaults off, supports keyboard selection, cancel and sub
     const checkbox = page.locator('#mainQuestOfferHeroJourney');
     await expect(checkbox).toBeVisible();
     await expect(checkbox).not.toBeChecked();
+    await expect(page.locator('#mainQuestOfferStageMin')).toHaveValue('8');
+    await expect(page.locator('#mainQuestOfferStageMax')).toHaveValue('12');
+    await expect(page.locator('#mainQuestOfferSubstageMin')).toHaveValue('3');
+    await expect(page.locator('#mainQuestOfferSubstageMax')).toHaveValue('5');
     await checkbox.focus();
     await page.keyboard.press('Space');
     await expect(checkbox).toBeChecked();
+    await expect(page.locator('#mainQuestOfferStageMin')).toHaveValue('12');
+    await expect(page.locator('#mainQuestOfferStageMax')).toHaveValue('12');
+    await expect(page.locator('#mainQuestOfferStageMin')).toBeDisabled();
+    await expect(page.locator('#mainQuestOfferStageMax')).toBeDisabled();
     await page.locator('#mainQuestOfferLaterBtn').click();
     await expect(page.locator('#mainQuestOfferModal')).toBeHidden();
     expect(starts).toHaveLength(0);
@@ -31,7 +39,7 @@ test('main quest offer defaults off, supports keyboard selection, cancel and sub
     await page.locator('#mainQuestOfferGoal').fill('Find my sister.');
     await page.locator('#mainQuestOfferStartBtn').click();
     await expect.poll(() => starts.length).toBe(1);
-    expect(starts[0]).toMatchObject({ goal: 'Find my sister.', followHeroJourney: true });
+    expect(starts[0]).toMatchObject({ goal: 'Find my sister.', followHeroJourney: true, stageRange: { min: 12, max: 12 }, substageRange: { min: 3, max: 5 } });
     await expect(page.locator('#mainQuestOfferModal')).toBeHidden();
 });
 

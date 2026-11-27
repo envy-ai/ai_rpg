@@ -1,15 +1,12 @@
-<task>Carefully check the recentStoryHistory (using olderStoryHistory for context if needed) and determine whether each objective in each of the following quests is complete. 
+<task>Check the listed unfinished objectives against all supplied recentStoryHistory, including earlier entries, successful actions, and recorded game events. Use olderStoryHistory when supplied for context. Several turns may have passed since the last quest check.
 
-Instructions for Assessment:
+Count clear evidence of the required outcome, even when nobody says the objective is complete. Use authoritative current state when an objective asks for a state that is now true. For an objective that requires a particular action, look for evidence that the action actually happened. A recorded arrival can confirm a travel objective even if the party later moved on.
 
-Action-Based Completion: An objective is considered complete if the describes the successful execution of the required action, even if the text does not explicitly state the objective is "done" or "finished." Look instead for descriptions of the result.
-
-Contextual Matching: Compare the specific requirements of the objective (e.g., "install skylight," "plant seeds," "defeat a monster", "deliver an item," and so on) against the narrative descriptions in the history. If the narrative describes that event occurring successfully, mark it complete.
-
-Based on these rules, determine whether each objective in the following quests is complete.
-
+Apply any square-bracket requirements to the person, item, or location at the time of fulfillment. An item named differently can qualify when the evidence establishes that it is the same object or a suitable substitute. Plans, mentions, attempts without a confirmed result, and unresolved contradictions are insufficient.
 </task>
 
+{% if committedMovement %}<committedMovement>{{ committedMovement | xmlText }}</committedMovement>
+{% endif %}
 {% set quests = currentQuestPromptList or currentPlayer.currentQuests or [] %}
 {% set sortedQuests = quests | sort(attribute='index') %}
 <quests>
@@ -24,7 +21,9 @@ Based on these rules, determine whether each objective in the following quests i
     {% if quest.secretNotes %}<secretNotes>{{ quest.secretNotes }}</secretNotes>{% endif -%}
     <objectives>
       {%- for objective in quest.objectives %}
+      {%- if not objective.completed %}
       <objective index="{{ loop.index }}">{{ objective.description }}</objective>
+      {%- endif %}
       {% endfor -%}
     </objectives>
     <giver>{{ quest.giver }}</giver>
@@ -32,34 +31,19 @@ Based on these rules, determine whether each objective in the following quests i
   {% endfor %}
 </quests>
 
-Note that characters planning to complete an objective, even in the immediate future, does not constitute completing it.
-
-Respond in the following format, considering ONLY the last 3 entries in the game history for determining whether each objective is complete:
+Return only newly completed listed objectives. Copy their exact quest and objective indices. Give a brief reason naming the evidence. If none qualify, return <quests></quests>.
 
 <quests>
   <quest>
-    <name><!-- Name of the quest --></name>
-    <index><!-- Index of the quest --></index>
-    <shortDescription><!-- Summary of the quest in as close to 5 words as possible --></shortDescription>
+    <index><!-- Exact quest index --></index>
     <objectives>
       <objective>
-        <index><!-- Index of the objective --></index>
-        <shortDescription><!-- Summary of the objective in as few words as possible --></shortDescription>
-        <statusReason><!-- Brief explanation of why the objective is or isn't complete, 10 words or less --></statusReason>
-        <completed><!-- true if the objective is complete, false otherwise. Only enter true here if you have a high degree of confidence that the objective is complete. If a person, item, or location is tagged in the objective in [square brackets], ensure that the person or item is present, and that the objective was completed at the specified location. Item names may differ from the bracketed name, but the item must clearly be the same object or be a suitable substitute.
-          
-        Note that merely MENTIONING an objective does not complete it.
-        
-        Assume false if:
-          * You are not confident that the objective is complete
-          * The MOST RECENT piece of dialogue suggests that the objective is incomplete
-          * The objective requires an item, person, or location that is not confirmed to be present during completion.
-        --></completed>
+        <index><!-- Exact objective index --></index>
+        <statusReason><!-- Confirmed evidence in ten words or fewer --></statusReason>
+        <completed>true</completed>
       </objective>
-      <!-- Repeat for each objective in the quest -->
+      <!-- Repeat for each newly completed objective in this quest -->
     </objectives>
   </quest>
-  <!-- Repeat for each quest -->
+  <!-- Repeat for each quest with newly completed objectives -->
 </quests>
-
-Do not include names or descriptions in your response. Omit any quests with no completed objectives.

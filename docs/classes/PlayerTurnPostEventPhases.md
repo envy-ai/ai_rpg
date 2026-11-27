@@ -17,15 +17,4 @@ checking and maintenance fail, an aggregate error retains the quest error as
 its cause. A signaled failure is reported by the caller; without a reporter,
 the original error propagates.
 
-Normal `/api/chat` turns suppress `Events`' internal housekeeping and run the
-deferred phase after `runEventChecks` returns. Sectioned travel already
-suppresses housekeeping in each origin, between, destination and tracker pass;
-its wrapper returns a once-only deferred maintenance callback after releasing
-the TinyBrain prompt queue reservation. The chat layer records the accepted
-travel/event result before running this phase. A null/skipped event pass does
-not advance housekeeping cadence. Forced-event actions keep their existing
-signal-only quest check and maintenance ownership.
-
-Quest-result objective/reward application remains in the existing later chat
-response stage. This module orders the quest **check** before housekeeping; it
-does not move that application stage or rewrite quest rewards.
+Normal `/api/chat` turns suppress housekeeping during the player-event pass. The post-event helper runs once after the player action and any responding characters have finished. It uses any quest-completion signal from the completed cycle, runs the quest check before housekeeping, and returns the result for reward application. A cycle without NPC actions reaches the same boundary. NPC and random-event passes contribute outcomes without ticking the interval. Sectioned travel retains one deferred maintenance callback after its shared prompt queue is released. Forced events use the signal-only quest path.

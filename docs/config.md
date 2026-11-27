@@ -560,7 +560,7 @@ improvement_prompt:
 
 `enabled` defaults to `false` in `config.default.yaml` and must be a boolean when provided.
 
-`interval` defaults to `10` and must be an integer greater than or equal to `1` when provided. The cadence counts eligible player-action submissions (normal/creative actions; excludes question, generic, forced-event, and comment-only flows) and runs on every Nth eligible turn. The prompt runs through the shared base-context wrapper with all ordinary `@@`-eligible history available, logs through `LLMClient.logPrompt()` as `improvement_prompt`, and appends a visible `game-improvement-suggestions` chat entry headed `Game improvement suggestions`. That entry is excluded from base-context history, including all-entry generic prompt modes.
+`interval` defaults to `10` and must be an integer greater than or equal to `1` when provided. The cadence counts completed eligible normal and creative action cycles after the player and any responding characters finish. Question, generic, forced-event, and comment-only flows are excluded. The prompt runs through the shared base-context wrapper with all ordinary `@@`-eligible history available, logs through `LLMClient.logPrompt()` as `improvement_prompt`, and appends a visible `game-improvement-suggestions` chat entry headed `Game improvement suggestions`. That entry is excluded from base-context history, including all-entry generic prompt modes.
 
 ## Tonal Scale Evaluation
 
@@ -617,7 +617,7 @@ quest_checks:
   interval: 5
 ```
 
-All intervals must be integers greater than or equal to `1`. Missing ordinary-housekeeping and quest-check intervals default to `1`; missing `faction_housekeeping.interval` defaults to `11`, including older configurations. The shipped `config.default.yaml` sets ordinary housekeeping to `4`, faction housekeeping to `11`, and quest checks to `5`. An interval of `N` runs the prompt on every Nth eligible check. Housekeeping counts top-level automatic event-check passes; recursive and explicitly suppressed passes do not advance its counter. Split movement counts once after its origin and destination results are merged. Each successful housekeeping prompt advances a persisted player-turn history boundary; the next prompt receives every player turn after that boundary, while the first-ever prompt receives only the latest `housekeeping.interval` turns. The manual `/housekeeping` command bypasses the automatic interval but uses and advances the same successful-run history boundary. Quest checks count only when they are enabled and the player has at least one active, unpaused quest; calls with no eligible quests do not advance their counter. A true XML `anyQuestObjectivesCompleted` event signal runs the quest check during the same turn when it has not already run and resets the counter after a successful check.
+All intervals must be integers greater than or equal to `1`. Missing ordinary-housekeeping and quest-check intervals default to `1`; missing `faction_housekeeping.interval` defaults to `11`, including older configurations. The shipped `config.default.yaml` sets ordinary housekeeping to `4`, faction housekeeping to `11`, and quest checks to `5`. An interval of `N` runs the designated prompt on every Nth eligible turn. In chat, a completed player action and all responding character actions count once. NPC, random-event, forced-event, recursive, and suppressed event passes do not add a cadence tick. Split movement also counts once. Each successful housekeeping prompt advances a persisted player-turn history boundary; the next prompt receives every player turn after that boundary, while the first-ever prompt receives only the latest `housekeeping.interval` turns. The manual `/housekeeping` command bypasses the automatic interval but uses and advances the same successful-run history boundary. Quest checks count only when they are enabled and the player has at least one active, unpaused quest; calls with no eligible quests do not advance their counter. A true XML `anyQuestObjectivesCompleted` event signal runs the quest check during the same turn when it has not already run and resets the counter after a successful check.
 
 The two counters and the `lastHousekeepingTurnId`/`lastHousekeepingTurnTimestamp` cursor are persisted in save metadata and restored on load, so cadence and housekeeping context continue across restarts. The timestamp lets housekeeping resume after a manually deleted boundary turn; legacy ID-only saves use one bounded recent-turn recovery window before migrating on a successful run. A new game resets both counters and begins without a housekeeping boundary. The `/config` page exposes all three interval fields.
 
@@ -803,8 +803,8 @@ main_quest:
 ```
 
 - `enabled` (boolean, default `true`): when false there is no start popup or start action, no `<mainQuest>` prompt block, no plot-analysis pin, and no automatic checks. Saved main quests are kept.
-- `stage_count` (whole number ≥ 1, default `8`): stages in a newly generated main quest. Never shown to the player; existing main quests keep their own count.
-- `full_check_interval` (whole number ≥ 1, default `12`): completed player-action turns between full progress checks that run regardless of other triggers. Between those, the full check runs only at the end of a turn in which the current stage quest was completed or the event checker emitted `<mainQuestProgress>` (see [main quest API](api/main_quest.md#automatic-checks)).
+- `stage_count` (whole number ≥ 1, default `8`) is the fixed stage count for starts that omit the stage range, such as `/mainquest action=start`. The modal supplies its own ranges, initially 8–12 stages and 3–5 substages per stage. The Hero’s Journey selection uses 12 stages.
+- `full_check_interval` (whole number ≥ 1, default `12`) is the number of completed player-action turns between periodic full progress checks. Between those, a full check runs when the current linked quest completes or the event checker emits `<mainQuestProgress>`. See the [main quest API](api/main_quest.md#automatic-checks).
 - `pressure_clock_enabled` (boolean, default `true`): when false, main-quest prompts are not offered deadlines and no hidden deadline trackers or deadline scheduled events are created. The vague player-facing pressure text still appears.
 
 TinyBrain families `main_quest_generate` and `main_quest_check` follow `ai.tinybrain_prompts`.
@@ -1214,7 +1214,7 @@ Starting technique authoring uses `ai.tinybrain_prompts.starting_techniques`, al
 
 Ability attachment authoring uses `ai.tinybrain_prompts.ability_attachments`, enabled by omission under the effective master switch/model profile. A whole owned ability set or pending-option list shares one staged conversation, catalogue outline, queue owner, log and progress row. Per-ability lookup and authoring checkpoints retry independently; pending options preview independently and owned sets retain atomic combined application. Single manual generation uses a one-entry program. Setting this family to `false` retains standard per-ability two-phase generation. No native tools are exposed. See [AbilityAttachmentAuthoring](classes/AbilityAttachmentAuthoring.md).
 
-Faction housekeeping uses `ai.tinybrain_prompts.faction_housekeeping`, enabled by omission under its effective master switch/model override. Its nine qualitative checkpoints and compact final synthesis share the logged runner reservation and local parser retries. Disabling this family uses the standard compact proposal prompt. Full faction creation is staged and committed afterward. See [FactionHousekeepingPrompt](classes/FactionHousekeepingPrompt.md).
+Faction housekeeping uses `ai.tinybrain_prompts.faction_housekeeping`, enabled by omission under its effective master switch/model override. Both modes assess trigger status first. When review is needed, TinyBrain continues through nine worksheet checkpoints and synthesis under the same reservation. The standard path runs one synthesis completion for that scope. Checkpoint parsers retain local retries. Full faction creation is staged and committed afterward. See [FactionHousekeepingPrompt](classes/FactionHousekeepingPrompt.md).
 
 ```yaml
 ai:
@@ -1247,7 +1247,7 @@ ai:
 - Must be a boolean when present and defaults to `false`.
 - `tinybrain_prompts` must be an object when present. Its keys are restricted to the documented family names and every value must be boolean. A missing family key defaults to enabled when the master switch is true.
 - With the effective master switch false, all families use their existing one-shot prompt. With it true, a family set to false intentionally stays one-shot. Runtime routing resolves `ai_model_overrides` for the family's metadata label before reading these switches, so a prompt-specific model profile can set `tinybrain: false` without disabling staged prompts handled by the base model. A selected staged family does not silently rerun its legacy prompt after parser failure.
-- When enabled, TinyBrain templates pause at their `llm_dummy_action` and `llmparse(...)` checkpoints. Each response and any tool results remain in the conversation for later checkpoints. `need_bar_event_checks` uses one plain-text planning checkpoint followed by one strict `<characters>` response, so malformed final XML retries without rerunning the accepted plan. `scene_summarize` proposes and verifies scene boundaries, validates each completed scene independently, and assembles the terminal `<scenes>` XML locally.
+- When enabled, TinyBrain templates pause at their `llm_dummy_action` and `llmparse(...)` checkpoints. Each response and any tool results remain in the conversation for later checkpoints. `need_bar_event_checks` uses one plain-text planning checkpoint followed by one strict `<needBarChanges>` response, so malformed final XML retries without rerunning the accepted plan. `scene_summarize` proposes and verifies scene boundaries, validates each completed scene independently, and assembles the terminal `<scenes>` XML locally.
 - The full staged run retains one acquired per-model queue permit and its optional `max_concurrent_requests_all_models` permit across checkpoints, retries, and tool-call rounds. This reserves its current queue slot until completion without consuming other configured free slots.
 - A checkpoint parse failure retries only that position, up to `ai.retryAttempts` retries after the initial response. The malformed terminal response is removed, while preceding tool calls and tool results are retained.
 - The run is written incrementally to one prompt log with explicit begin/end markers around every LLM response.
@@ -1279,7 +1279,8 @@ ai:
 
 - It defaults to `false` and must be a boolean when present.
 - Enabling it requires `slop_buster: true`, `repetition_buster: true`, and OpenAI-compatible effective backends for ordinary player/creative actions plus every enabled TinyBrain prose family. These requirements are validated at startup against each prompt family's model override.
-- It applies to ordinary player/creative final XML and to enabled TinyBrain families. TinyBrain first/second drafts use plain-prose inspection; finals use family-specific player-facing XML tag profiles. Planning, outcome, state, tool, timing, hidden-summary, and analysis checkpoints are not inspected.
+- Story-prose inspection applies to ordinary player and creative final XML and to enabled TinyBrain narration families. TinyBrain first and second drafts use plain-prose inspection. Finals use family-specific player-facing XML tag profiles. Planning, outcome, state, tool, timing, hidden-summary, and analysis text stays outside story-prose inspection.
+- XML entity generation applies the configured word and regex rules to description fields, including short descriptions. This description mode uses the existing live deslop switch, requires logprobs and assistant-prefill support from the generation backend, and skips n-grams. Ordinary story prose keeps its configured n-gram checks.
 - Checked prose stages request the top 20 token log probabilities and first try streaming while retaining any tools allowed at that checkpoint. Content deltas without logprobs are preserved verbatim but excluded from live-token inspection, keeping XML tag fragments intact; structured tool calls are accumulated independently from `delta.tool_calls`. If streaming is rejected, supplies invalid or misaligned prose-token metadata, or fails before its first inspectable prose token, the request immediately retries with batches of at most 500 new tokens. That failure is remembered per effective family endpoint and current llama.cpp process; a game-server restart clears the latch and a managed llama.cpp restart changes the PID key. A non-stream batch ending with `finish_reason: length` continues from the accepted assistant prefix up to the normal logical token limit. Every completed word boundary uses the normal history-aware word, regex, configured n-gram, 3-token recent-history, and 6-token extended-history checks.
 - XML markup is not analyzed as prose. Tag names/attributes and `<hidden>` contents are excluded, partial streamed tags are ignored, and tags split configured/repeated n-gram segments so phrases cannot match across XML structure. Rewind search likewise stops at the preceding tag boundary. The normal completed-response slop pass uses the same sanitation for historical frequency/ngram analysis and the remover's supporting story context while preserving any `<hidden>` block in the current response being edited.
 - When a word, regex, or n-gram fires, generation stops before that branch is accepted. The client rewinds to the sampled token at the beginning of the match and continues with the highest-probability untried alternative from that token's returned candidates. If none is viable, it moves backward one word at a time—even before the beginning of the matched phrase—until it finds a viable branch. It never rewinds into the XML tags around the prose.
@@ -1478,6 +1479,27 @@ revisions and equipment grants retain their saved tuning; later character stat
 changes still recalculate their formulas normally. Explicit rebalancing creates
 new revisions. See [TechniqueBalancePolicy](classes/TechniqueBalancePolicy.md).
 
+## Equipped attribute bonuses
+
+`formulas.equipment_attribute_bonus` controls how much equipment adds to each
+attribute. `bonus` is the sum of the signed bonuses to that attribute from
+equipped items and their installed modules. `level` is the wearer's level.
+A net bonus of zero contributes zero for any formula.
+
+```yaml
+formulas:
+  equipment_attribute_bonus: "min(bonus, 10) + 10 * ln(max(bonus, 10) / 10)"
+```
+
+The default applies penalties and the first 10 positive points at face value.
+Above 10 it uses the natural logarithm. A listed total of +20 contributes
+about +16.93, and +40 contributes about +23.86. The calculation retains its
+fractional result. Set the formula to `"bonus"` for linear stacking.
+
+The character's base attribute and flat status modifiers are added separately,
+then percentage effects apply to the resulting total. Saved items keep their
+listed bonuses, so existing equipment uses the configured curve on load.
+
 ## Difficulty DC formulas
 
 `config.formulas.dc` controls the DC used for unopposed plausible action checks. The formulas are evaluated with `level` set to the current location's `baseLevel`.
@@ -1487,13 +1509,18 @@ formulas:
   dc:
     trivial: "0"
     easy: "10 + level"
-    medium: "floor(15 + level * 1.1)"
-    hard: "floor(10 + level * 1.2)"
+    medium: "floor(19 + level * 1.3)"
+    hard: "floor(21 + level * 1.3)"
     very_hard: "floor(25 + level * 1.3)"
-    legendary: "floor(30 + level * 1.4)"
+    legendary: "floor(33 + level * 1.3)"
 ```
 
 Invalid or missing DC formulas fail configuration validation, and a recognized difficulty cannot be rolled unless its formula evaluates to a finite number.
+
+With the shipped formulas, a specialist who needs an 8 on the d20 to succeed
+on Very Hard needs a 2 on Medium, a 4 on Hard, and a 16 on Legendary. Those
+thresholds give success rates of 95%, 85%, 65%, and 25%, respectively. Actual
+skill, attribute, and circumstance bonuses determine an actor's odds.
 
 ## Outcome margin formulas
 
@@ -1943,8 +1970,8 @@ chat_completion_sound: assets/audio/bleep.mp3
 
 `recent_history_turns` and `client_message_history` control different history windows:
 
-- `recent_history_turns` affects only base-context prompt assembly (`<recentStoryHistory>` vs `<olderStoryHistory>`).
-- `recent_history_batch_interval` controls how often turns move from recent to older base-context history.
+- `recent_history_turns` is the number of published narration entries used to split recent and older base-context history.
+- `recent_history_batch_interval` controls how often a batch of narration entries moves from recent to older base-context history.
 - `client_message_history` affects only what the web client receives/renders via `/api/chat/history` and initial page load history.
 
 ```yaml
@@ -1955,7 +1982,7 @@ client_message_history:
   prune_to: 80
 ```
 
-`recent_history_turns` is the minimum recent window. The recent window grows until `recent_history_batch_interval` additional prose turns accumulate. The complete interval-sized batch then moves into `<olderStoryHistory>`, and the recent window returns to its configured minimum. For example, minimum `10` and interval `10` produce recent-window sizes `10` through `19`, then `10` again. This keeps the cacheable older-history prefix unchanged for nine turns and changes it on the tenth. The interval must be an integer greater than or equal to `1`; use `1` for the former per-turn rollover behavior.
+`recent_history_turns` is the minimum recent window of full narration entries. The recent window grows until `recent_history_batch_interval` additional narration entries accumulate. The complete interval-sized batch then moves into `<olderStoryHistory>`, and the recent window returns to its configured minimum. A minimum of `10` and interval of `10` yield a window of `10` through `19` narration entries, then `10` again. Player inputs, NPC action plans, travel notices, and other supporting rows stay with the history and carry zero weight in this count. The interval must be an integer greater than or equal to `1`. An interval of `1` rolls over after each narration entry.
 
 `client_message_history.max_messages` is interpreted as a **turn cap** (anchored on user entries; assistant prose anchors are used only as fallback when user entries are unavailable). This does not change `recent_history_turns`.
 
@@ -1983,7 +2010,7 @@ summaries:
 - `party_generate_memory_interval` controls the party-memory generation cadence, including the prompt's numeric disposition review. A positive integer enables it. Completed ordinary/creative gameplay turns and event-driven travel advance the counter once; questions, generic prompts, comments, rejections, failures and early recovery/benchmark responses do not. Direct travel retains the movement endpoint's existing scene-change cadence and consecutive-travel policy, without a second increment in its Chat prelude. Generation uses relevant NPC history and may return no disposition change.
 - `autosaves_to_retain` is the autosave retention count; `0` disables autosaves.
 - `summaries.enabled` gates automatic summarization. `summaries.summarize_on_load` controls load-time summarization.
-- `batch_size` and `summary_word_length` tune line-summary generation. `max_unsummarized_log_entries` triggers automatic summarization; in scene-summary saves it does not truncate raw prompt history, which remains visible until contiguous scene coverage advances. `max_summarized_log_entries` caps the covered history considered for prompt rendering.
+- `batch_size` and `summary_word_length` tune line-summary generation. `max_unsummarized_log_entries` counts published narration to trigger automatic summarization and set the full-prose window in line-summary saves. Scene-summary saves keep all uncovered history in full until contiguous scene coverage advances. `max_summarized_log_entries` caps the history considered for summary rendering.
 - `scene_summary_max_entries_per_prompt` must be a positive integer when provided and defaults to `500`.
 
 ## Base-context prompt caching hint

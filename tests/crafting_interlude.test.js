@@ -169,11 +169,15 @@ test('TinyBrain retries an invalid actor and logs a valid final XML response', a
         '* Mira (party)\n  * Motivation: Wants order.\n  * Pressing need: Rest.',
         '* Mira (party)\n  * Action: Organizes supplies.\n* Mira (party)\n  * Action: Waits.',
         '* Mira (party)\n  * Action: Organizes supplies.',
+        '<npcThoughts><npc><name>Mira</name><thoughts>She wants a tidy workshop.</thoughts></npc></npcThoughts>',
         '<craftingInterlude><activity><actorId>outsider</actorId><prose>Acts.</prose></activity></craftingInterlude>',
-        '<craftingInterlude><activity><actorId>party</actorId><prose>Mira sorts supplies.</prose></activity></craftingInterlude>'
+        '<craftingInterlude><activity><actorId>party</actorId><prose>Mira sorts supplies.</prose></activity></craftingInterlude>',
+        'No dialogue to audit.',
+        '<craftingInterlude><activity><actorId>party</actorId><prose>Mira arranges the supplies.</prose></activity></craftingInterlude>'
     ];
     const prompts = [];
     const logs = [];
+    const debug = [];
     const result = await runTinyBrainPromptProgram({
         initialRenderedTemplate, templateContext: context, tinyBrain,
         runnerOptions: {
@@ -184,34 +188,89 @@ test('TinyBrain retries an invalid actor and logs a valid final XML response', a
             logPrefix: 'while_you_were_crafting_tinybrain',
             parsers: {
                 crafting_interlude_motives: response => ({ value: require('../CraftingInterlude.js').parseCraftingInterludeMotives(response, ['party']) }),
-                crafting_interlude_initiatives: response => ({ value: require('../CraftingInterlude.js').parseCraftingInterludeInitiatives(response, ['party']) })
+                crafting_interlude_initiatives: response => ({ value: require('../CraftingInterlude.js').parseCraftingInterludeInitiatives(response, ['party']) }),
+                crafting_interlude_draft: response => ({ value: parseCraftingInterludeResponse(response, ['party']), normalizedResponse: response })
             },
             parserOutputContracts: {
                 crafting_interlude_motives: { xmlOutput: false },
-                crafting_interlude_initiatives: { xmlOutput: false }
+                crafting_interlude_initiatives: { xmlOutput: false },
+                crafting_interlude_draft: { xmlOutput: true, expectedXmlRootTag: CRAFTING_INTERLUDE_XML_ROOT }
             },
+            onDebugCheckpoint: entry => debug.push(entry),
             finalParser: response => ({ value: parseCraftingInterludeResponse(response, ['party']) }),
             finalOutputContract: { xmlOutput: true, expectedXmlRootTag: 'craftingInterlude' },
             logPrompt: options => { logs.push(options); return '/test/crafting-interlude.log'; },
-            complete: async ({ messages }) => {
+            complete: async ({ messages, checkpoint }) => {
+                if (checkpoint.parserName === 'crafting_interlude_draft') {
+                    assert.deepEqual(debug.map(entry => entry.title), ['NPC thoughts audit']);
+                }
                 prompts.push(messages);
                 const aiResponse = responses.shift();
                 return { aiResponse, conversationMessages: [...messages, { role: 'assistant', content: aiResponse }], toolInvocations: [] };
             }
         }
     });
-    assert.equal(prompts.length, 6);
+    assert.equal(prompts.length, 9);
     assert.match(prompts[0].at(-1).content, /Markdown outline/);
     assert.match(prompts[2].at(-1).content, /Markdown outline/);
-    assert.match(prompts[4].at(-1).content, /<craftingInterlude>/);
+    assert.match(prompts[4].at(-1).content, /<npcThoughts>/);
+    assert.match(prompts[5].at(-1).content, /<craftingInterlude>/);
     assert.match(prompts[1].at(-1).content, /outsider/);
     assert.match(prompts[3].at(-1).content, /duplicate|repeat/i);
-    assert.match(prompts[5].at(-1).content, /actorId.*outsider/);
-    assert.ok(prompts[4].some(message => /Wants order/.test(message.content)));
-    assert.ok(prompts[4].some(message => /Organizes supplies/.test(message.content)));
+    assert.match(prompts[6].at(-1).content, /actorId.*outsider/);
     assert.ok(prompts[5].some(message => /Wants order/.test(message.content)));
-    assert.match(result.aiResponse, /Mira sorts supplies/);
+    assert.ok(prompts[5].some(message => /Organizes supplies/.test(message.content)));
+    assert.ok(prompts[8].some(message => /She wants a tidy workshop/.test(message.content)));
+    assert.match(result.aiResponse, /Mira arranges the supplies/);
+    assert.deepEqual(debug.map(entry => entry.title), ['NPC thoughts audit', 'Dialogue audit']);
     assert.ok(logs.length > 0);
+});
+
+test('empty crafting draft skips the dialogue audit and returns an empty interlude', async () => {
+    const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts')));
+    addXmlTextFilter(env);
+    env.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
+    const context = { currentLocation: { name: 'Workshop' }, craftingInterlude: {
+        actorName: 'Crafter', mode: 'craft', elapsedMinutes: 30, summary: 'Made a tool.',
+        participants: [{ id: 'party', name: 'Mira' }]
+    } };
+    const tinyBrain = configureTinyBrainPromptContext(context, 'while_you_were_crafting');
+    const program = env.render(tinyBrain.programTemplateName, context);
+    const calls = [];
+    const result = await runTinyBrainPromptProgram({
+        initialRenderedTemplate: 'system\n' + tinyBrain.renderState.programStartMarker + program,
+        templateContext: context,
+        tinyBrain,
+        runnerOptions: {
+            promptEnv: env,
+            parseXMLTemplate: rendered => ({ systemPrompt: 'system', generationPrompt: rendered.slice('system\n'.length) }),
+            retryAttempts: 0,
+            metadataLabel: 'while_you_were_crafting',
+            parsers: {
+                crafting_interlude_motives: response => ({ value: require('../CraftingInterlude.js').parseCraftingInterludeMotives(response, ['party']) }),
+                crafting_interlude_initiatives: response => ({ value: require('../CraftingInterlude.js').parseCraftingInterludeInitiatives(response, ['party']) }),
+                crafting_interlude_draft: response => ({ value: parseCraftingInterludeResponse(response, ['party']), normalizedResponse: response })
+            },
+            parserOutputContracts: {
+                crafting_interlude_motives: { xmlOutput: false },
+                crafting_interlude_initiatives: { xmlOutput: false },
+                crafting_interlude_draft: { xmlOutput: true, expectedXmlRootTag: CRAFTING_INTERLUDE_XML_ROOT }
+            },
+            resultBuilders: { empty_crafting_interlude: () => '<craftingInterlude/>' },
+            logPrompt: () => '/test/crafting-interlude-empty.log',
+            onDebugCheckpoint: () => assert.fail('No dialogue audit is needed for an empty scene.'),
+            complete: async ({ messages, checkpoint, isFinal }) => {
+                assert.equal(isFinal, false);
+                calls.push(checkpoint.parserName);
+                let aiResponse = 'N/A';
+                if (checkpoint.parserName === 'player_action_npc_thoughts') aiResponse = '<npcThoughts/>';
+                if (checkpoint.parserName === 'crafting_interlude_draft') aiResponse = '<craftingInterlude/>';
+                return { aiResponse, conversationMessages: [...messages, { role: 'assistant', content: aiResponse }], toolInvocations: [] };
+            }
+        }
+    });
+    assert.deepEqual(calls, ['crafting_interlude_motives', 'crafting_interlude_initiatives', 'player_action_npc_thoughts', 'crafting_interlude_draft']);
+    assert.equal(result.aiResponse, '<craftingInterlude/>');
 });
 
 test('craft and salvage submissions refresh before displaying a completed-action interlude failure', async () => {

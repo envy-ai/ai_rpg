@@ -1,37 +1,15 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
 const Thing = require('../Thing.js');
 const Globals = require('../Globals.js');
 const oldConfig = Globals.config;
 const ItemCatalogue = require('../ItemCatalogue.js');
 const ThingMutationService = require('../ThingMutationService.js');
 const CanonicalItemFamilyService = require('../CanonicalItemFamilyService.js');
-const { validateHiddenDiscoveryPair } = require('../HiddenDiscovery.js');
 const rarity = Thing.getAllRarityDefinitions()[0].key;
 
-function routeFor(items, mutationService = new ThingMutationService()) {
-    const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
-    const start = source.indexOf("        app.put('/api/things/:id',");
-    const end = source.indexOf("        app.post('/api/things/:id/separate'", start);
-    assert.ok(start >= 0 && end > start);
-    let handler;
-    const context = { app: { put(_path, fn) { handler = fn; } }, things: items, Thing, ItemCatalogue, CanonicalItemFamilyService,
-        withRewardGameplayOperation: handler => handler,
-        thingMutationService: mutationService, validateHiddenDiscoveryPair,
-        extractThingBooleanFlagsFromPayload: payload => Object.hasOwn(payload, 'isHarvestable') ? { isHarvestable: payload.isHarvestable } : {}, getRegisteredThingPayloadFields: () => [],
-        extractRegisteredThingPayloadFieldValues: () => ({ values: {}, shouldClearSlot: false }),
-        applyRegisteredThingPayloadFieldValues: () => {}, applyThingBooleanFlagsToInstance: (thing, flags) => { if (Object.hasOwn(flags, 'isHarvestable')) thing.isHarvestable = flags.isHarvestable; },
-        shouldGenerateThingImage: () => false, scaleAttributeBonusesForItem: bonuses => bonuses, console };
-    vm.createContext(context); vm.runInContext(source.slice(start, end), context);
-    return async (id, body) => {
-        const result = { status: 200 };
-        await handler({ params: { id }, body }, { status(code) { result.status = code; return this; }, json(data) { result.body = data; return this; } });
-        return result;
-    };
-}
+const { routeFor } = require('./helpers/canonicalThingEditFixture.js');
 
 test.beforeEach(() => { Thing.clear(); ItemCatalogue.clear(); Globals.config = { formulas: { items: { value: 'base_price * (5 + level) / (5 + base_level)' } } }; });
 test.afterEach(() => { Thing.clear(); ItemCatalogue.clear(); Globals.config = oldConfig; });
@@ -75,6 +53,12 @@ test('native PUT rematerializes rarity and level and rejects same-name intrinsic
     assert.equal(thing.description, 'Design 1'); assert.equal(thing.metadata.itemFamilyId, family.id);
     assert.deepEqual(thing.attributeBonuses, [{ attribute: 'strength', bonus: 2 }]);
     assert.equal(thing.metadata.ownerId, 'player');
+    const quantityEdit = await call(thing.id, { count: 0 });
+    assert.equal(quantityEdit.status, 200, quantityEdit.body.error);
+    assert.equal(quantityEdit.body.thing.count, 0);
+    assert.equal(thing.count, 0);
+    assert.equal(thing.metadata.count, 0);
+    assert.equal(thing.metadata.itemFamilyId, family.id);
 });
 
 function observedScenery(overrides = {}) {
@@ -178,6 +162,128 @@ test('PUT edits a singleton canonical tier in place with combined rarity, level 
     const future = CanonicalItemFamilyService.materialize({ family: updated, rarity: tiers[1], absoluteLevel: 3,
         instance: { id: 'future', count: 1, metadata: {} }, scaleBonuses: bonuses => bonuses });
     assert.equal(future.isHarvestable, true); assert.equal(future.metadata.itemFamilyId, family.id);
+});
+
+test('PUT accepts a saved rarity with display casing and still rejects an absent tier atomically', async () => {
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Cased Lantern', minimumRarity: 'uncommon', maximumRarity: 'uncommon', rarities: ['uncommon'],
+        variants: [{ name: 'Cased Lantern', rarity: 'uncommon', itemOrScenery: 'item', description: 'A lamp.', unscaledAttributeBonuses: [] }] }]);
+    const data = CanonicalItemFamilyService.materialize({ family, rarity: 'uncommon', absoluteLevel: 1,
+        instance: { id: 'cased_lantern', count: 1, metadata: { ownerId: 'player' } }, scaleBonuses: bonuses => bonuses });
+    data.rarity = 'Uncommon';
+    const thing = Thing.fromJSON(data), call = routeFor(new Map([[thing.id, thing]]));
+    const unchanged = await call(thing.id, { rarity: 'Uncommon' });
+    assert.equal(unchanged.status, 200, unchanged.body.error);
+    assert.equal(thing.rarity, 'uncommon');
+    assert.equal(thing.metadata.itemFamilyId, family.id);
+    assert.equal(thing.metadata.ownerId, 'player');
+    const edited = await call(thing.id, { rarity: 'Uncommon', isHarvestable: true });
+    assert.equal(edited.status, 200, edited.body.error);
+    assert.equal(thing.rarity, 'uncommon');
+    assert.equal(thing.isHarvestable, true);
+    assert.equal(ItemCatalogue.getFamilyById(family.id).variants[0].isHarvestable, true);
+    const before = thing.toJSON(), catalogueBefore = ItemCatalogue.toJSON();
+    const invalid = await call(thing.id, { rarity: 'rare', isHarvestable: false });
+    assert.equal(invalid.status, 400);
+    assert.match(invalid.body.error, /rarity|tier/i);
+    assert.deepEqual(thing.toJSON(), before);
+    assert.deepEqual(ItemCatalogue.toJSON(), catalogueBefore);
+});
+
+test('PUT preserves raw and scaled bonuses when the full editor resubmits them', async () => {
+    const scale = bonuses => bonuses.map(({ attribute, bonus }) => ({ attribute, bonus: bonus * 3 }));
+    const raw = [{ attribute: 'constitution', bonus: 1 }];
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Scaled Lantern', minimumRarity: 'uncommon', maximumRarity: 'uncommon', rarities: ['uncommon'],
+        variants: [{ name: 'Scaled Lantern', rarity: 'uncommon', itemOrScenery: 'item', description: 'A lamp.', unscaledAttributeBonuses: raw }] }]);
+    const data = CanonicalItemFamilyService.materialize({ family, rarity: 'uncommon', absoluteLevel: 1,
+        instance: { id: 'scaled_lantern', count: 1, metadata: { ownerId: 'player' } }, scaleBonuses: scale });
+    const thing = Thing.fromJSON(data), call = routeFor(new Map([[thing.id, thing]]), new ThingMutationService(), scale);
+    const scaled = [{ attribute: 'constitution', bonus: 3 }];
+    const payload = () => ({ rarity: 'Uncommon', attributeBonuses: scaled,
+        metadata: { ...thing.metadata, attributeBonuses: scaled, unscaledAttributeBonuses: raw } });
+    const unchanged = await call(thing.id, payload());
+    assert.equal(unchanged.status, 200, unchanged.body.error);
+    assert.deepEqual(thing.attributeBonuses, scaled);
+    assert.deepEqual(thing.unscaledAttributeBonuses, raw);
+    const edited = await call(thing.id, { ...payload(), isHarvestable: true });
+    assert.equal(edited.status, 200, edited.body.error);
+    assert.deepEqual(thing.attributeBonuses, scaled);
+    assert.deepEqual(thing.unscaledAttributeBonuses, raw);
+    const variant = ItemCatalogue.getFamilyById(family.id).variants[0];
+    assert.deepEqual(variant.unscaledAttributeBonuses, raw);
+    assert.equal(variant.isHarvestable, true);
+});
+
+test('PUT accepts unset legacy numeric fields while rejecting malformed edits atomically', async () => {
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Legacy Weight', minimumRarity: 'uncommon', maximumRarity: 'uncommon', rarities: ['uncommon'],
+        variants: [{ name: 'Legacy Weight', rarity: 'uncommon', itemOrScenery: 'item', description: 'A lamp.', weight: null, value: null, unscaledAttributeBonuses: [] }] }]);
+    const data = CanonicalItemFamilyService.materialize({ family, rarity: 'uncommon', absoluteLevel: 1,
+        instance: { id: 'legacy_weight', count: 1, metadata: { ownerId: 'player' } }, scaleBonuses: bonuses => bonuses });
+    const thing = Thing.fromJSON(data), call = routeFor(new Map([[thing.id, thing]]));
+    for (const value of [null, '', '   ']) {
+        const response = await call(thing.id, { metadata: { ...thing.metadata, weight: value, value } });
+        assert.equal(response.status, 200, `${JSON.stringify(value)}: ${response.body.error}`);
+        assert.equal(thing.metadata.ownerId, 'player');
+    }
+    for (const field of ['weight', 'value']) {
+        const before = thing.toJSON(), catalogueBefore = ItemCatalogue.toJSON();
+        const response = await call(thing.id, { metadata: { ...thing.metadata, [field]: '12,34' } });
+        assert.equal(response.status, 400, field);
+        assert.match(response.body.error, /weight|value|number/i);
+        assert.deepEqual(thing.toJSON(), before);
+        assert.deepEqual(ItemCatalogue.toJSON(), catalogueBefore);
+    }
+});
+
+test('PUT echoes existing artwork without assignment and applies explicit family artwork changes', async () => {
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Art Fixture', minimumRarity: 'uncommon', maximumRarity: 'uncommon', rarities: ['uncommon'],
+        imageByRarity: { uncommon: 'image_original' }, variants: [{ name: 'Art Fixture', rarity: 'uncommon', itemOrScenery: 'item', description: 'A lamp.', unscaledAttributeBonuses: [] }] }]);
+    const thing = Thing.fromJSON(CanonicalItemFamilyService.materialize({ family, rarity: 'uncommon', absoluteLevel: 1,
+        instance: { id: 'art_fixture', count: 1, imageId: 'image_original', metadata: {} }, scaleBonuses: bonuses => bonuses }));
+    const calls = [];
+    const assign = (item, id, options) => {
+        calls.push({ id, expectedImageId: options.expectedImageId });
+        ItemCatalogue.setFamilyImage(family.id, item.rarity, id, options);
+        item.imageId = id;
+    };
+    const call = routeFor(new Map([[thing.id, thing]]), new ThingMutationService(), bonuses => bonuses,
+        { assertPlacedThingImageTarget: () => {}, assignThingFamilyImage: assign });
+    const echo = await call(thing.id, { imageId: 'image_original', imagePrompt: 'Changed prompt' });
+    assert.equal(echo.status, 200, echo.body.error); assert.equal(calls.length, 0);
+    const replaced = await call(thing.id, { imageId: 'image_replacement' });
+    assert.equal(replaced.status, 200, replaced.body.error);
+    assert.equal(ItemCatalogue.getFamilyById(family.id).imageByRarity.uncommon, 'image_replacement');
+    const cleared = await call(thing.id, { imageId: null });
+    assert.equal(cleared.status, 200, cleared.body.error);
+    assert.equal(ItemCatalogue.getFamilyById(family.id).imageByRarity?.uncommon ?? null, null);
+    assert.deepEqual(calls, [{ id: 'image_replacement', expectedImageId: 'image_original' }, { id: null, expectedImageId: 'image_replacement' }]);
+});
+
+test('production API scope includes native family artwork helpers', () => {
+    const source = require('node:fs').readFileSync(require.resolve('../server.js'), 'utf8');
+    const start = source.indexOf('const apiScope = {');
+    const end = source.indexOf('function defineApiStateProperty', start);
+    assert.ok(start >= 0 && end > start);
+    const scope = source.slice(start, end);
+    for (const name of ['assignThingFamilyImage', 'assertPlacedThingImageTarget', 'getCanonicalFamilyForThing']) {
+        assert.match(scope, new RegExp(`\\b${name}\\s*,`));
+    }
+});
+
+test('PUT changing rarity with echoed old artwork selects target tier artwork', async () => {
+    const [family] = ItemCatalogue.commitFamilies([{ name: 'Tier Art Fixture', minimumRarity: 'uncommon', maximumRarity: 'rare', rarities: ['uncommon', 'rare'],
+        imageByRarity: { uncommon: 'image_low', rare: 'image_high' }, variants: ['uncommon', 'rare'].map(rarityKey => ({
+            name: 'Tier Art Fixture', rarity: rarityKey, itemOrScenery: 'item', description: 'A lamp.', unscaledAttributeBonuses: []
+        })) }]);
+    const thing = Thing.fromJSON(CanonicalItemFamilyService.materialize({ family, rarity: 'uncommon', absoluteLevel: 1,
+        instance: { id: 'tier_art_fixture', count: 1, imageId: 'image_low', metadata: {} }, scaleBonuses: bonuses => bonuses }));
+    let assignments = 0;
+    const call = routeFor(new Map([[thing.id, thing]]), new ThingMutationService(), bonuses => bonuses,
+        { assignThingFamilyImage: () => { assignments++; }, assertPlacedThingImageTarget: () => {} });
+    const result = await call(thing.id, { rarity: 'rare', imageId: 'image_low' });
+    assert.equal(result.status, 200, result.body.error);
+    assert.equal(thing.rarity, 'rare'); assert.equal(thing.imageId, 'image_high');
+    assert.equal(assignments, 0);
+    assert.equal(ItemCatalogue.getFamilyById(family.id).imageByRarity.rare, 'image_high');
 });
 
 test('singleton family and Thing remain unchanged if direct edit commit fails', async () => {

@@ -46,6 +46,13 @@ Recipe shape, kind/ID consistency, optional populated values and actor skill/att
 
 ## Version 2 component recipes
 
+For each buff or debuff, `statusModifierKind` must be `fixed` or `percent`.
+Place that field alongside `statusName` and `statusDescription` under the
+single `recipe` or the particular `components/component` being authored.
+`statusStatName` identifies the stat being changed. `skillName` identifies
+the skill used to scale the technique. The correction message identifies the
+missing status fields together, including their XML locations.
+
 The semantic proposal is `recipe: { components: [{ kind, skillName?, attributeName?, resourceProfileId?, effectId?, statusStatKind?, statusStatName?, statusModifierKind?, statusName?, statusDescription?, damageMode? }, ...] }`. `kind` is `healing`, `damage`, `buff` or `debuff`. Numeric components choose an actor skill and attribute; status components choose an actor skill for resource efficiency, one affected actor skill or attribute, and `fixed` or `percent`. Status name and description are required authored presentation text. The actor-aware resolver fills only singleton eligible selectors and stable omitted effect IDs; duplicate IDs and invalid/ambiguous choices reject. A single status may use the same fields directly under `recipe`, with `kind: buff` or `debuff`. A single healing/damage recipe with an area target also compiles as version 2. All version 2 recipes use `recipeId: standard-components` after resolution. The canonical compiler is `compileComponentsRecipe`.
 
 Every version 2 component retains the full standard healing or damage formula or one full status modifier. A damage component can explicitly select `damageMode: "weapon"`; its saved selection retains that mode and compiles the standard formula as a bonus with multiplier 1. Other damage components remain standalone. Mode changes neither the policy snapshot nor component pricing, and improvements continue to modify the appropriate bonus. Weapon components require the common attack check and target toughness attribute. Default status magnitude is +1 or −1 fixed point, or +5% or −5%, on one skill or attribute for three world minutes. Status effects use `stacking: refresh` and `refreshPolicy: stronger`. Damage and debuff components require a nonautomatic common check. Components inherit that common check and apply to every selected target under native execution semantics. There is no recipe component count cap; each component has a distinct effect ID. Mixed damage and healing therefore both apply to each selected target, rather than targeting separate friend and foe groups.

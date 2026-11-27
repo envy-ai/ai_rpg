@@ -986,6 +986,52 @@ function parsePlayerActionAccompanyingCharacters(response, allowedCharacters = [
     );
 }
 
+function parsePlayerActionNpcThoughts(response) {
+    const { xml, root } = parseStrictXml(response, 'NPC thoughts', parserXmlRoots(parsePlayerActionNpcThoughts));
+    if (root.tagName !== 'npcThoughts') {
+        throw new Error('NPC thoughts must use <npcThoughts> as the document root.');
+    }
+
+    const validateElement = (element, label, allowedChildren) => {
+        if (element.attributes.length) {
+            throw new Error(`${label} does not support XML attributes. Remove them.`);
+        }
+        const unexpected = directChildElements(element).find(child => !allowedChildren.includes(child.tagName));
+        if (unexpected) {
+            const expected = allowedChildren.length
+                ? `Use only ${allowedChildren.map(tag => `<${tag}>`).join(' and ')} children.`
+                : 'Use plain text here.';
+            throw new Error(`${label} does not support <${unexpected.tagName}>. ${expected}`);
+        }
+        if (allowedChildren.length && directTextContent(element)) {
+            throw new Error(`${label} contains text outside its child elements. Put names and thoughts inside their respective fields.`);
+        }
+    };
+
+    validateElement(root, '<npcThoughts>', ['npc']);
+    const value = directChildElements(root).map((npc, index) => {
+        const label = `<npcThoughts> <npc> #${index + 1}`;
+        validateElement(npc, label, ['name', 'thoughts']);
+        const read = (tag) => {
+            const { node, text } = requireSingleDirectChild(npc, tag, label);
+            validateElement(node, `${label} <${tag}>`, []);
+            return text.replace(/\s+/g, ' ');
+        };
+        return { name: read('name'), thoughts: read('thoughts') };
+    });
+    const result = { value, normalizedResponse: xml };
+    if (value.length) {
+        result.debugEntry = {
+            title: 'NPC thoughts audit',
+            content: value.map(({ name, thoughts }) => {
+                const escapedName = name.replace(/[\\*_\x60\[\]]/g, '\\$&');
+                return `- **${escapedName}**\n  - ${thoughts}`;
+            }).join('\n')
+        };
+    }
+    return result;
+}
+
 function parsePlayerActionHiddenContests(response, hiddenContestContext = {}) {
     const { xml, root } = parseStrictXml(response, 'player-action hidden contests', parserXmlRoots(parsePlayerActionHiddenContests));
     if (normalizedTagName(root) !== 'hiddencontests') {
@@ -1191,79 +1237,118 @@ function parseExactXmlRoot(response, expectedRoot, { allowEmptyRoot = false } = 
     return { value: parsed.xml, normalizedResponse: parsed.xml };
 }
 
-function parseNeedBarCharactersResult(response, allowedNeedBarIds = []) {
-    if (
-        !Array.isArray(allowedNeedBarIds)
-        || allowedNeedBarIds.some(id => typeof id !== 'string' || !id.trim())
-    ) {
-        throw new TypeError('Need-bar characters parser requires an array of non-empty need-bar ids.');
+function parseNeedBarChangesResult(response, allowedNeedBarIds = []) {
+    if (!Array.isArray(allowedNeedBarIds)
+        || allowedNeedBarIds.some(id => typeof id !== 'string' || !id.trim())) {
+        throw new TypeError('Need-bar changes parser requires an array of non-empty need-bar IDs.');
     }
 
-    const { xml, root } = parseStrictXml(response, 'need-bar characters result', parserXmlRoots(parseNeedBarCharactersResult));
-    let normalizedXml = xml;
-    let normalizedMagnitudeAlias = false;
-    if (normalizedTagName(root) !== 'characters') {
-        throw new Error('Need-bar characters result must use <characters> as its document root.');
+    const { root } = parseStrictXml(response, 'need-bar changes result', parserXmlRoots(parseNeedBarChangesResult));
+    if (root?.tagName !== 'needBarChanges') {
+        throw new Error('Need-bar changes result must use <needBarChanges> as its document root.');
     }
+
     const issues = new ValidationIssueCollector();
-    issues.capture(() => rejectUnexpectedDirectChildren(root, ['character'], 'Need-bar characters result'));
     const allowedIds = new Map(allowedNeedBarIds.map(id => [id.trim().toLowerCase(), id.trim()]));
-    const seenCharacters = new Set();
-    for (const [characterIndex, characterNode] of directChildrenByTagName(root, 'character').entries()) {
-        const characterLabel = `Need-bar character entry ${characterIndex + 1}`;
-        issues.capture(() => rejectUnexpectedDirectChildren(characterNode, ['name', 'affectedNeedBars'], characterLabel));
-        const characterName = issues.capture(() => requireSingleDirectChild(characterNode, 'name', characterLabel).text);
-        if (characterName !== undefined) {
-            const characterKey = characterName.toLowerCase();
-            if (seenCharacters.has(characterKey)) issues.add(new Error(`${characterLabel} contains duplicate character "${characterName}".`));
-            seenCharacters.add(characterKey);
+    const entries = [];
+    const assertNoAttributes = (node, path) => {
+        if (node.attributes.length) {
+            throw new Error(path + ' cannot have XML attributes. Use child elements and plain text values.');
         }
-        const affected = issues.capture(() => requireSingleDirectChild(characterNode, 'affectedNeedBars', characterLabel, { allowEmpty: true }));
-        if (!affected) continue;
-        issues.capture(() => rejectUnexpectedDirectChildren(affected.node, ['needBar'], characterLabel));
-        const needBarNodes = directChildrenByTagName(affected.node, 'needBar');
-        if (!needBarNodes.length) issues.add(new Error(`${characterLabel} must contain at least one affected <needBar>.`));
-        const seenNeedBars = new Set();
-        for (const [barIndex, needBarNode] of needBarNodes.entries()) {
-            const label = `${characterLabel} need-bar entry ${barIndex + 1}`;
-            issues.capture(() => rejectUnexpectedDirectChildren(needBarNode, ['id', 'changeDirection', 'change', 'reason'], label));
-            const id = issues.capture(() => requireSingleDirectChild(needBarNode, 'id', label).text);
-            if (id !== undefined) {
-                const idKey = id.toLowerCase();
-                if (seenNeedBars.has(idKey)) issues.add(new Error(`${label} contains duplicate need bar "${id}".`));
-                seenNeedBars.add(idKey);
-                if (allowedIds.size && !allowedIds.has(idKey)) issues.add(new Error(`${label} contains unknown need-bar id "${id}".`));
+    };
+    const checkContainer = (node, path, tagNames) => {
+        issues.capture(() => assertNoAttributes(node, path));
+        if (directTextContent(node)) {
+            issues.add(new Error(path + ' cannot contain text outside its child elements.'));
+        }
+        for (const child of directChildElements(node)) {
+            if (!tagNames.includes(child.tagName)) {
+                issues.add(new Error(path + ' contains unexpected direct child <' + child.tagName
+                    + '>. Use only ' + tagNames.map(tag => '<' + tag + '>').join(', ') + '.'));
             }
-            const direction = issues.capture(() => {
-                const value = requireSingleDirectChild(needBarNode, 'changeDirection', label).text.toLowerCase();
-                if (!['increase', 'decrease'].includes(value)) throw new Error(`${label} <changeDirection> must be exactly increase or decrease.`);
-                return value;
-            });
-            const magnitudeField = issues.capture(() => requireSingleDirectChild(needBarNode, 'change', label));
-            const magnitude = magnitudeField && issues.capture(() => {
-                const value = magnitudeField.text.toLowerCase();
-                const canonical = value === 'fill' ? 'full' : (value === 'drain' ? 'empty' : value);
-                if (!['small', 'medium', 'large', 'all', 'full', 'empty'].includes(canonical)) {
-                    throw new Error(`${label} <change> must be exactly small, medium, large, all, full/fill, or empty/drain.`);
+        }
+    };
+    const readText = (node, tag, path) => {
+        const field = requireSingleDirectChild(node, tag, path);
+        const fieldPath = path + ' <' + tag + '>';
+        assertNoAttributes(field.node, fieldPath);
+        rejectNestedElements(field.node, fieldPath);
+        return field;
+    };
+
+    checkContainer(root, '<needBarChanges>', ['needBarChange']);
+    for (const [index, changeNode] of directChildrenByTagName(root, 'needBarChange').entries()) {
+        if (issues.full) break;
+        const path = 'Need-bar change entry ' + (index + 1);
+        checkContainer(changeNode, path, ['id', 'changeDirection', 'change', 'reason', 'characters']);
+
+        const bar = issues.capture(() => {
+            const field = readText(changeNode, 'id', path);
+            const canonical = allowedIds.get(field.text.toLowerCase());
+            if (allowedIds.size && !canonical) {
+                throw new Error(path + ' <id> contains unknown need-bar id ' + JSON.stringify(field.text)
+                    + '. Choose a configured ID: ' + [...allowedIds.values()].join(', ') + '.');
+            }
+            if (canonical && canonical !== field.text) field.node.textContent = canonical;
+            return canonical || field.text;
+        });
+        const direction = issues.capture(() => {
+            const field = readText(changeNode, 'changeDirection', path);
+            const canonical = field.text.toLowerCase();
+            if (!['increase', 'decrease'].includes(canonical)) {
+                throw new Error(path + ' <changeDirection> must be increase or decrease.');
+            }
+            if (canonical !== field.text) field.node.textContent = canonical;
+            return canonical;
+        });
+        const magnitude = issues.capture(() => {
+            const field = readText(changeNode, 'change', path);
+            const text = field.text.toLowerCase();
+            const canonical = text === 'fill' ? 'full' : text === 'drain' ? 'empty' : text;
+            if (!['small', 'medium', 'large', 'all', 'full', 'empty'].includes(canonical)) {
+                throw new Error(path + ' <change> must be small, medium, large, all, full/fill, or empty/drain.');
+            }
+            if (canonical !== field.text) field.node.textContent = canonical;
+            return canonical;
+        });
+        if (direction && ((magnitude === 'full' && direction !== 'increase')
+            || (magnitude === 'empty' && direction !== 'decrease'))) {
+            issues.add(new Error(path + ' <change>' + magnitude + '</change> requires <changeDirection>'
+                + (magnitude === 'full' ? 'increase' : 'decrease') + '</changeDirection>.'));
+        }
+        const reason = issues.capture(() => {
+            const { text } = readText(changeNode, 'reason', path);
+            return text.toLowerCase() === 'n/a' ? null : text;
+        });
+        const characters = issues.capture(() => requireSingleDirectChild(changeNode, 'characters', path, { allowEmpty: true }));
+        if (!characters) continue;
+        const characterPath = path + ' <characters>';
+        checkContainer(characters.node, characterPath, ['character']);
+        const characterNodes = directChildrenByTagName(characters.node, 'character');
+        if (!characterNodes.length) issues.add(new Error(characterPath + ' requires at least one <character> with its exact name.'));
+        const seenCharacters = new Set();
+        for (const [characterIndex, node] of characterNodes.entries()) {
+            issues.capture(() => {
+                const label = characterPath + ' <character> ' + (characterIndex + 1);
+                assertNoAttributes(node, label);
+                rejectNestedElements(node, label);
+                const character = node.textContent.trim();
+                if (!character) throw new Error(label + ' is empty. Supply the exact character name.');
+                const key = character.toLowerCase();
+                if (seenCharacters.has(key)) {
+                    throw new Error(label + ' contains duplicate character ' + JSON.stringify(character)
+                        + '. List each character only once in this change.');
                 }
-                return canonical;
+                seenCharacters.add(key);
+                if (bar && direction && magnitude && reason !== undefined) {
+                    entries.push({ character, bar, direction, magnitude, reason });
+                }
             });
-            if (direction !== undefined && magnitude !== undefined && ((magnitude === 'full' && direction !== 'increase') || (magnitude === 'empty' && direction !== 'decrease'))) {
-                issues.add(new Error(`${label} <change>${magnitude}</change> requires <changeDirection>${magnitude === 'full' ? 'increase' : 'decrease'}</changeDirection>.`));
-            }
-            if (magnitude !== undefined && magnitude !== magnitudeField.text.toLowerCase()) {
-                magnitudeField.node.textContent = magnitude;
-                normalizedMagnitudeAlias = true;
-            }
-            issues.capture(() => requireSingleDirectChild(needBarNode, 'reason', label));
         }
     }
     issues.throwIfAny();
-
-    if (normalizedMagnitudeAlias) {
-        normalizedXml = root.toString();
-    }
-    return { value: normalizedXml, normalizedResponse: normalizedXml };
+    const normalizedXml = root.toString();
+    return { value: normalizedXml, normalizedResponse: normalizedXml, entries };
 }
 
 function parseRevisionDecision(response) {
@@ -2379,8 +2464,9 @@ for (const [parser, roots] of [
     [parseSceneSummaryBoundaries, 'sceneBoundaries'],
     [parseSceneSummaryEntry, 'scene'],
     [parsePlayerActionDestinationDecision, ['playerDestination']],
+    [parsePlayerActionNpcThoughts, 'npcThoughts'],
     [parsePlayerActionHiddenContests, 'hiddenContests'],
-    [parseNeedBarCharactersResult, 'characters'],
+    [parseNeedBarChangesResult, 'needBarChanges'],
     [parseRevisionDecision, 'revisionDecision'],
     [parseAllowedCharacterSelection, 'selectedCharacters'],
     [parseNarrativeScope, 'narrativeScope'],
@@ -2430,7 +2516,7 @@ module.exports = {
     parseExactXmlRoot,
     parseGameIntroResult,
     parseLocationModificationNarrativeResult,
-    parseNeedBarCharactersResult,
+    parseNeedBarChangesResult,
     parseNarrativeScope,
     parseOutcomeAcknowledgement,
     parsePlayerActionDestination,
@@ -2442,6 +2528,7 @@ module.exports = {
     parsePlayerActionTimePassedDuration,
     parsePlayerActionAccompanyingCharacters,
     parsePlayerActionHiddenContests,
+    parsePlayerActionNpcThoughts,
     parsePlayerActionHiddenNotes,
     parsePlayerActionDestinationNameOrNa,
     parsePlayerActionMovement,

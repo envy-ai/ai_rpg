@@ -94,3 +94,29 @@ test('partial references relax only direct fields without mutating the reference
     assert.throws(() => compileXmlGenerationSchema('<root><item partial="true"/></root>'), /partial.*ref|ref.*partial/i);
     assert.throws(() => compileXmlGenerationSchema('<root><item ref="item.schema.xml" partial="invalid"/></root>', { resolveReference: () => item }), /partial/i);
 });
+
+test('conditional requirements validate references and schema declarations', () => {
+    const { XmlClosingTagGuard } = require('../XmlClosingTagGuard.js');
+    const item = compileXmlGenerationSchema('<item><kind optional="true"/><value optional="true"/><requires when="kind" equals="buff" children="value"/></item>');
+    const make = partial => compileXmlGenerationSchema(`<root><item ref="item.schema.xml" partial="${partial}"/></root>`, { resolveReference: () => item });
+    const xml = '<root><item><kind>buff</kind></item></root>';
+    assert.ok(new XmlClosingTagGuard({ schema: make(false) }).inspect(xml));
+    assert.equal(new XmlClosingTagGuard({ schema: make(true) }).inspect(xml), null);
+    assert.ok(new XmlClosingTagGuard({ schema: item }).inspect('<item><kind>buff</kind></item>'));
+    for (const source of [
+        '<item><value optional="true"/><requires when="missing" equals="buff" children="value"/></item>',
+        '<item><kind optional="true"/><requires when="kind" equals="buff" children="missing"/></item>'
+    ]) assert.throws(() => compileXmlGenerationSchema(source), /not a singleton text child|undeclared/);
+});
+
+test('conditional selectors handle incremental text, XML text forms and rewinds', () => {
+    const { XmlClosingTagGuard } = require('../XmlClosingTagGuard.js');
+    const schema = compileXmlGenerationSchema('<root><kind optional="true"/><value optional="true"/><requires when="kind" equals="buff" children="value"/></root>');
+    for (const selector of ['buff', 'b&#117;ff', '<![CDATA[buff]]>', 'bu<!-- split -->ff']) {
+        const xml = `<root><kind>${selector}</kind></root>`;
+        const scanner = new XmlClosingTagGuard({ schema });
+        for (let end = 1; end < xml.indexOf('</root>'); end++) assert.equal(scanner.inspect(xml.slice(0, end)), null);
+        assert.match(scanner.inspect(xml).message, /value/);
+        assert.equal(scanner.inspect('<root><kind>damage</kind></root>'), null, 'a rewind clears the previously selected branch');
+    }
+});

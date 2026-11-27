@@ -34,7 +34,8 @@ test('shared eligible-turn counter independently schedules normal and faction in
 
 test('legacy or reset faction state is empty and state snapshots are isolated', () => {
     assert.deepEqual(normalizeFactionHousekeepingState(), {
-        factionPlans: [], lastReviewedTurnId: null, lastReviewedTurnTimestamp: null
+        factionPlans: [], reviewedFactionIds: [], consumedStandingEvidence: {},
+        lastReviewedTurnId: null, lastReviewedTurnTimestamp: null
     });
     const saved = Globals.getFactionHousekeepingState();
     try {
@@ -45,6 +46,21 @@ test('legacy or reset faction state is empty and state snapshots are isolated', 
         Globals.setFactionHousekeepingState(null);
         assert.deepEqual(Globals.getFactionHousekeepingState(), normalizeFactionHousekeepingState());
     } finally { Globals.setFactionHousekeepingState(saved); }
+});
+
+test('saved activities, review markers and standing evidence are isolated and validated', () => {
+    const activity = { id: 'faction_trigger_1', condition: 'The market opens', closingCondition: 'The buyer closes', role: 'Ally', plan: 'Visit the market', nextSteps: ['Find the buyer'], awarenessConstraints: 'Await public context' };
+    const state = normalizeFactionHousekeepingState({
+        factionPlans: [{ factionRef: 'faction_1', activities: [activity] }],
+        reviewedFactionIds: ['faction_1'],
+        consumedStandingEvidence: { faction_1: [{ reference: 'passage_1', turnId: 'turn_1' }] },
+        lastReviewedTurnId: 'turn_1'
+    });
+    activity.nextSteps.push('mutated');
+    assert.deepEqual(state.factionPlans[0].activities[0].nextSteps, ['Find the buyer']);
+    assert.deepEqual(state.reviewedFactionIds, ['faction_1']);
+    assert.deepEqual(state.consumedStandingEvidence.faction_1, [{ reference: 'passage_1', turnId: 'turn_1' }]);
+    assert.throws(() => normalizeFactionHousekeepingState({ factionPlans: [{ factionRef: 'faction_1', activities: [{ id: 'faction_trigger_1', condition: 'Market opens', plan: 'Visit' }] }] }), /role|activity|fields/i);
 });
 
 test('saved plans retain their content, reject draft IDs, and do not share nested arrays', () => {
@@ -65,14 +81,15 @@ function factionFixture() {
     const b = new Faction({ id: 'faction_test_b', name: 'Test B' });
     const factions = new Map([[a.id, a], [b.id, b]]);
     const cleanup = () => { for (const id of factions.keys()) Faction.delete(id); };
-    const plan = ref => ({ factionRef: ref, role: 'Ally', plan: 'Guard the road', awarenessConstraints: 'Private', nextSteps: ['Send a scout'] });
-    const proposal = { newFactions: [{ localRef: 'draft:new', name: 'Test C', concept: 'Road wardens' }], factionPlans: [plan(a.id), plan('draft:new')] };
+    const activity = ref => ({ factionRef: ref, basis: { factionRef: a.id }, condition: 'The road opens', role: 'Ally', plan: 'Guard the road', awarenessConstraints: 'Private', nextSteps: ['Send a scout'] });
+    const proposal = { newFactions: [{ localRef: 'draft:new', name: 'Test C', concept: 'Road wardens', basis: { factionRef: a.id } }], dispositions: [], activities: [activity(a.id), activity('draft:new')] };
+    const commitScope = { previousState: normalizeFactionHousekeepingState(), scope: { firstReviewFactionIds: [a.id], triggers: [], standingSources: [], hasWork: true }, reviewedBatchTurnIds: [] };
     const generator = async ({ existingFactions }) => {
         existingFactions[0].relations.faction_draft = { status: 'allied', notes: 'Shared patrols' };
         existingFactions[0].relations.faction_test_b = { status: 'hostile', notes: 'Must not replace' };
         return [{ id: 'faction_draft', name: 'Test C', relations: { faction_test_b: { status: 'rival', notes: 'Competing patrols' } } }];
     };
-    return { a, b, factions, cleanup, proposal, generator };
+    return { a, b, factions, cleanup, proposal, generator, commitScope };
 }
 
 test('staged generation commits only sparse new-faction edges and resolves plan references', async () => {
@@ -82,7 +99,7 @@ test('staged generation commits only sparse new-faction edges and resolves plan 
         assert.equal(f.factions.size, 2);
         assert.equal(f.a.getRelation('faction_draft'), null);
         let state;
-        const result = commitFactionHousekeepingProposal({ staged, factions: f.factions, boundary: { lastReviewedTurnId: null, lastReviewedTurnTimestamp: null }, setState: value => { state = value; } });
+        const result = commitFactionHousekeepingProposal({ staged, factions: f.factions, ...f.commitScope, boundary: { lastReviewedTurnId: null, lastReviewedTurnTimestamp: null }, setState: value => { state = value; } });
         const created = result.createdFactions[0];
         assert.equal(state.factionPlans[1].factionRef, created.id);
         assert.equal(state.factionPlans[0].factionRef, f.a.id);
@@ -104,8 +121,8 @@ test('authoring failure, commit failure, or cancelled world cannot partially app
         assert.equal(f.factions.size, 2);
         assert.equal(f.a.getRelation('bad'), null);
         const staged = await stageFactionHousekeepingProposal({ proposal: f.proposal, factions: f.factions, generateFactionsList: f.generator });
-        assert.throws(() => commitFactionHousekeepingProposal({ staged, factions: f.factions, boundary: {}, assertCurrent: () => { throw new Error('world changed'); } }), /world changed/);
-        assert.throws(() => commitFactionHousekeepingProposal({ staged, factions: f.factions, boundary: {}, setState: () => { throw new Error('save failed'); } }), /save failed/);
+        assert.throws(() => commitFactionHousekeepingProposal({ staged, factions: f.factions, ...f.commitScope, boundary: {}, assertCurrent: () => { throw new Error('world changed'); } }), /world changed/);
+        assert.throws(() => commitFactionHousekeepingProposal({ staged, factions: f.factions, ...f.commitScope, boundary: {}, setState: () => { throw new Error('save failed'); } }), /save failed/);
         assert.equal(f.factions.size, 2);
         assert.deepEqual(f.a.getRelation(f.b.id), { status: 'neutral', notes: 'Existing tie' });
         assert.equal(f.a.relations.size, 1);
@@ -113,9 +130,28 @@ test('authoring failure, commit failure, or cancelled world cannot partially app
     } finally { f.cleanup(); }
 });
 
+test('simultaneous standing triggers are scoped by faction and preserve sibling activities', async () => {
+    const f = factionFixture();
+    const original = Globals.getFactionHousekeepingState();
+    try {
+        const sibling = new Faction({ id: 'faction_test_sibling', name: 'Sibling' });
+        f.factions.set(sibling.id, sibling);
+        const existing = { id: 'faction_trigger_91', condition: 'The buyer arrives', role: 'Ally', plan: 'Meet buyer', nextSteps: ['Wait'], awarenessConstraints: 'Public' };
+        const previousState = normalizeFactionHousekeepingState({ factionPlans: [{ factionRef: sibling.id, activities: [existing] }], reviewedFactionIds: [f.a.id, f.b.id, sibling.id] });
+        Globals.setFactionHousekeepingState(previousState);
+        const proposal = { newFactions: [], activities: [], dispositions: [f.a.id, f.b.id].map(factionRef => ({ factionRef, triggerId: 'standing', disposition: 'close' })) };
+        const scope = { firstReviewFactionIds: [], triggers: [f.a.id, f.b.id].map(factionRef => ({ factionRef, triggerId: 'standing', status: 'activated', standing: true })), standingSources: [], hasWork: true };
+        const staged = await stageFactionHousekeepingProposal({ proposal, factions: f.factions, generateFactionsList: f.generator });
+        let state;
+        commitFactionHousekeepingProposal({ staged, factions: f.factions, previousState, scope, reviewedBatchTurnIds: [], boundary: {}, setState: value => { state = value; } });
+        assert.deepEqual(state.factionPlans, previousState.factionPlans);
+        assert.deepEqual(state.reviewedFactionIds, [f.a.id, f.b.id, sibling.id]);
+    } finally { Globals.setFactionHousekeepingState(original); f.cleanup(); }
+});
+
 test('prior saved plans enter context as tentative intentions rather than events', () => {
     const plan = { factionRef: 'faction_1', role: 'Ally', plan: 'Guard <bridge> & road', awarenessConstraints: 'Private', nextSteps: ['Send a scout'] };
-    const { context } = buildFactionHousekeepingContext({ baseContext: {}, factions: new Map(), chatHistory: [], previousState: { factionPlans: [plan] } });
+    const { context } = buildFactionHousekeepingContext({ baseContext: {}, factions: new Map([['faction_1', { id: 'faction_1', name: 'Bridge Wardens' }]]), chatHistory: [], previousState: { factionPlans: [plan] } });
     assert.equal(context.pendingDevelopments[0].commitment, 'tentative');
     assert.match(context.pendingDevelopments[0].description, /not evidence that an action happened/);
     assert.match(context.pendingDevelopments[0].description, /Guard <bridge> & road/);
@@ -152,14 +188,13 @@ test('suppressed and recursive checks do not advance cadence, and maintenance er
     }
 });
 
-test('standard and TinyBrain runtime routes use mocked tool-free completions and replace reviewed plans', async () => {
+test('standard and TinyBrain routes perform first review then stop at an inactive standing gate', async () => {
     const nunjucks = require('nunjucks');
     const path = require('node:path');
     const Utils = require('../Utils.js');
     const { TinyBrainPromptExtension } = require('../TinyBrainPromptRunner.js');
     const { FACTION_HOUSEKEEPING_SECTIONS } = require('../FactionHousekeepingPrompt.js');
     const { runFactionHousekeeping } = require('../FactionHousekeepingService.js');
-    const LLMClient = require('../LLMClient.js');
     const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts'), { noCache: true }), { autoescape: false, throwOnUndefined: true });
     env.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
     const parse = xml => {
@@ -167,36 +202,36 @@ test('standard and TinyBrain runtime routes use mocked tool-free completions and
         return { systemPrompt: doc.getElementsByTagName('systemPrompt')[0].textContent.trim(), generationPrompt: doc.getElementsByTagName('generationPrompt')[0].textContent };
     };
     const original = Globals.getFactionHousekeepingState();
-    const originalScope = LLMClient.withXmlOutputScope;
-    const scopes = [];
-    LLMClient.withXmlOutputScope = (options, callback) => { scopes.push(options); return originalScope.call(LLMClient, options, callback); };
-    const old = { factionRef: 'faction_1', role: 'ally', plan: 'Protect <bridge> & road', awarenessConstraints: 'private', nextSteps: ['wait'] };
-    const final = '<factionHousekeepingProposal><newFactions/><factionPlans/></factionHousekeepingProposal>';
+    const faction = new Faction({ id: 'faction_test_gate', name: 'Gate Wardens' });
+    const factions = new Map([[faction.id, faction]]);
+    const gate = triggers => `<factionHousekeepingGate><factions><faction><factionRef>${faction.id}</factionRef><evidence>No new involvement is established.</evidence><triggers>${triggers}</triggers></faction></factions></factionHousekeepingGate>`;
+    const final = '<factionHousekeepingProposal><newFactions/><triggerDispositions/><activities/></factionHousekeepingProposal>';
     try {
         for (const tinybrain of [false, true]) {
-            Globals.setFactionHousekeepingState({ factionPlans: [old] });
+            Globals.setFactionHousekeepingState(null);
             let count = 0;
-            const result = await runFactionHousekeeping({
-                promptEnv: env, parseXMLTemplate: parse, config: { ai: { tinybrain } }, factions: new Map(), chatHistory: [], baseContext: {}, currentPlayer: null, interval: 4,
+            const run = async (responses) => runFactionHousekeeping({
+                promptEnv: env, parseXMLTemplate: parse, config: { ai: { tinybrain } }, factions, chatHistory: [], baseContext: {}, currentPlayer: null, interval: 4,
                 generateFactionsList: async () => { throw new Error('No faction generation expected'); },
                 complete: async options => {
                     assert.equal(options.allowToolCalls, false);
                     assert.deepEqual(options.additionalPayload.tools, []);
-                    if (tinybrain) {
-                        assert.ok(options.queueReservation, 'staged completion must reuse the prompt queue reservation');
-                        assert.deepEqual(scopes.at(-1).expectedXmlRootTags, [FACTION_HOUSEKEEPING_SECTIONS[count] || 'factionHousekeepingProposal']);
-                    } else assert.equal(options.expectedXmlRootTag, 'factionHousekeepingProposal');
-                    if (count === 0) assert.match(options.messages[1].content, /Protect &lt;bridge&gt; &amp; road/);
-                    const name = FACTION_HOUSEKEEPING_SECTIONS[count++];
-                    return tinybrain && name ? `<${name}><assessment>No development.</assessment><entries/></${name}>` : final;
+                    if (tinybrain) assert.ok(options.queueReservation);
+                    assert.ok(count < responses.length, 'unexpected completion');
+                    return responses[count++];
                 },
                 logPrompt: () => path.join(__dirname, '..', 'tmp', 'faction-housekeeping-mocked.log')
             });
-            assert.equal(count, tinybrain ? 10 : 1);
-            assert.equal(result.response, final);
-            assert.deepEqual(Globals.getFactionHousekeepingState().factionPlans, []);
+            const sections = FACTION_HOUSEKEEPING_SECTIONS.map(name => `<${name}><assessment>No development.</assessment><entries/></${name}>`);
+            const outOfScope = '<factionHousekeepingProposal><activities><activity><factionRef>faction_other</factionRef><basis><factionRef>faction_other</factionRef></basis><condition>Arrive</condition></activity></activities></factionHousekeepingProposal>';
+            await run(['<factionHousekeepingGate><factions/></factionHousekeepingGate>', gate(''), ...(tinybrain ? sections : []), outOfScope, final]);
+            assert.equal(count, tinybrain ? 13 : 4, 'invalid gate and synthesis retry at their respective stages');
+            assert.deepEqual(Globals.getFactionHousekeepingState().reviewedFactionIds, [faction.id]);
+            count = 0;
+            await run([gate('<trigger><triggerId>standing</triggerId><status>not activated</status></trigger>')]);
+            assert.equal(count, 1);
         }
-    } finally { Globals.setFactionHousekeepingState(original); LLMClient.withXmlOutputScope = originalScope; }
+    } finally { Globals.setFactionHousekeepingState(original); Faction.delete(faction.id); }
 });
 
 test('serialized metadata restores plans and legacy saves clear previous world state', () => {
@@ -209,7 +244,7 @@ test('serialized metadata restores plans and legacy saves clear previous world s
         Globals.worldTime = { dayIndex: 0, timeMinutes: 480 };
         Globals.calendarDefinition = Globals.generateCalendarDefinition({ settingName: 'Test Setting' });
         Globals.setFactionHousekeepingState({ factionPlans: [plan], lastReviewedTurnId: 'turn_5' });
-        const serialized = Utils.serializeGameState({ currentPlayer: { id: 'player_1', name: 'Tester', level: 3 }, gameLocations: new Map(), gameLocationExits: new Map(), regions: new Map(), chatHistory: [], generatedImages: new Map(), things: new Map(), players: new Map(), skills: new Map(), factions: new Map(), currentSetting: null, pendingRegionStubs: new Map() });
+        const serialized = Utils.serializeGameState({ currentPlayer: { id: 'player_1', name: 'Tester', level: 3 }, gameLocations: new Map(), gameLocationExits: new Map(), regions: new Map(), chatHistory: [], generatedImages: new Map(), things: new Map(), players: new Map(), skills: new Map(), factions: new Map([['faction_1', new Faction({ id: 'faction_1', name: 'Wardens', register: false })]]), currentSetting: null, pendingRegionStubs: new Map() });
         assert.deepEqual(serialized.metadata.factionHousekeepingState.factionPlans, [plan]);
         const hydrationContext = () => ({ gameLocations: new Map(), gameLocationExits: new Map(), regions: new Map(), chatHistoryRef: [], generatedImages: new Map(), things: new Map(), players: new Map(), skills: new Map(), factions: new Map(), jobQueue: [], imageJobs: new Map(), pendingLocationImages: new Map(), npcGenerationPromises: new Map(), pendingRegionStubs: new Map() });
         Globals.setFactionHousekeepingState(null);
@@ -244,6 +279,7 @@ test('real event checks schedule independent faction cadence, excluding recursiv
         Events.setFactionHousekeepingPromptRunner(async () => calls.push(['faction', turn]));
         for (turn = 1; turn <= 11; turn++) {
             await Events.runEventChecks({ textToCheck: 'Coins appear.', suppressNeedBarEventChecks: true });
+            await Events.runEventChecks({ textToCheck: 'NPC responds.', isNpcTurn: true, suppressNeedBarEventChecks: true });
             if (turn === 3) {
                 await Events.runEventChecks({ textToCheck: 'Followup.', suppressNeedBarEventChecks: true, _depth: 1 });
                 await Events.runEventChecks({ textToCheck: 'Replay or split pass.', suppressNeedBarEventChecks: true, suppressHousekeeping: true });
@@ -288,7 +324,7 @@ test('commit tolerates unrelated artwork changes while rejecting a changed facti
     try {
         const staged = await stageFactionHousekeepingProposal({ proposal: f.proposal, factions: f.factions, generateFactionsList: f.generator });
         f.a.imagePrompt = 'Updated art';
-        const result = commitFactionHousekeepingProposal({ staged, factions: f.factions, boundary: {}, setState: () => {} });
+        const result = commitFactionHousekeepingProposal({ staged, factions: f.factions, ...f.commitScope, boundary: {}, setState: () => {} });
         assert.equal(f.a.imagePrompt, 'Updated art');
         assert.equal(result.createdFactions.length, 1);
     } finally { f.cleanup(); }
@@ -296,14 +332,14 @@ test('commit tolerates unrelated artwork changes while rejecting a changed facti
     try {
         const staged = await stageFactionHousekeepingProposal({ proposal: other.proposal, factions: other.factions, generateFactionsList: other.generator });
         other.a.description = 'Changed identity';
-        assert.throws(() => commitFactionHousekeepingProposal({ staged, factions: other.factions, boundary: {}, setState: () => {} }), /roster changed/);
+        assert.throws(() => commitFactionHousekeepingProposal({ staged, factions: other.factions, ...other.commitScope, boundary: {}, setState: () => {} }), /roster changed/);
         assert.equal(other.factions.size, 2);
     } finally { other.cleanup(); }
 });
 
 test('context retains current settled events and distinguishes scheduled commitments from tentative plans', () => {
     const plan = { factionRef: 'faction_1', role: 'ally', plan: 'Send help', awarenessConstraints: 'private', nextSteps: ['prepare'] };
-    const { context } = buildFactionHousekeepingContext({ baseContext: {}, factions: new Map(), chatHistory: [], previousState: { factionPlans: [plan] }, actionText: 'Search the bridge', textToCheck: 'The bridge shakes.', currentEventText: 'The bridge collapsed.', scheduledEvents: [{ id: 'event_1', status: 'pending', event: 'Repair crew arrives', targetWorldMinute: 100 }, { id: 'event_2', status: 'completed', event: 'Old event' }] });
+    const { context } = buildFactionHousekeepingContext({ baseContext: {}, factions: new Map([['faction_1', { id: 'faction_1', name: 'Bridge Wardens' }]]), chatHistory: [], previousState: { factionPlans: [plan] }, actionText: 'Search the bridge', textToCheck: 'The bridge shakes.', currentEventText: 'The bridge collapsed.', scheduledEvents: [{ id: 'event_1', status: 'pending', event: 'Repair crew arrives', targetWorldMinute: 100 }, { id: 'event_2', status: 'completed', event: 'Old event' }] });
     assert.match(context.currentSituation, /Search the bridge/);
     assert.match(context.currentSituation, /bridge collapsed/);
     assert.deepEqual(context.pendingDevelopments.map(item => [item.reference, item.commitment]), [['faction_1', 'tentative'], ['event_1', 'committed']]);
@@ -380,6 +416,18 @@ test('deferred current turn supplements remain visible without moving the backlo
     assert.match(combined, /Settled current event/);
     assert.doesNotMatch(combined, /Public passage 12\./);
     assert.match(combined, /Private fact 20\./);
+});
+
+test('standing evidence receipt suppresses alternate references from the same deferred turn until caught up', () => {
+    const history = factionHistory(20);
+    history.push({ id: 'passage_20_alt', role: 'assistant', type: 'npc-action', content: 'Another account of that turn.' });
+    const faction = { id: 'faction_1', name: 'Wardens' };
+    const previousState = { factionPlans: [], reviewedFactionIds: [faction.id], consumedStandingEvidence: { [faction.id]: [{ reference: 'passage_20', turnId: 'turn_20' }] }, lastReviewedTurnId: 'turn_11' };
+    const result = factionContext(history, { factions: new Map([[faction.id, faction]]), previousState, currentTurnId: 'turn_20', currentEventText: 'A new event on the same turn.' });
+    const consumed = result.context.reviewFactions[0].consumedStandingEvidence;
+    assert.ok(consumed.includes('passage_20'));
+    assert.ok(consumed.includes('passage_20_alt'));
+    assert.equal(result.boundary.lastReviewedTurnId, 'turn_20');
 });
 
 test('saved citations preserve only explicitly referenced older public passages and history prose is not duplicated', () => {

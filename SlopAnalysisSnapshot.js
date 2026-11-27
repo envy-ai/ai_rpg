@@ -54,7 +54,7 @@ function countBoundaryNgramOccurrences(historyTokens, currentTokens, ngramTokens
     return count;
 }
 
-function prepareSlopHistorySnapshot({ historySegments, npcNameStopwords, ngramEntries }) {
+function prepareSlopHistorySnapshot({ historySegments, npcNameStopwords, ngramEntries, includeNgrams = true }) {
     if (!Array.isArray(historySegments) || historySegments.some(segment => typeof segment !== 'string')) {
         throw new TypeError('Slop history snapshot requires string history segments.');
     }
@@ -72,11 +72,15 @@ function prepareSlopHistorySnapshot({ historySegments, npcNameStopwords, ngramEn
     const wordCounts = new Map();
     for (const token of wordTokens) wordCounts.set(token, (wordCounts.get(token) || 0) + 1);
     const stopwordSet = new Set(npcNameStopwords);
-    const ngramTokens = Utils.normalizeKgramTokens(historyText, { npcNameStopwords: stopwordSet });
+    const ngramTokens = includeNgrams
+        ? Utils.normalizeKgramTokens(historyText, { npcNameStopwords: stopwordSet })
+        : [];
     const ngramCounts = new Map();
-    for (const entry of ngramEntries) {
-        ngramCounts.set(entry.normalizedNgram,
-            countNormalizedNgramOccurrences(ngramTokens, entry.normalizedTokens));
+    if (includeNgrams) {
+        for (const entry of ngramEntries) {
+            ngramCounts.set(entry.normalizedNgram,
+                countNormalizedNgramOccurrences(ngramTokens, entry.normalizedTokens));
+        }
     }
     return {
         historyText,
@@ -90,17 +94,18 @@ function prepareSlopHistorySnapshot({ historySegments, npcNameStopwords, ngramEn
 }
 
 class LiveSlopDraftAccumulator {
-    constructor({ npcNameStopwords, ngramEntries }) {
+    constructor({ npcNameStopwords, ngramEntries, includeNgrams = true }) {
         if (!(npcNameStopwords instanceof Set) || !Array.isArray(ngramEntries)) {
             throw new TypeError('Live slop draft accumulation requires NPC-name stopwords and ngram entries.');
         }
         this.npcNameStopwords = npcNameStopwords;
-        this.ngramEntries = ngramEntries;
+        this.includeNgrams = includeNgrams;
+        this.ngramEntries = includeNgrams ? ngramEntries : [];
         this.prose = '';
         this.wordCounts = new Map();
         this.wordTotal = 0;
         this.ngramTokens = [];
-        this.ngramCounts = new Map(ngramEntries.map(entry => [entry.normalizedNgram, 0]));
+        this.ngramCounts = new Map(this.ngramEntries.map(entry => [entry.normalizedNgram, 0]));
     }
 
     update(prose) {
@@ -117,19 +122,21 @@ class LiveSlopDraftAccumulator {
             const words = tokenizeSlopText(prose);
             this.wordTotal = words.length;
             for (const token of words) this.wordCounts.set(token, (this.wordCounts.get(token) || 0) + 1);
-            this.ngramTokens = Utils.normalizeKgramTokens(prose, { npcNameStopwords: this.npcNameStopwords });
-            this.ngramCounts = new Map(this.ngramEntries.map(entry => [
-                entry.normalizedNgram,
-                countNormalizedNgramOccurrences(this.ngramTokens, entry.normalizedTokens)
-            ]));
+            if (this.includeNgrams) {
+                this.ngramTokens = Utils.normalizeKgramTokens(prose, { npcNameStopwords: this.npcNameStopwords });
+                this.ngramCounts = new Map(this.ngramEntries.map(entry => [
+                    entry.normalizedNgram,
+                    countNormalizedNgramOccurrences(this.ngramTokens, entry.normalizedTokens)
+                ]));
+            }
         } else {
             const words = tokenizeSlopText(suffix);
             this.wordTotal += words.length;
             for (const token of words) this.wordCounts.set(token, (this.wordCounts.get(token) || 0) + 1);
-            const previousNgramLength = this.ngramTokens.length;
-            const addedTokens = Utils.normalizeKgramTokens(suffix, { npcNameStopwords: this.npcNameStopwords });
-            this.ngramTokens.push(...addedTokens);
-            if (addedTokens.length) {
+            if (this.includeNgrams) {
+                const previousNgramLength = this.ngramTokens.length;
+                const addedTokens = Utils.normalizeKgramTokens(suffix, { npcNameStopwords: this.npcNameStopwords });
+                this.ngramTokens.push(...addedTokens);
                 for (const entry of this.ngramEntries) {
                     const length = entry.normalizedTokens.length;
                     const firstStart = Math.max(0, previousNgramLength - length + 1);

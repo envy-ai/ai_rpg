@@ -12,6 +12,12 @@ Blueprints retain core fields, recorded rarity when present (including native un
 
 Legacy Thing metadata may store value or weight as a display-formatted number such as `"1,200"`. Observed blueprint projection recognizes valid comma thousands grouping and records the numeric value (`1200`), including signed values, decimal fractions and explicit zero. The original Thing metadata, identities and references remain unchanged. Malformed grouping, unit-bearing text and arbitrary prose are not guessed or defaulted. Ordinary numeric strings retain their existing representation so previously saved definition identities remain stable. Saved catalogue records and standard-family variants retain strict canonical numeric validation; this compatibility conversion applies only when projecting live/loaded Things into archival definitions.
 
+Family comparisons use `normalizeOptionalDesignFields` on a copy of the
+blueprint. Equivalent number and numeric-text weights and prices compare equal.
+Missing, null and blank optional weight, price or properties compare as unset.
+Zero remains a value. This comparison also handles older items whose family
+materializes an empty field that the original item omitted.
+
 Registered construction tracks a provisional definition. Save capture retains current live definitions; normal deletion retains the final definition. Accepted replacement retains the old definition before tracking the replacement. Provisional snapshots superseded during initial generation are discarded. Rollback deletion uses `delete({ remember: false })` and removes unretained orphan definitions. Validation candidates never enter the catalogue. No recurring gameplay scans or LLM calls are added.
 
 Blueprint projection requests static field metadata through `ThingFieldRegistry.getFields({}, { resolveDynamicText: false })`. It needs field names/storage rather than descriptive text, so construction, hydration and capture do not evaluate mod description/XML-placeholder providers. Schema consumers retain the registry's default dynamic descriptions. See [ThingFieldRegistry](ThingFieldRegistry.md).

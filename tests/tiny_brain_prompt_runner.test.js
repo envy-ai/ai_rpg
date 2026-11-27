@@ -53,8 +53,9 @@ const {
     createChatToolRuntime
 } = require('../chat_tool_calls.js');
 const { buildPlayerActionTinyBrainResult } = require('../PlayerActionTinyBrainResult.js');
+const { configureTinyBrainPromptContext, runTinyBrainPromptProgram } = require('../TinyBrainPromptFamilies.js');
 const { parsePlayerActionResolutionPlan } = require('../PlayerActionResolutionPlan.js');
-const { parseGameIntroResult } = require('../TinyBrainPromptParsers.js');
+const { parseGameIntroResult, parseTurnNarrativeResult } = require('../TinyBrainPromptParsers.js');
 const {
     formatPlayerActionDestinationAbsence,
     resolvePlayerActionDestinationContext,
@@ -98,6 +99,124 @@ function createEnvironment(programTemplate) {
     environment.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
     return environment;
 }
+
+test('a TinyBrain debug checkpoint adds one titled history entry for its accepted response', async (t) => {
+    const program = "Audit the dialogue. {% llm_dummy_action_debug('Dialogue audit', true) %} Write the revision.";
+    const promptEnv = createEnvironment(program);
+    const templateContext = {};
+    const tinyBrain = configureTinyBrainPromptContext(templateContext, 'player_action');
+    promptEnv.loaders[0].templates[tinyBrain.programTemplateName] = program;
+
+    const history = [];
+    const debugChatOptions = { collector: history, clientId: 'test-client' };
+    const append = t.mock.method(Globals, 'appendChatEntry', (entry, options) => {
+        options.collector.push(entry);
+    });
+    const audit = '- **Mara**: "Wait here."\n  - ✅';
+    const result = await runTinyBrainPromptProgram({
+        initialRenderedTemplate: promptEnv.render('wrapper.xml.njk', templateContext),
+        templateContext,
+        tinyBrain,
+        debugChatOptions,
+        runnerOptions: {
+            promptEnv,
+            parseXMLTemplate: parseTemplate,
+            retryAttempts: 1,
+            logPrompt: options => options.filePath || '/test/logs/dialogue-audit.log',
+            async complete({ messages, attempt, isFinal, checkpoint }) {
+                assert.ok(messages.every(message => !message.content.includes('Dialogue audit')));
+                if (isFinal) assert.ok(messages.some(message => message.content === audit));
+                else assert.equal(checkpoint.debugLiveDeslop, true);
+                const aiResponse = isFinal ? 'Revised prose.' : attempt === 0 ? '' : audit;
+                return {
+                    aiResponse,
+                    conversationMessages: [...messages, { role: 'assistant', content: aiResponse }]
+                };
+            }
+        }
+    });
+    assert.equal(result.aiResponse, 'Revised prose.');
+    assert.deepEqual(history, [{
+        role: 'system',
+        type: 'llm-reasoning-debug',
+        summaryTitle: 'Dialogue audit',
+        content: audit,
+        metadata: { excludeFromBaseContextHistory: true }
+    }]);
+    assert.equal(append.mock.callCount(), 1);
+    assert.deepEqual(append.mock.calls[0].arguments[1], {
+        ...debugChatOptions,
+        emitClientRefresh: true,
+        refreshPayload: { reason: 'llm_reasoning_debug' }
+    });
+});
+
+test('NPC thoughts publish once at acceptance before the first draft and dialogue audit', async (t) => {
+    const program = [
+        "List NPC thoughts. {% llmparse('player_action_npc_thoughts') as npcThoughts %}",
+        'Write the first draft. {% llm_dummy_action %}',
+        "Audit the dialogue. {% llm_dummy_action_debug('Dialogue audit', true) %}",
+        'Revise the prose.'
+    ].join('\n');
+    const promptEnv = createEnvironment(program);
+    const templateContext = {};
+    const tinyBrain = configureTinyBrainPromptContext(templateContext, 'player_action');
+    promptEnv.loaders[0].templates[tinyBrain.programTemplateName] = program;
+    const history = [];
+    t.mock.method(Globals, 'appendChatEntry', (entry, options) => {
+        assert.equal(options.emitClientRefresh, true);
+        options.collector.push(entry);
+    });
+    await runTinyBrainPromptProgram({
+        initialRenderedTemplate: promptEnv.render('wrapper.xml.njk', templateContext),
+        templateContext,
+        tinyBrain,
+        debugChatOptions: { collector: history, clientId: 'test-client', parentId: 'action' },
+        runnerOptions: {
+            promptEnv,
+            parseXMLTemplate: parseTemplate,
+            retryAttempts: 1,
+            logPrompt: options => options.filePath || '/test/logs/npc-thoughts-audit.log',
+            async complete({ messages, attempt, isFinal, checkpoint }) {
+                let aiResponse;
+                if (isFinal) {
+                    assert.deepEqual(history.map(entry => entry.summaryTitle), ['NPC thoughts audit', 'Dialogue audit']);
+                    aiResponse = 'Revised prose.';
+                } else if (checkpoint.parserName === 'player_action_npc_thoughts') {
+                    assert.equal(history.length, 0);
+                    aiResponse = attempt === 0
+                        ? '<npcThoughts><npc><name>Mara</name></npc></npcThoughts>'
+                        : '<npcThoughts><npc><name>Mara</name><thoughts>Wait here.</thoughts></npc></npcThoughts>';
+                } else {
+                    assert.deepEqual(history.map(entry => entry.summaryTitle), ['NPC thoughts audit']);
+                    aiResponse = checkpoint.debugTitle ? 'Dialogue audit result.' : 'First draft.';
+                }
+                return { aiResponse, conversationMessages: [...messages, { role: 'assistant', content: aiResponse }] };
+            }
+        }
+    });
+    assert.deepEqual(history[0], {
+        role: 'system',
+        type: 'llm-reasoning-debug',
+        summaryTitle: 'NPC thoughts audit',
+        content: '- **Mara**\n  - Wait here.',
+        parentId: 'action',
+        metadata: { excludeFromBaseContextHistory: true }
+    });
+});
+
+test('TinyBrain debug checkpoints default live deslop off and require a boolean opt-in', () => {
+    for (const argument of ['', ', false']) {
+        const env = createEnvironment(`{% llm_dummy_action_debug('Audit'${argument}) %}`);
+        const renderState = TinyBrainPromptRunner.createRenderState();
+        env.render('wrapper.xml.njk', { __tinyBrainState: renderState });
+        assert.equal(renderState.checkpoints[0].debugLiveDeslop, false);
+    }
+
+    const env = createEnvironment("{% llm_dummy_action_debug('Audit', 'true') %}");
+    assert.throws(() => env.render('wrapper.xml.njk', { __tinyBrainState: TinyBrainPromptRunner.createRenderState() }),
+        /optional boolean/);
+});
 
 function addPlayerActionDestinationGlobals(promptEnv) {
     promptEnv.addGlobal(
@@ -2152,7 +2271,7 @@ test('tiny-brain runner owns one reusable progress group and aggregate-average l
     LLMClient.withTinyBrainToolSchema = async (_options, callback) => callback();
     LLMClient.withPromptProgressGroup = async (options, callback) => {
         progressGroups.push(options);
-        return await callback();
+        return await originalWithProgressGroup.call(LLMClient, options, callback);
     };
     LLMClient.clearPromptProgressGroup = (progressGroupId, options) => {
         clearedGroups.push({ progressGroupId, options });
@@ -2201,6 +2320,46 @@ test('tiny-brain runner owns one reusable progress group and aggregate-average l
         LLMClient.withTinyBrainToolSchema = originalWithTinyBrainToolSchema;
         LLMClient.withPromptProgressGroup = originalWithProgressGroup;
         LLMClient.clearPromptProgressGroup = originalClearProgressGroup;
+    }
+});
+
+test('non-player TinyBrain progress identifies parser retries, subsequent checkpoints and final completion', { concurrency: false }, async () => {
+    const environment = createEnvironment("First decision. {% llmparse('step') as first %}Second decision. {% llmparse('step') as second %}Final response.");
+    const renderState = TinyBrainPromptRunner.createRenderState();
+    const templateContext = { __tinyBrainState: renderState };
+    const initialRenderedTemplate = environment.render('wrapper.xml.njk', templateContext);
+    const oldConfig = Globals.config, oldHub = Globals.realtimeHub, oldPost = axios.post, oldLog = LLMClient.logPrompt;
+    const snapshots = [], answers = ['bad', 'yes', 'yes', 'finished'];
+    Globals.config = buildTinyBrainProviderConfig();
+    Globals.realtimeHub = { emit(_room, type, payload) { if (type === 'prompt_progress') snapshots.push(structuredClone(payload.entries)); } };
+    axios.post = async () => completionResponse({ role: 'assistant', content: answers.shift() });
+    LLMClient.logPrompt = () => '/test/logs/status-progress.log';
+    try {
+        const runner = new TinyBrainPromptRunner({ promptEnv: environment, parseXMLTemplate: parseTemplate, retryAttempts: 1,
+            metadataLabel: 'region_generation', parsers: { step(response) { assert.equal(response, 'yes'); return true; } },
+            logPrompt: () => '/test/logs/status-progress.log',
+            async complete({ messages, queueReservation }) {
+                const response = await LLMClient.chatCompletion({ messages, queueReservation, metadataLabel: 'region_generation', validateXML: false, output: 'stdout', retryAttempts: 0 });
+                return { aiResponse: response, conversationMessages: [...messages, { role: 'assistant', content: response }], toolInvocations: [] };
+            } });
+        await runner.run({ initialRenderedTemplate, templateContext, renderState, programTemplateName: 'program.njk' });
+        const entries = snapshots.flat().filter(entry => entry.progressGroupId === renderState.runId);
+        const steps = entries.filter(entry => entry.tinyBrainStep).map(entry => entry.tinyBrainStep);
+        for (const step of [{ checkpoint: 1, attempt: 1 }, { checkpoint: 1, attempt: 2 }, { checkpoint: 2, attempt: 1 }, { checkpoint: null, attempt: 1 }]) {
+            assert.ok(steps.some(value => value.label === 'region_generation' && value.checkpoint === step.checkpoint && value.attempt === step.attempt), JSON.stringify(step));
+        }
+        assert.equal(new Set(entries.map(entry => entry.id)).size, 1);
+        assert.ok(entries.some(entry => entry.isComplete));
+        assert.equal(answers.length, 0);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.ok(snapshots.some(snapshot => !snapshot.some(entry => entry.progressGroupId === renderState.runId)), 'completed group clears its row');
+        answers.push('ordinary');
+        await LLMClient.chatCompletion({ messages: [{ role: 'user', content: 'Ordinary prompt.' }], metadataLabel: 'ordinary_prompt', validateXML: false, output: 'stdout', retryAttempts: 0 });
+        const ordinary = snapshots.flat().filter(entry => entry.label?.startsWith('ordinary_prompt'));
+        assert.ok(ordinary.length > 0);
+        assert.ok(ordinary.every(entry => !entry.tinyBrainStep), 'an ordinary prompt does not inherit the finished group metadata');
+    } finally {
+        Globals.config = oldConfig; Globals.realtimeHub = oldHub; axios.post = oldPost; LLMClient.logPrompt = oldLog;
     }
 });
 
@@ -2296,6 +2455,137 @@ test('tiny-brain short-response parsers normalize N/A and yes/no answers', () =>
     assert.throws(() => parseYesNo('Maybe.'), /begin with yes or no/i);
 });
 
+test('NPC turns publish dialogue audit and use its revision even with no continuity issues', async (t) => {
+    const promptEnv = new nunjucks.Environment(
+        new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts'), { noCache: true }),
+        { autoescape: false }
+    );
+    promptEnv.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
+    const templateContext = {
+        characterName: 'Angel',
+        actionText: 'Warn the party about the loose stones.',
+        success_or_failure: 'success',
+        config: { chat_tools: { mutating_prompts_only: true } }
+    };
+    const tinyBrain = configureTinyBrainPromptContext(templateContext, 'npc_action');
+    const initialRenderedTemplate = tinyBrain.renderState.programStartMarker
+        + promptEnv.render(tinyBrain.programTemplateName, templateContext);
+    const entries = [];
+    const firstDraft = '"The ground remembers the feet of the unwary," says Angel.';
+    const feedback = '- **Angel**: "The ground remembers the feet of the unwary."\n  - "Watch the loose stones."';
+    const revisedDraft = '"Watch the loose stones," says Angel.';
+    const responses = ['Angel warns the party.', 'N/A', firstDraft, feedback,
+        '<revisionDecision><revise>no</revise></revisionDecision>', revisedDraft];
+    t.mock.method(Globals, 'appendChatEntry', (entry, options) => {
+        assert.equal(options.emitClientRefresh, true);
+        options.collector.push(entry);
+    });
+    const result = await runTinyBrainPromptProgram({
+        initialRenderedTemplate,
+        templateContext,
+        tinyBrain,
+        debugChatOptions: { collector: entries, clientId: 'test-client', locationId: 'test-location' },
+        runnerOptions: {
+            promptEnv,
+            parseXMLTemplate: generationPrompt => ({ systemPrompt: 'Test system prompt.', generationPrompt }),
+            retryAttempts: 0,
+            resultBuilders: {
+                turn_result_from_approved_prose: require('../TinyBrainResultBuilders.js').buildTurnResultFromApprovedProse
+            },
+            logPrompt: options => options.filePath || '/test/logs/tinybrain-npc-dialogue.log',
+            async complete({ messages, checkpoint, isFinal }) {
+                assert.equal(isFinal, false);
+                assert.notEqual(checkpoint.parserName, 'player_action_npc_thoughts');
+                if (checkpoint.debugTitle) {
+                    assert.equal(checkpoint.debugTitle, 'Dialogue audit');
+                    assert.equal(checkpoint.debugLiveDeslop, true);
+                    assert.ok(messages.some(message => message.content === firstDraft));
+                }
+                if (responses.length === 1) {
+                    assert.match(messages.at(-1).content, /Apply the dialogue audit's corrections/);
+                    assert.deepEqual(entries.map(entry => entry.content), [feedback]);
+                }
+                const aiResponse = responses.shift();
+                return { aiResponse, conversationMessages: [...messages, { role: 'assistant', content: aiResponse }] };
+            }
+        }
+    });
+    assert.equal(responses.length, 0);
+    assert.equal(result.aiResponse, `<turnResult><prose><![CDATA[${revisedDraft}]]></prose></turnResult>`);
+    assert.equal(entries[0].type, 'llm-reasoning-debug');
+    assert.equal(entries[0].metadata.excludeFromBaseContextHistory, true);
+});
+
+test('pre-resolved attacks use NPC thoughts before the first draft and dialogue audit before the revision', async () => {
+    const promptEnv = new nunjucks.Environment(
+        new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts'), { noCache: true }),
+        { autoescape: false }
+    );
+    promptEnv.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
+    const templateContext = {
+        isAttack: true,
+        actionText: 'I swing at Mara.',
+        characterName: 'Tester',
+        attacker: { name: 'Tester', weapon: 'Club' },
+        attackOutcome: {
+            hit: true,
+            target: { name: 'Mara', defeated: false, healthLostPercent: 20, remainingHealthPercent: 80 }
+        },
+        config: { prose_length: 'two paragraphs', repetition_buster: false }
+    };
+    const tinyBrain = configureTinyBrainPromptContext(templateContext, 'player_action');
+    const renderedProgram = promptEnv.render(tinyBrain.programTemplateName, templateContext);
+    const initialRenderedTemplate = tinyBrain.renderState.programStartMarker + renderedProgram;
+    const completed = [];
+    const debug = [];
+    const firstDraft = 'Mara clutched her arm. "The dark remembers."';
+    const finalDraft = '<turnResult><prose><![CDATA[Mara clutched her arm. "That hurt."]]></prose></turnResult>';
+    const result = await runTinyBrainPromptProgram({
+        initialRenderedTemplate,
+        templateContext,
+        tinyBrain,
+        runnerOptions: {
+            promptEnv,
+            parseXMLTemplate: generationPrompt => ({ systemPrompt: 'Test system prompt.', generationPrompt }),
+            retryAttempts: 0,
+            finalParser: response => parseTurnNarrativeResult(response, { allowTravel: false }),
+            finalOutputContract: { xmlOutput: true, expectedXmlRootTag: 'turnResult' },
+            logPrompt: options => options.filePath || '/test/logs/tinybrain-combat-audits.log',
+            onDebugCheckpoint: entry => debug.push(entry.title),
+            async complete({ messages, checkpoint, isFinal }) {
+                const prompt = messages.at(-1).content;
+                const stage = isFinal ? 'final' : checkpoint.debugTitle || checkpoint.parserName || 'planning';
+                completed.push(stage);
+                let aiResponse;
+                if (stage === 'planning') {
+                    assert.match(prompt, /Hit: true/);
+                    assert.match(prompt, /Do not plan retaliation/);
+                    aiResponse = '- Mara';
+                } else if (stage === 'player_action_npc_thoughts') {
+                    aiResponse = '<npcThoughts><npc><name>Mara</name><thoughts>That hurt.</thoughts></npc></npcThoughts>';
+                } else if (stage === 'player_action_required_prose') {
+                    assert.deepEqual(debug, ['NPC thoughts audit']);
+                    assert.ok(messages.some(message => message.content.includes('<thoughts>That hurt.</thoughts>')));
+                    aiResponse = firstDraft;
+                } else if (stage === 'Dialogue audit') {
+                    assert.ok(messages.some(message => message.content === firstDraft));
+                    assert.equal(checkpoint.debugLiveDeslop, true);
+                    aiResponse = 'Replace the warning with "That hurt."';
+                } else {
+                    assert.match(prompt, /second draft.*preserving the resolved attack outcome/);
+                    assert.deepEqual(debug, ['NPC thoughts audit', 'Dialogue audit']);
+                    aiResponse = finalDraft;
+                }
+                return { aiResponse, conversationMessages: [...messages, { role: 'assistant', content: aiResponse }] };
+            }
+        }
+    });
+    assert.deepEqual(completed, [
+        'planning', 'player_action_npc_thoughts', 'player_action_required_prose', 'Dialogue audit', 'final'
+    ]);
+    assert.match(result.aiResponse, /"That hurt\."/);
+});
+
 test('real tiny-brain player-action template renders conditional parser branches in sequence', async () => {
     const promptEnv = new nunjucks.Environment(
         new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts'), { noCache: true }),
@@ -2370,6 +2660,8 @@ test('real tiny-brain player-action template renders conditional parser branches
                 aiResponse = '<resolutionPlan/>';
             } else if (checkpoint.parserName === 'player_action_hidden_contests') {
                 aiResponse = '<hiddenContests/>';
+            } else if (checkpoint.parserName === 'player_action_npc_thoughts') {
+                aiResponse = '<npcThoughts><npc><name>Mira</name><thoughts>Watch the arch.</thoughts></npc></npcThoughts>';
             } else if (checkpoint.parserName === 'accept_or_reject') {
                 aiResponse = '<accepted></accepted>';
             } else if (checkpoint.parserName === 'player_action_explicit_duration') {
@@ -2387,6 +2679,8 @@ test('real tiny-brain player-action template renders conditional parser branches
             } else if (checkpoint.parserName === 'player_action_prose_scope') {
                 aiResponse = 'ORIGIN, DESTINATION';
             } else if (checkpoint.parserName === 'player_action_required_prose') {
+                assert.ok(messages.some(message => message.role === 'assistant'
+                    && message.content.includes('<thoughts>Watch the arch.</thoughts>')));
                 proseCount += 1;
                 aiResponse = proseCount === 1
                     ? 'Tester steps beneath the arch.'
@@ -2580,6 +2874,8 @@ test('real TinyBrain player-action resolves revisit context and skips a programm
                 aiResponse = '<resolutionPlan/>';
             } else if (checkpoint.parserName === 'player_action_hidden_contests') {
                 aiResponse = '<hiddenContests/>';
+            } else if (checkpoint.parserName === 'player_action_npc_thoughts') {
+                aiResponse = '<npcThoughts/>';
             } else if (checkpoint.parserName === 'accept_or_reject') {
                 aiResponse = '<accepted></accepted>';
             } else if (checkpoint.parserName === 'player_action_explicit_duration') {
@@ -2722,6 +3018,8 @@ test('real player-action template passes committed travel movement to terminal r
                 aiResponse = '<resolutionPlan/>';
             } else if (checkpoint.parserName === 'player_action_hidden_contests') {
                 aiResponse = '<hiddenContests/>';
+            } else if (checkpoint.parserName === 'player_action_npc_thoughts') {
+                aiResponse = '<npcThoughts/>';
             } else if (checkpoint.parserName === 'accept_or_reject') {
                 aiResponse = '<accepted></accepted>';
             } else if (checkpoint.parserName === 'player_action_explicit_duration') {
@@ -2841,6 +3139,8 @@ test('real player-action template preserves underway vehicle normal and redirect
                     aiResponse = '<resolutionPlan/>';
                 } else if (checkpoint.parserName === 'player_action_hidden_contests') {
                     aiResponse = '<hiddenContests/>';
+                } else if (checkpoint.parserName === 'player_action_npc_thoughts') {
+                    aiResponse = '<npcThoughts/>';
                 } else if (checkpoint.parserName === 'accept_or_reject') {
                     aiResponse = '<accepted></accepted>';
                 } else if (checkpoint.parserName === 'player_action_explicit_duration') {

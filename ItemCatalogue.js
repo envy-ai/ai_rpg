@@ -113,6 +113,29 @@ class ItemCatalogue {
     return ordered(blueprint);
   }
 
+  static isUnsetOptionalMetadataValue(value) {
+    return value == null || (typeof value === 'string' && !value.trim());
+  }
+
+  static normalizeOptionalDesignFields(design) {
+    for (const field of ['weight', 'value', 'properties']) {
+      const value = design[field];
+      if (this.isUnsetOptionalMetadataValue(value)) {
+        delete design[field];
+      } else if (field !== 'properties' && typeof value === 'string' && Number.isFinite(Number(value))) {
+        design[field] = Number(value);
+      }
+    }
+    return design;
+  }
+
+  static validateEditedMetadataNumber(field, value) {
+    if (this.isUnsetOptionalMetadataValue(value)) return;
+    const numeric = archiveNumericValue(value);
+    if ((typeof numeric === 'number' || typeof numeric === 'string') && Number.isFinite(Number(numeric))) return;
+    throw new Error(`thing.metadata.${field} must be a finite number or empty. Received ${JSON.stringify(value)}. Enter a number or clear the field.`);
+  }
+
   static validateThing(thing) {
     const blueprint = this.blueprintFrom(thing);
     if (blueprint) this.validateState({ version: 1, definitions: [{ id: 'itemdef_candidate', reusable: false, blueprint }] });

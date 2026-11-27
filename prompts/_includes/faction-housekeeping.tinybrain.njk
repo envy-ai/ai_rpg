@@ -1,4 +1,9 @@
 {% from "_includes/faction-housekeeping-steps.njk" import instruction with context %}
+{% include "_includes/faction-housekeeping-gate.njk" %}
+{% llmparse('faction_housekeeping_gate', factionHousekeeping) as factionHousekeepingScope %}
+{% if factionHousekeepingScope is defined and factionHousekeepingScope.hasWork %}
+{% include "_includes/faction-housekeeping-scope.njk" %}
+{% include "_includes/faction-housekeeping-guidance.njk" %}
 Complete one private worksheet section per question, retaining accepted earlier judgments. Do not repeat known context or reproduce accepted sections. The first nine answers use only the requested section root and the shared assessment/entries schema. A final synthesis will consolidate revisions into the compact plan payload.
 
 {{ instruction('pendingDevelopments') }}
@@ -28,5 +33,8 @@ Complete one private worksheet section per question, retaining accepted earlier 
 {{ instruction('continuityCheck') }}
 {% llmparse('faction_housekeeping_section', 'continuityCheck') %}
 {% include "_includes/faction-housekeeping-synthesis.njk" %}
-{% llmparse('faction_housekeeping_proposal', factionHousekeeping.factions) %}
+{% llmparse('faction_housekeeping_proposal', factionHousekeeping.factions, factionHousekeepingScope) %}
+{% endif %}
+{% if factionHousekeepingScope is defined %}
 {% llmresult('faction_housekeeping_proposal') %}
+{% endif %}

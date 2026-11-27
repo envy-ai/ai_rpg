@@ -9,8 +9,9 @@
 - Currency and prompt fields: `#currencyName`, `#currencyNamePlural`, `#currencyValueNotes`, `#writingStyleNotes`, `#baseContextPreamble`, `#characterGenInstructions`, `#npcNamingGuidance`, `#locationItemGenerationNotes`.
 - Image prompt fields: final-prompt prefixes (`#imagePromptPrefixCharacter`, `#imagePromptPrefixLocation`, `#imagePromptPrefixItem`, `#imagePromptPrefixScenery`, `#imagePromptPrefixFaction`) and per-world prompt-writer instructions (`#imagePromptInstructionsCharacter`, `#imagePromptInstructionsLocation`, `#imagePromptInstructionsItem`, `#imagePromptInstructionsScenery`, `#imagePromptInstructionsFaction`).
 - New-game defaults: `#playerStartingLevel`, `#defaultStartingCurrency`, `#defaultPlayerName`, `#defaultPlayerDescription`, `#defaultStartingLocation`, `#defaultStartMonth`, `#defaultStartDay`, `#defaultStartTime`, `#defaultExistingSkills`, `#availableClasses`, `#availableRaces`.
-- Mechanics selectors: `#hidingAttribute`, `#hidingSkill`, `#perceptionAttribute`, `#perceptionSkill`.
+- Mechanics: `#levelUpRestoresHealth`, `#hidingAttribute`, `#hidingSkill`, `#perceptionAttribute`, `#perceptionSkill`.
 - World setup drafts: `#defaultFactionCount`, `#defaultFactions`, `#calendarDefinition`.
+- Technique generation categories: `#techniqueDisciplines`.
 - Prompt controls: `#unifiedTonalScale`, `#customSlopWords`.
 - Mod settings: `#modSettings`, keyed by mod namespace.
 - Static indexes: `#indexByID`, `#indexByName`.
@@ -20,6 +21,7 @@
 - `fromJSON(data)` and `load(filepath)` construct a new instance from serialized data. Constructor timestamps are used for the hydrated instance.
 - `writingStyleNotes` accepts `styleNotes` as an input alias.
 - `playerStartingLevel` is stored as at least `1`; `defaultStartingCurrency` is stored as at least `0`.
+- `levelUpRestoresHealth` is a boolean that defaults to `true` when omitted, including in older saves. World Profiles exposes it under **Basics**. Turning it off preserves the unrounded HP percentage as maximum HP changes on level gain.
 - `defaultStartMonth` and `defaultStartDay` are positive integers. `defaultStartTime` is an integer hour from `0` through `23`. Profiles saved before these fields existed hydrate with month `1`, day `1`, and hour `9`.
 - Line-ending normalization converts `\r\n` to `\n` for multiline prompt and image-prefix fields.
 - `npcNamingGuidance` is optional and defaults to an empty string in old profiles. It preserves authored text and outer whitespace apart from that line-ending normalization; escaping happens only during prompt rendering.
@@ -30,6 +32,7 @@
 ## Normalized Structured Fields
 - `defaultFactionCount` is `null` or a non-negative integer.
 - `defaultFactions` is an array of setting-local faction drafts. Drafts require unique ids and names, reject the name `"None"`, normalize string-list fields, require named assets, sort reputation tiers by numeric threshold, and require relation targets to reference another draft id with status `allied`, `neutral`, `hostile`, or `rival` plus notes. Relation maps are sparse: absent edges have no explicit relationship, and empty maps are valid. Each draft persists a numeric integer `violenceLevel` from `1` through `5`; missing legacy values default to `1`, and invalid values are rejected without clamping.
+- `techniqueDisciplines` contains authored `{ name, description, publicAccess? }` entries. A trimmed name and description are required and `publicAccess` defaults to `false`. Names must be distinct after the same normalization used for saved discipline IDs. The game supplies Miscellaneous, so profiles cannot use that name. A missing or `null` list uses existing world disciplines plus Miscellaneous. An explicit empty list restricts new generated techniques to Miscellaneous.
 - `calendarDefinition` is `null` or a normalized calendar object from `Globals.normalizeCalendarDefinition`. Its seasons persist separate `vegetationDescription` and `interiorDescription` image-edit guidance. Strings are parsed as JSON before normalization. Getters and snapshots return deep clones.
 - `unifiedTonalScale` is a JSON object keyed by tonal axis. Each populated entry is `{ level, comment? }`; `level` must be numeric, comments require a level, and decimal half-step values are preserved. Full axis-key and level validation happens when tonal prompt text is rendered from `defs/unified_tonal_scale.yaml`.
 - `modSettings` must be a JSON-serializable object keyed by non-empty namespace. Each namespace value must be an object.
@@ -67,6 +70,7 @@
 - The Worlds editor loads saved settings into memory on page load, edits the fields stored by this class, persists successful creates/updates through `/api/settings/:id/save`, and applies the saved profile through `/api/settings/:id/apply`.
 - Prompt Guidance exposes **NPC Naming Guidance** as a multiline field. It participates in form create/edit/load, cloning, application, profile/game snapshots, prompt variables, and XML autofill like other prompt guidance.
 - Prompt Guidance also exposes **Location Item Generation Notes** (`locationItemGenerationNotes`), with the same create/edit/load, clone, apply, save and autofill lifecycle.
+- Character Options exposes **Technique Disciplines**. Each row edits the name, description and public access for one discipline. Auto-Fill Blank Fields preserves the author's discipline drafts.
 - The editor requires `hidingAttribute` and `perceptionAttribute` from merged attribute definitions. `hidingSkill` and `perceptionSkill` are optional and are selected from `defaultExistingSkills`.
 - Registered mod setting fields overwrite a deep-cloned loaded `modSettings` baseline, preserving unknown namespaces and unrendered keys because the API replaces the entire map. Switching profiles replaces that baseline; clearing the form resets it. Fields registered with `persist: false` are editor controls only and are removed from the submitted map, including stale saved selector keys. Explicit zero/false/null and empty structured values in untouched settings remain intact.
 - Settings calendar controls build structured `calendarDefinition` data through the profile form. The calendar generation route returns a draft; saving the world profile persists it.
@@ -74,6 +78,7 @@
 ## Runtime Integration
 - New-game setup requires an active setting. It derives player name, description, class, race, level, starting location, starting currency, starting month/day/time, existing skills, available class/race lists, faction count, faction drafts, and calendar behavior from the active setting.
 - Faction setup loads `defaultFactions` first, including their `violenceLevel`, up to the resolved target count. `defaultFactionCount` controls the target when set; draft count and config count are fallbacks. A target of `0` disables faction setup. The World Profiles faction editor exposes the same 1–5 field. One relationship generation stage considers the complete initial roster, including entirely preconfigured rosters, adds only meaningful explicit missing ties and preserves authored edges.
+- Starting a game installs the authored list before technique generation. Applying a profile to a loaded game updates its [active technique generation categories](TechniqueService.md#automatic-discipline-categories). Existing world definitions and memberships survive edits, removal from the list, and profile switches.
 - Calendar setup uses `calendarDefinition` when present. Without a stored calendar draft, the server runs the `calendar_generation` prompt and uses the built-in Gregorian-style calendar if generation fails.
 - Game saves serialize the active setting into `setting.json` and save setting id/name in metadata. Loading a save reconstructs `currentSetting` with `SettingInfo.fromJSON()`.
 - Load compatibility behavior fills missing hide/perception selectors through the `setting_hide_perception` prompt and persists the hydrated save when a backfill is applied.

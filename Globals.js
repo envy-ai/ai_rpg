@@ -4,7 +4,9 @@ const path = require('path');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const IdGenerator = require('./IdGenerator.js');
 const TurnPromptContext = require('./TurnPromptContext.js');
-const { normalizeFactionHousekeepingState } = require('./FactionHousekeepingState.js');
+const {
+  normalizeFactionHousekeepingState, retainFactionHousekeepingRecords, FactionHousekeepingPublicationError
+} = require('./FactionHousekeepingState.js');
 
 class Globals {
   static config;
@@ -478,12 +480,15 @@ class Globals {
     return path.join(baseDir, 'logs');
   }
 
+  static retryPendingFactionHousekeepingContext() {
+    if (!Globals.#pendingFactionContextCommit) return;
+    Globals.#pendingFactionContextCommit();
+    Globals.#pendingFactionContextCommit = null;
+  }
+
   static setFactionHousekeepingState(value) {
     const next = normalizeFactionHousekeepingState(value);
-    if (Globals.#pendingFactionContextCommit) {
-      Globals.#pendingFactionContextCommit();
-      Globals.#pendingFactionContextCommit = null;
-    }
+    Globals.retryPendingFactionHousekeepingContext();
     let commit = null;
     if (Globals.contextPublicationReady) {
       if (typeof Globals.prepareFactionHousekeepingContext !== 'function') {
@@ -494,13 +499,23 @@ class Globals {
     Globals.factionHousekeepingState = next;
     if (commit) {
       Globals.#pendingFactionContextCommit = commit;
-      commit();
-      Globals.#pendingFactionContextCommit = null;
+      try {
+        Globals.retryPendingFactionHousekeepingContext();
+      } catch (cause) {
+        throw new FactionHousekeepingPublicationError(cause);
+      }
     }
   }
 
   static getFactionHousekeepingState() {
     return normalizeFactionHousekeepingState(Globals.factionHousekeepingState);
+  }
+
+  /** The canonical faction deletion owner captures and publishes the plan removal alongside entity removal. */
+  static retireFactionHousekeepingRecords(factionId) {
+    Globals.factionHousekeepingState = retainFactionHousekeepingRecords(
+      Globals.getFactionHousekeepingState(), id => id !== factionId
+    );
   }
 
   static #hashString(value) {

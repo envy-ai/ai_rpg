@@ -2,7 +2,7 @@
 <task>
 The main quest "{{ mainQuestFull.title }}" has ended: {{ mainQuestFull.reachedEnding.description }}
 
-Write a short player-facing wrap-up scene (two to four paragraphs) in the game's usual narrative voice. Reflect how things actually turned out, using the actual stage outcomes and the recent story, and show the consequences in the world. Close this storyline without ending the game: the player's life in this world continues. Do not introduce a new mystery or hook, and do not reveal hidden information the story has not established.
+Write a short player-facing wrap-up scene (two to four paragraphs) in the game's usual narrative voice. Reflect how things actually turned out, using the actual stage{% if mainQuestFull.usesSubstages %} and substage{% endif %} outcomes and the recent story, and show the consequences in the world. Keep the scene grounded in the path the player took. Treat skipped outlines as plans that never happened. Close this storyline without ending the game: the player's life in this world continues. Do not introduce a new mystery or hook, reveal hidden information the story has not established, or award or promise anything new in this scene. Describe a reward as already received only if recent story confirms its delivery.
 </task>
 
 Output only XML with this schema:

@@ -1,0 +1,11 @@
+List each NPC you just listed, plus each NPC/hostile in the scene but not in the party in XML format along with sentences about what they are thinking (use three sentences for party members and one for non-party NPCs/hostiles). Embody each NPC's perspective and current mindset, considering their desires, needs, and the immediate context of the scene.
+
+Return a single XML document in this format. Include one <npc> element per NPC. If no NPC was listed, return <npcThoughts/>. Escape XML special characters in names and thoughts.
+<npcThoughts>
+  <npc>
+    <name>NPC Name</name>
+    <thoughts>Three sentences about what the NPC is thinking.</thoughts>
+  </npc>
+</npcThoughts>
+
+{% llmparse('player_action_npc_thoughts') as npcThoughts %}

@@ -223,17 +223,23 @@
         children.addEventListener('click', event => {
             if (!record.draggingChild && !event.target.closest('.entity-context-menu-button') && event.target.closest('.thing-collection-entry')) queueMicrotask(() => { if (active === record) popup.close({ reason: 'child-action', restoreFocus: root.contains(document.activeElement) }); });
         }, { capture: true, signal: lifetime.signal });
-        const ownContextMenu = () => queueMicrotask(() => {
+        const keepChildMenuInside = event => {
             const menu = bridge.contextMenuFor(children);
-            if (menu && active === record) {
-                popup.outsideBoundary = menu;
-                menu.addEventListener('click', () => queueMicrotask(() => { if (active === record) popup.close({ reason: 'child-context-action' }); }), { once: true, signal: lifetime.signal });
-            }
-        });
-        children.addEventListener('contextmenu', ownContextMenu, { capture: true, signal: lifetime.signal });
-        children.addEventListener('click', event => { if (event.target.closest('.entity-context-menu-button')) ownContextMenu(); }, { capture: true, signal: lifetime.signal });
+            popup.outsideBoundary = menu;
+            if (event.type !== 'click' || !menu?.contains(event.target)) return;
+            const action = event.target.closest('button, a[href], [data-popup-dismiss]');
+            if (!menu.contains(action)) return;
+            // Run on the action itself, after its native handler. The handler
+            // may stop propagation or the menu may already have left its portal.
+            action.addEventListener('click', () => {
+                if (active === record) popup.close({ reason: 'child-context-action' });
+            }, { once: true, signal: lifetime.signal });
+        };
+        // The child menu has its own portal. Resolve it before document-level
+        // outside dismissal runs, including on the pointer-down before a click.
+        window.addEventListener('pointerdown', keepChildMenuInside, { capture: true, signal: lifetime.signal });
+        window.addEventListener('click', keepChildMenuInside, { capture: true, signal: lifetime.signal });
         children.addEventListener('keydown', event => {
-            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) ownContextMenu();
             if ((event.key === 'Enter' || event.key === ' ') && !event.target.closest('button, a, input, select, textarea') && event.target.closest('.thing-collection-entry')) {
                 queueMicrotask(() => { if (active === record) popup.close({ reason: 'child-keyboard-action', restoreFocus: root.contains(document.activeElement) }); });
             }

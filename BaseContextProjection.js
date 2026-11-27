@@ -3,6 +3,7 @@
 /* Scoped, native-format turn update projection. The server supplies the same
  * target DTO builders used by its ordinary base. No prompt path scans a world. */
 const ItemContextProjection = require('./ItemContextProjection.js');
+const { isNarrativeFactionPlan } = require('./FactionHousekeepingState.js');
 const { projectMarkdownRows, renderCompactItemCharge } = require('./BaseContextMarkdownRows.js');
 const { appliedStatusRows } = require('./applied_status_markdown.js');
 const { indexActionItemFamilies, indexRemoteActionItemFamilies, renderRemoteActionItemLines,
@@ -24,7 +25,7 @@ const TAGS = Object.freeze({
 const ROOTS = Object.freeze({ actor: { local: 'npc', party: 'member', player: 'player' }, location: 'currentLocation', region: 'currentRegion', item: 'itemProjection', quest: 'quest', faction: 'faction', mystery: 'mysteryThread', tracker: 'trackerProjection', rights: 'rightsProjection', world: 'worldProjection' });
 const READY_PROJECTIONS = Object.freeze({ npc: 'actor', location: 'location', region: 'region', thing: 'item', ability: 'actor', technique: 'actor', status: 'actor', quest: 'quest', faction: 'faction' });
 const CONTINUITY_GUIDANCE = Object.freeze({ mainQuest: 'main-quest', factionPlan: 'faction-plan', plotSummary: 'plot-summary', plotExpander: 'plot-expander', tonalEvaluation: 'tonal-evaluation' });
-const MAIN_QUEST_TAGS = Object.freeze(['title', 'premise', 'currentStage', 'stageExitCondition', 'hiddenDirection', 'possibleHooks', 'castRoles', 'establishedFacts', 'pressure', 'instructions']);
+const MAIN_QUEST_TAGS = Object.freeze(['title', 'premise', 'currentStage', 'currentSubstage', 'currentObjective', 'stageExitCondition', 'substageExitCondition', 'hiddenDirection', 'possibleHooks', 'castRoles', 'establishedFacts', 'pressure', 'instructions']);
 const MAIN_QUEST_ROW_TAGS = Object.freeze({ possibleHooks: 'hook', castRoles: 'role', establishedFacts: 'fact' });
 const ITEM_COMPACT_FIELDS = new Set(['name', 'shortDescription', 'description', 'quantity', 'rarity', 'level', 'value', 'equippedSlot', 'isContainer', 'containerContents', 'statusEffects', 'charge', 'ammoType', 'installedModuleIds', 'requiresCheckToOpen', 'hiddenFromPlayer', 'discoveryDifficulty']);
 const REGISTERED_FIELD_TYPES = Object.freeze({ string: 'text', number: 'number', integer: 'integer', boolean: 'boolean', array: 'list', object: 'object' });
@@ -625,7 +626,7 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
   const operationKey = (operationId, operationVersion) => `${operationId.length}:${operationId}${operationVersion.length}:${operationVersion}`;
   function renderFactionPlan(sourceId, plans = context.Globals.getFactionHousekeepingState().factionPlans) {
     const plan = plans.find(entry => entry.factionRef === sourceId);
-    if (!plan) return null;
+    if (!isNarrativeFactionPlan(plan)) return null;
     const faction = resolveTarget({ projection: 'faction', id: sourceId, scope: { kind: 'current' } });
     if (!faction?.dto) throw new Error(`Faction plan ${sourceId} has no canonical faction.`);
     const native = promptEnv.render('_includes/faction-housekeeping-plans.njk', {
@@ -1067,7 +1068,8 @@ function createBaseContextProjection({ promptEnv, context, resolveTarget, resolv
       for (const [part, value] of mainQuestParts(native)) coverage.set(`guidance:main-quest:${part}`, value);
     }
     for (const plan of baseContext.factionHousekeepingPlans || []) {
-      coverage.set(`guidance:faction-plan:${plan.factionRef}`, renderFactionPlan(plan.factionRef, baseContext.factionHousekeepingPlans));
+      const renderedPlan = renderFactionPlan(plan.factionRef, [plan]);
+      if (renderedPlan !== null) coverage.set(`guidance:faction-plan:${plan.factionRef}`, renderedPlan);
     }
     return coverage;
   }

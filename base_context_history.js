@@ -1,3 +1,5 @@
+const { containsOmittedMarker } = require('./chat_history_utils.js');
+
 function normalizeEntryType(entry) {
     return typeof entry?.type === 'string' ? entry.type.trim().toLowerCase() : '';
 }
@@ -9,11 +11,25 @@ function normalizeEntryRole(entry) {
 const PROMPT_DIAGNOSTIC_ENTRY_TYPES = new Set([
     'check-results',
     'game-improvement-suggestions',
+    'llm-reasoning-debug',
     'player-prompt-guidance',
     'relationship-updates',
     'tonal-scale-evaluation',
     'tracker-updates',
     'tool-call-debug'
+]);
+
+const PUBLISHED_STORY_PROSE_ENTRY_TYPES = new Set([
+    'game-intro',
+    'main-quest-stage',
+    'main-quest-wrapup',
+    'player-action',
+    'player-action-open-container',
+    'quest-reward',
+    'random-event',
+    'scheduled-event-prose',
+    'while-you-were-away-player',
+    'while-you-were-crafting'
 ]);
 
 const warnedDeletedSceneSummaryCoverage = new Set();
@@ -65,6 +81,39 @@ function filterPromptHistoryEntries(entries) {
         throw new TypeError('Prompt history projection requires an array of entries.');
     }
     return entries.filter(entry => entry && typeof entry === 'object' && !shouldExcludeEntryFromPromptHistory(entry));
+}
+
+function isPublishedStoryProseEntry(entry) {
+    if (normalizeEntryRole(entry) !== 'assistant'
+        || entry.travel
+        || entry.metadata?.hiddenFromClient === true
+        || entry.metadata?.excludeFromBaseContextHistory === true
+        || entry.metadata?.npcTurnPending === true
+        || shouldExcludeEntryFromPromptHistory(entry)
+        || typeof entry.content !== 'string'
+        || !entry.content.trim()
+        || containsOmittedMarker(entry.content)) {
+        return false;
+    }
+
+    const entryType = normalizeEntryType(entry);
+    // NPC plans carry the npc-action type. Their published narration is an
+    // untyped assistant row, like other narration in older saves.
+    return !entryType || PUBLISHED_STORY_PROSE_ENTRY_TYPES.has(entryType);
+}
+
+function findStoryProseTailStartIndex(records, proseLimit, getEntry = entry => entry) {
+    if (proseLimit === 0) {
+        return records.length;
+    }
+    let count = 0;
+    for (let index = records.length - 1; index >= 0; index -= 1) {
+        if (isPublishedStoryProseEntry(getEntry(records[index])) && ++count > proseLimit) {
+            // Include context rows between this older narration and the next.
+            return index + 1;
+        }
+    }
+    return 0;
 }
 
 function shouldIncludeEntryInBaseContextHistory(entry, {
@@ -274,6 +323,8 @@ function partitionBaseContextHistoryBySceneCoverage({
 }
 
 module.exports = {
+    findStoryProseTailStartIndex,
+    isPublishedStoryProseEntry,
     partitionBaseContextHistoryBySceneCoverage,
     resolveBatchedRecentHistoryTurnCount,
     resolveRecentHistoryBatchInterval,

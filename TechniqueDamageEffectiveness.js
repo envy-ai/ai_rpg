@@ -1,12 +1,10 @@
 'use strict';
 
-const LLMClient = require('./LLMClient.js');
-const Globals = require('./Globals.js');
+const { runTechniqueAssessment } = require('./TechniqueAssessmentPrompt.js');
 const Utils = require('./Utils.js');
 const { parseTechniqueXmlValue, writeTechniqueXmlValue } = require('./TechniqueXml.js');
 const { XMLSerializer } = require('@xmldom/xmldom');
 const { extractTinyBrainXmlResponse } = require('./TinyBrainXmlResponse.js');
-const { runPromptWithParseRetries, resolveConfiguredPromptMaxAttempts } = require('./PromptRetryPolicy.js');
 const { resolveDamageEffectivenessMultiplier } = require('./DamageEffectiveness.js');
 
 function renderTechniqueDamageFacts(facts) {
@@ -60,14 +58,6 @@ function parseTechniqueDamageEffectiveness(response, count) {
 
 async function assessTechniqueDamageEffectiveness({ actor, technique, source, weapon, assessments, promptEnv, clientId = null, conversation = null }) {
     if (!promptEnv || typeof promptEnv.render !== 'function') throw new Error('Technique damage assessment requires the native prompt environment.');
-    if (conversation !== null && (!conversation || typeof conversation !== 'object'
-        || !Array.isArray(conversation.messages) || !conversation.messages.length
-        || conversation.messages[0]?.role !== 'system' || typeof conversation.messages[0]?.content !== 'string'
-        || !conversation.messages[0].content.trim()
-        || typeof conversation.metadataLabel !== 'string' || !conversation.metadataLabel.trim()
-        || typeof conversation.appendLogSection !== 'function' || typeof conversation.onAccepted !== 'function')) {
-        throw new Error('Technique damage assessment conversation requires the actual parent messages, metadataLabel, appendLogSection, and onAccepted callback.');
-    }
     const facts = {
         actor: { name: actor.name, description: actor.description, class: actor.class, race: actor.race },
         technique: { name: technique.name, description: technique.description }, source, weapon,
@@ -85,55 +75,12 @@ async function assessTechniqueDamageEffectiveness({ actor, technique, source, we
     const generationPrompt = promptEnv.render('_includes/technique-damage-effectiveness.njk', {
         factsXml: renderTechniqueDamageFacts(facts), count: assessments.length
     });
-    const label = 'technique_damage_effectiveness';
-    const requestLabel = conversation ? conversation.metadataLabel : label;
-    const question = { role: 'user', content: conversation ? `${systemPrompt}\n\n${generationPrompt}` : generationPrompt };
-    const parentMessages = conversation ? [...conversation.messages] : null;
-    const initialMessages = conversation
-        ? [...parentMessages, question]
-        : [{ role: 'system', content: systemPrompt }, question];
-    const ai = LLMClient.resolveEffectiveAiConfiguration(requestLabel, Globals.config).aiConfig;
-    let attemptMessages;
-    const taskTranscript = () => attemptMessages.slice(parentMessages.length)
-        .map(message => `${message.role}: ${message.content}`).join('\n\n');
-    const result = await runPromptWithParseRetries({
-        metadataLabel: requestLabel, maxAttempts: resolveConfiguredPromptMaxAttempts(ai),
-        messages: initialMessages,
-        complete: async ({ messages }) => {
-            attemptMessages = messages;
-            try {
-                return await LLMClient.chatCompletion({ messages, metadataLabel: requestLabel, metadata: { clientId }, validateXML: false,
-                    ...(conversation ? { queueReservation: conversation.queueReservation } : {}),
-                    expectedXmlRootTag: 'damageEffectiveness', throwOnError: true, allowToolCalls: false,
-                    additionalPayload: { tools: [], tool_choice: 'none' } });
-            } catch (cause) {
-                if (conversation) {
-                    conversation.appendLogSection({ title: 'Technique damage assessment transport failure',
-                        content: `${taskTranscript()}\n\n${cause.stack || cause.message}` });
-                } else {
-                    await LLMClient.logPrompt({ prefix: label, metadataLabel: label, systemPrompt, generationPrompt,
-                        response: '', sections: [{ title: 'Transport failure', content: cause.stack || cause.message }] });
-                }
-                throw cause;
-            }
-        },
+    return runTechniqueAssessment({
+        label: 'technique_damage_effectiveness', title: 'Technique damage assessment',
+        systemPrompt, generationPrompt, expectedXmlRootTag: 'damageEffectiveness', clientId, conversation,
         parse: response => parseTechniqueDamageEffectiveness(response, assessments.length),
-        buildRetryInstruction: error => `${error.message}\nReturn corrected damageEffectiveness XML with one rating per supplied assessment, preserving their order.`,
-        onAttempt: ({ attempt, response, error, accepted }) => conversation
-            ? conversation.appendLogSection({ title: `Technique damage assessment attempt ${attempt}`,
-                content: `${taskTranscript()}\n\n=== RESPONSE ===\n${response}\n\n=== VALIDATION ===\n${accepted ? 'accepted' : error.message}` })
-            : LLMClient.logPrompt({ prefix: label, metadataLabel: label,
-                systemPrompt, generationPrompt, response,
-                sections: [{ title: 'Validation', content: accepted ? 'accepted' : error.message },
-                    { title: 'Complete attempt conversation', content: JSON.stringify(attemptMessages) }] })
+        buildRetryInstruction: error => `${error.message}\nReturn corrected damageEffectiveness XML with one rating per supplied assessment, preserving their order.`
     });
-    if (conversation) {
-        // Corrections remain in the attempt log; only the accepted exchange is
-        // authoritative context for later commands and parent checkpoints.
-        const answer = { role: 'assistant', content: result.response };
-        await conversation.onAccepted({ messages: [...parentMessages, question, answer], question, answer });
-    }
-    return result.value;
 }
 
 module.exports = { assessTechniqueDamageEffectiveness, parseTechniqueDamageEffectiveness };

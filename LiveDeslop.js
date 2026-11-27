@@ -166,18 +166,25 @@ function extractLiveProse(rawResponse, { proseTags = DEFAULT_PROSE_TAGS } = {}) 
         tagPattern.lastIndex = closingMatch.index + closingMatch[0].length;
     }
 
+    return assembleLiveProseExtraction(segments, segment => splitXmlTextFragments(segment.text, {
+        rawOffset: segment.rawStart,
+        excludeHiddenContent: true
+    }));
+}
+
+function assembleLiveProseExtraction(segments, getFragments, {
+    includeNgramSegments = true,
+    fragmentSeparator = PROSE_BOUNDARY_SEPARATOR
+} = {}) {
     let prose = '';
     const fragments = [];
     segments.forEach((segment, segmentIndex) => {
-        const segmentFragments = splitXmlTextFragments(segment.text, {
-            rawOffset: segment.rawStart,
-            excludeHiddenContent: true
-        });
+        const segmentFragments = getFragments(segment);
         segment.fragmentStartIndex = fragments.length;
         segment.proseStart = prose.length;
         for (const rawFragment of segmentFragments) {
             if (prose) {
-                prose += PROSE_BOUNDARY_SEPARATOR;
+                prose += fragmentSeparator;
             }
             const fragment = {
                 ...rawFragment,
@@ -192,13 +199,13 @@ function extractLiveProse(rawResponse, { proseTags = DEFAULT_PROSE_TAGS } = {}) 
         segment.fragmentEndIndex = fragments.length;
     });
 
-    const ngramSegments = fragments
+    const ngramSegments = includeNgramSegments ? fragments
         .filter(fragment => fragment.text.trim())
         .map(fragment => ({
             text: fragment.text,
             start: fragment.proseStart,
             end: fragment.proseEnd
-        }));
+        })) : [];
 
     return {
         prose,
@@ -220,6 +227,88 @@ function extractLiveProse(rawResponse, { proseTags = DEFAULT_PROSE_TAGS } = {}) 
             throw new Error(`Unable to map prose offset ${proseOffset} into the streamed response.`);
         }
     };
+}
+
+// Description fields are separate regex inputs. Scan real XML boundaries so
+// comments and unrelated CDATA cannot introduce a description.
+function extractLiveDescriptionProse(rawResponse, { proseTags, responseComplete = true } = {}) {
+    if (typeof rawResponse !== 'string') {
+        throw new TypeError('extractLiveDescriptionProse requires a string response.');
+    }
+    const selectedTags = new Set(normalizeProseTags(proseTags).map(name => name.toLowerCase()));
+    const fields = [];
+    const stack = [];
+    const append = (rawStart, rawEnd) => {
+        const field = stack.at(-1)?.field;
+        if (!field || rawStart >= rawEnd) return;
+        field.fragments.push({ text: rawResponse.slice(rawStart, rawEnd), rawStart, rawEnd });
+    };
+
+    let cursor = 0;
+    while (cursor < rawResponse.length) {
+        const markupStart = rawResponse.indexOf('<', cursor);
+        append(cursor, markupStart < 0 ? rawResponse.length : markupStart);
+        if (markupStart < 0) break;
+
+        if (rawResponse.startsWith('<![CDATA[', markupStart)) {
+            const contentStart = markupStart + 9;
+            const end = rawResponse.indexOf(']]>', contentStart);
+            if (end < 0) {
+                const partialClose = rawResponse.slice(contentStart).match(/\]{1,2}$/)?.[0].length || 0;
+                append(contentStart, rawResponse.length - partialClose);
+                break;
+            }
+            append(contentStart, end);
+            cursor = end + 3;
+            continue;
+        }
+        const delimiter = rawResponse.startsWith('<!--', markupStart) ? '-->'
+            : rawResponse.startsWith('<?', markupStart) ? '?>' : null;
+        if (delimiter) {
+            const end = rawResponse.indexOf(delimiter, markupStart + 2);
+            if (end < 0) break;
+            cursor = end + delimiter.length;
+            continue;
+        }
+        const tagEnd = findXmlTagEnd(rawResponse, markupStart);
+        if (tagEnd < 0) break;
+        const markup = rawResponse.slice(markupStart, tagEnd + 1);
+        const tag = markup.match(/^<(\/?)([a-z_][\w:.-]*)(?=[\s/>])/i);
+        if (tag) {
+            const name = tag[2].toLowerCase();
+            if (tag[1]) {
+                if (stack.at(-1)?.name === name) stack.pop();
+            } else if (!/\/\s*>$/.test(markup)) {
+                const parent = stack.at(-1);
+                const suppressed = parent?.suppressed || name === 'hidden' || name === 'tool_call';
+                let field = suppressed ? null : parent?.field;
+                if (!field && !suppressed && selectedTags.has(name)) {
+                    field = { tagName: name, rawStart: tagEnd + 1, fragments: [] };
+                    fields.push(field);
+                }
+                stack.push({ name, suppressed, field });
+            }
+        }
+        cursor = tagEnd + 1;
+    }
+    return fields.map(field => {
+        const last = field.fragments.at(-1);
+        if (!responseComplete && last?.rawEnd === rawResponse.length) {
+            const partialWord = last.text.match(/[\p{L}\p{M}\p{N}']+$/u);
+            if (partialWord) {
+                last.text = last.text.slice(0, partialWord.index);
+                last.rawEnd = last.rawStart + last.text.length;
+                if (!last.text) field.fragments.pop();
+            }
+        }
+        return {
+            rawStart: field.rawStart,
+            ...assembleLiveProseExtraction([field], segment => segment.fragments, {
+                includeNgramSegments: false,
+                fragmentSeparator: ''
+            })
+        };
+    });
 }
 
 function extractStableLiveProse(rawResponse, { proseTags = DEFAULT_PROSE_TAGS } = {}) {
@@ -322,6 +411,9 @@ function extractStableLivePlainProse(rawResponse) {
 }
 
 function resolveTinyBrainLiveDeslopProseMode({ messages, isFinal = false, checkpoint = null } = {}) {
+    if (checkpoint?.debugTitle) {
+        return checkpoint.debugLiveDeslop === true ? 'plain' : null;
+    }
     if (
         checkpoint?.parserName === 'player_action_required_prose'
         || checkpoint?.parserName === 'player_action_optional_prose'
@@ -570,7 +662,7 @@ class LiveRepeatedNgramDetector {
     }
 }
 
-function collectRewindTokenRecords({ responseText, extraction, proseStart, tokenRecords }) {
+function collectRewindTokenRecords({ responseText, extraction, proseStart, tokenRecords, preferExactMatchToken = false }) {
     const rawMatchStart = extraction.toRawOffset(proseStart);
     const containingFragment = extraction.fragments.find(fragment => (
         rawMatchStart >= fragment.rawStart && rawMatchStart < fragment.rawEnd
@@ -590,14 +682,24 @@ function collectRewindTokenRecords({ responseText, extraction, proseStart, token
     }
     let initialWordIndex = wordSpans.findIndex(span => rawMatchStart >= span.start && rawMatchStart < span.end);
     if (initialWordIndex < 0) {
-        initialWordIndex = wordSpans.findIndex(span => span.start >= rawMatchStart);
+        initialWordIndex = preferExactMatchToken
+            ? wordSpans.findLastIndex(span => span.start < rawMatchStart)
+            : wordSpans.findIndex(span => span.start >= rawMatchStart);
     }
-    if (initialWordIndex < 0 && wordSpans.length) {
+    if (!preferExactMatchToken && initialWordIndex < 0 && wordSpans.length) {
         initialWordIndex = wordSpans.length - 1;
     }
 
     const records = [];
     const seenStarts = new Set();
+    if (preferExactMatchToken) {
+        const exact = tokenRecords.find(record => record.start >= containingFragment.rawStart
+            && record.start <= rawMatchStart && record.end > rawMatchStart);
+        if (exact) {
+            records.push(exact);
+            seenStarts.add(exact.start);
+        }
+    }
     for (let wordIndex = initialWordIndex; wordIndex >= 0; wordIndex -= 1) {
         const wordStart = wordSpans[wordIndex].start;
         const record = tokenRecords.find(tokenRecord => (
@@ -633,6 +735,7 @@ class LiveDeslopController {
         }
         this.detectSlop = detectSlop;
         this.lastAnalyzedProse = null;
+        this.analyzedDescriptionFields = new Map();
         this.corrections = [];
         this.triedTokensByPrefix = new Map();
         this.seenPrefills = new Set();
@@ -643,6 +746,7 @@ class LiveDeslopController {
 
     beginGeneration() {
         this.lastAnalyzedProse = null;
+        this.analyzedDescriptionFields.clear();
         this.triedTokensByPrefix.clear();
         this.seenPrefills.clear();
         this.xmlGuard?.beginGeneration();
@@ -664,8 +768,27 @@ class LiveDeslopController {
         if (!Array.isArray(tokenRecords)) {
             throw new TypeError('Live deslop inspection requires tokenRecords.');
         }
-        if (proseMode !== 'structured' && proseMode !== 'plain') {
+        if (proseMode !== 'structured' && proseMode !== 'plain' && proseMode !== 'description') {
             throw new Error(`Unsupported live deslop prose mode: ${proseMode}`);
+        }
+
+        if (proseMode === 'description') {
+            for (const field of extractLiveDescriptionProse(responseText, { proseTags, responseComplete })) {
+                if (!field.prose.trim() || this.analyzedDescriptionFields.get(field.rawStart) === field.prose) continue;
+                const decision = await this.#correctExtraction({
+                    responseText, extraction: field, tokenRecords, preserveTools, proseMode,
+                    extractStable: response => extractLiveDescriptionProse(response, { proseTags, responseComplete: false })
+                        .find(candidate => candidate.rawStart === field.rawStart)
+                });
+                if (decision) {
+                    for (const start of this.analyzedDescriptionFields.keys()) {
+                        if (start >= field.rawStart) this.analyzedDescriptionFields.delete(start);
+                    }
+                    return decision;
+                }
+                this.analyzedDescriptionFields.set(field.rawStart, field.prose);
+            }
+            return null;
         }
 
         const normalizedProseTags = proseMode === 'structured'
@@ -683,6 +806,10 @@ class LiveDeslopController {
             return null;
         }
         this.lastAnalyzedProse = extraction.prose;
+        return this.#correctExtraction({ responseText, extraction, tokenRecords, preserveTools, proseMode, extractStable });
+    }
+
+    async #correctExtraction({ responseText, extraction, tokenRecords, preserveTools, proseMode, extractStable }) {
         const detected = await this.detectSlop(extraction.prose, {
             ngramSegments: extraction.ngramSegments
         });
@@ -697,13 +824,15 @@ class LiveDeslopController {
             responseText,
             extraction,
             proseStart: detected.start,
-            tokenRecords
+            tokenRecords,
+            preferExactMatchToken: proseMode === 'description' && detected.type === 'regex'
         });
         return this.selectBranch({ responseText, rewindRecords, detected, preserveTools,
             matchRawStart: extraction.toRawOffset(detected.start),
             isCandidateAllowed: async candidate => {
                 const candidateExtraction = extractStable(candidate);
-                return !await this.detectSlop(candidateExtraction.prose, { ngramSegments: candidateExtraction.ngramSegments });
+                return !candidateExtraction
+                    || !await this.detectSlop(candidateExtraction.prose, { ngramSegments: candidateExtraction.ngramSegments });
             },
             exhaustion: proseMode === 'plain' ? 'to the start of the draft' : 'to the preceding XML boundary'
         });
@@ -958,6 +1087,7 @@ module.exports = {
     LiveDeslopController,
     LiveRepeatedNgramDetector,
     extractLiveProse,
+    extractLiveDescriptionProse,
     extractLivePlainProse,
     extractStableLiveProse,
     extractStableLivePlainProse,

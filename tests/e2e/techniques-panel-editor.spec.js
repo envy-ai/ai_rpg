@@ -993,9 +993,9 @@ test('committed weapon and utility receipts render their recorded effects safely
     const end = chat.indexOf('    appendTurnDiffDrawer(', start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
-    const method = chat.slice(start, end);
-    await page.evaluate(source => {
-        const renderer = new Function(`return ({ ${source}, escapeHtml(value) { const node = document.createElement('div'); node.textContent = value; return node.innerHTML; } });`)();
+    const formatting = chat.slice(chat.indexOf('const checkDecimalFormatter'), chat.indexOf('function formatSignedNumber'));
+    await page.evaluate(({ formatting, method }) => {
+        const renderer = new Function(`${formatting}\nreturn ({ ${method}, escapeHtml(value) { const node = document.createElement('div'); node.textContent = value; return node.innerHTML; } });`)();
         const receipt = { success: true, operationId: 'receipt-1', costs: [], checks: [], effects: [
             { effectId: 'strike', targetId: 'target', kind: 'damage', success: true, weapon: { itemId: 'blade', ordinary: { calculation: { unmitigatedDamage: 4 } }, multiplier: { amount: 2 }, bonus: { amount: 1 }, modifiedPreDefense: 9, finalDamage: 7 } },
             { effectId: 'travel', targetId: 'target', kind: 'teleport', success: true, mutation: { kind: 'teleport', actorId: 'target', fromLocationId: 'old', destinationId: 'new' } },
@@ -1003,7 +1003,7 @@ test('committed weapon and utility receipts render their recorded effects safely
             { effectId: 'revive', targetId: 'target', kind: 'resurrection', success: true, mutation: { kind: 'resurrection', actorId: 'target', restoredHealth: 4 } }
         ] };
         document.body.innerHTML = renderer.buildTechniqueResultDetailsHtml({ kind: 'technique-used', techniqueReceipt: receipt });
-    }, method);
+    }, { formatting, method: chat.slice(start, end) });
     const details = page.locator('.technique-result-details');
     await expect(details).toContainText('before defenses 9; final 7');
     await expect(details).toContainText('Moved target from old to new');
@@ -1102,10 +1102,11 @@ test('technique result presentation rounds damage and healing without changing r
     const start = chat.indexOf('    buildTechniqueResultDetailsHtml(record) {');
     const end = chat.indexOf('    appendTurnDiffDrawer(', start);
     expect(start).toBeGreaterThan(-1); expect(end).toBeGreaterThan(start);
-    const result = await page.evaluate(source => {
-        const renderer = new Function(`return ({ ${source}, escapeHtml(value) { const node = document.createElement('div'); node.textContent = value; return node.innerHTML; } });`)();
+    const formatting = chat.slice(chat.indexOf('const checkDecimalFormatter'), chat.indexOf('function formatSignedNumber'));
+    const result = await page.evaluate(({ formatting, method }) => {
+        const renderer = new Function(`${formatting}\nreturn ({ ${method}, escapeHtml(value) { const node = document.createElement('div'); node.textContent = value; return node.innerHTML; } });`)();
         const receipt = { success: true, operationId: 'fractional-ui', costOutcome: 'normal', costs: [], checks: [], effects: [
-            { effectId: 'burn', targetId: 'target', kind: 'damage', success: true, amount: 2.6, delta: -2.6, previousHealth: 10.4, newHealth: 7.8,
+            { effectId: 'burn', targetId: 'target', kind: 'damage', success: true, amount: 2.6, delta: -2.6, previousHealth: 10.399999999999997, newHealth: 7.8,
                 calculation: { authored: { formula: 'level * 2' }, inputs: { level: 1.3 }, amount: 2.6 },
                 damageEffectiveness: 4, damageCalculation: { preEffectiveness: 1.3, effectivenessMultiplier: 2, finalDamage: 2.6 } },
             { effectId: 'heal', targetId: 'target', kind: 'healing', success: true, amount: 2.6, delta: 2.6, previousHealth: 7.8, newHealth: 10.4,
@@ -1114,7 +1115,7 @@ test('technique result presentation rounds damage and healing without changing r
         const before = JSON.stringify(receipt);
         document.body.innerHTML = renderer.buildTechniqueResultDetailsHtml({ kind: 'technique', techniqueReceipt: receipt });
         return { text: document.body.innerText, before, after: JSON.stringify(receipt) };
-    }, chat.slice(start, end));
+    }, { formatting, method: chat.slice(start, end) });
     expect(result.text).toContain('Damage effectiveness 4: 1.3 × 2 = 3 damage');
     expect(result.text).toContain('Health: 10.4 → 7.8; actual -3 HP');
     expect(result.text).toContain('Health: 7.8 → 10.4; actual +3 HP');

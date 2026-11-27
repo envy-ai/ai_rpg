@@ -126,6 +126,8 @@ This page maps server-rendered routes to templates, shared page chrome, injected
   - `currentPage`, `defaultExistingSkills`, `defaultExistingSkillsError`, `defaultFactionCountFallback`, `unifiedTonalScaleDefinition`, `unifiedTonalScaleError`, `attributeOptions`.
   - `modSettingFields` for ungrouped mod fields and `modSettingTabs` for tabbed mod fields.
 - The app header nav label is `Worlds`; the page title is `World Profiles`. The API and internal ids use `settings`.
+- Basics includes **Level up restores health**. It is on by default. Turn it off and update the profile to preserve the same HP percentage when characters gain levels.
+- Character Options has a Technique Disciplines editor. Enter a name and description for each category and choose whether its discipline access is public. Applying a profile makes that list available to automatic technique generation. An empty list uses only public Miscellaneous for new techniques. Existing profiles can keep using their saved world disciplines through the legacy mode.
 - The layout is master/detail: left world-profile library and right editor panel.
 - The library panel includes search across name/theme/genre/tone/difficulty, sort controls, and selection-scoped `Edit`, `Apply`, `Clone`, and `Delete` actions.
 - Editor tabs are `Basics`, `New Game Defaults`, `Tone Scale`, `Factions`, `Character Options`, `Prompt Guidance`, optional mod-owned tabs, `Calendar`, `Image Prompt Generation`, and `Image Prefixes`. The Image Prompt Generation fields are setting-scoped overrides for the global per-target prompt-writer instructions, while Image Prefixes are applied to final render prompts. The sticky action bar keeps `Clear`, `Create/Update`, and `Auto-Fill Blank Fields` reachable.

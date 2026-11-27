@@ -1297,8 +1297,34 @@
                         <input type="checkbox" id="mainQuestOfferHeroJourney" aria-describedby="mainQuestOfferHeroJourneyHint">
                         <span>Follow the Hero’s Journey</span>
                     </label>
-                    <p class="modal-checkbox-hint" id="mainQuestOfferHeroJourneyHint">Use the classic adventure structure.</p>
+                    <p class="modal-checkbox-hint" id="mainQuestOfferHeroJourneyHint">Use the classic adventure structure with exactly 12 stages.</p>
                 </div>
+                <fieldset class="main-quest-offer-range" id="mainQuestOfferStageRange">
+                    <legend>Stages</legend>
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label for="mainQuestOfferStageMin">Minimum</label>
+                            <input type="number" id="mainQuestOfferStageMin" min="1" step="1" value="8" inputmode="numeric" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="mainQuestOfferStageMax">Maximum</label>
+                            <input type="number" id="mainQuestOfferStageMax" min="1" step="1" value="12" inputmode="numeric" required>
+                        </div>
+                    </div>
+                </fieldset>
+                <fieldset class="main-quest-offer-range">
+                    <legend>Substages per stage</legend>
+                    <div class="form-grid">
+                        <div class="form-group">
+                            <label for="mainQuestOfferSubstageMin">Minimum</label>
+                            <input type="number" id="mainQuestOfferSubstageMin" min="1" step="1" value="3" inputmode="numeric" required>
+                        </div>
+                        <div class="form-group">
+                            <label for="mainQuestOfferSubstageMax">Maximum</label>
+                            <input type="number" id="mainQuestOfferSubstageMax" min="1" step="1" value="5" inputmode="numeric" required>
+                        </div>
+                    </div>
+                </fieldset>
                 <div class="button-group">
                     <button type="button" class="btn btn-secondary" id="mainQuestOfferLaterBtn">Not now</button>
                     <button type="submit" class="btn btn-primary" id="mainQuestOfferStartBtn">Start now</button>
@@ -3022,6 +3048,12 @@
                     <div class="npc-edit-field">
                         <label for="thingEditLevel">Level</label>
                         <input id="thingEditLevel" type="number" min="1" step="1">
+                    </div>
+                    <div id="thingEditCountGroup" hidden>
+                        <div class="npc-edit-field">
+                            <label for="thingEditCount">Count</label>
+                            <input id="thingEditCount" type="number" min="0" step="1" disabled>
+                        </div>
                     </div>
                     <div class="npc-edit-field">
                         <label for="thingEditImageId">Image ID</label>
@@ -12397,6 +12429,8 @@
         const thingEditItemDetailInput = document.getElementById('thingEditItemDetail');
         const thingEditSlotSelect = document.getElementById('thingEditSlot');
         const thingEditLevelInput = document.getElementById('thingEditLevel');
+        const thingEditCountInput = document.getElementById('thingEditCount');
+        const thingEditCountGroup = document.getElementById('thingEditCountGroup');
         const thingEditImageIdInput = document.getElementById('thingEditImageId');
         const thingEditDescriptionInput = document.getElementById('thingEditDescription');
         const thingEditImagePromptInput = document.getElementById('thingEditImagePrompt');
@@ -13336,7 +13370,12 @@
                 : {};
             delete metadata.slot;
             delete metadata.attributeBonuses;
+            delete metadata.unscaledAttributeBonuses;
             delete metadata.causeStatusEffect;
+            delete metadata.causeStatusEffects;
+            delete metadata.causeStatusEffectOnTarget;
+            delete metadata.causeStatusEffectOnEquipper;
+            delete metadata.count;
             delete metadata.level;
             delete metadata.relativeLevel;
             delete metadata.location;
@@ -13365,12 +13404,17 @@
             const key = createEntityFormField('Key', 'thing-edit-metadata-key', entry.key || '');
             key.input.autocomplete = 'off';
             const value = createEntityFormField('Value (text, number, or JSON)', 'thing-edit-metadata-value', entry.value !== undefined ? formatThingMetadataValue(entry.value) : '', { type: 'textarea', rows: 1 });
+            const initialValue = value.input.value;
             const remove = document.createElement('button');
             remove.type = 'button';
             remove.className = 'npc-edit-remove-btn';
             remove.textContent = 'Remove';
             row.append(key.field, value.field, remove);
-            thingMetadataRows.add(row, () => ({ key: key.input.value.trim(), rawValue: value.input.value }), { removeButton: remove });
+            thingMetadataRows.add(row, () => ({
+                key: key.input.value.trim(),
+                rawValue: value.input.value,
+                originalValue: value.input.value === initialValue ? entry.value : undefined
+            }), { removeButton: remove });
             return row;
         }
 
@@ -13396,8 +13440,12 @@
                 return {};
             }
             const metadata = {};
-            thingMetadataRows.read().forEach(({ key, rawValue }) => {
+            thingMetadataRows.read().forEach(({ key, rawValue, originalValue }) => {
                 if (!key) return;
+                if (originalValue !== undefined) {
+                    metadata[key] = originalValue;
+                    return;
+                }
                 const trimmed = rawValue.trim();
                 if (!trimmed) {
                     metadata[key] = '';
@@ -15242,35 +15290,20 @@
             }
         }
 
-        function collectThingCauseStatusEffect() {
-            const collectSingle = (name, description, duration, maxHealthPercent, original) => {
+        function collectThingCauseStatusEffect(role) {
+            const collectSingle = (name, description, duration, maxHealthPercent, original, modifierRoot) => {
                 const fields = { name, description, duration, maxHealthPercent };
                 if (!Object.values(fields).some(input => input?.value.trim())) return null;
-                return window.StatusEffectFields.read(fields, original || {});
+                const effect = window.StatusEffectFields.read(fields, original || {});
+                return { ...effect, ...thingModifierTemplates.collect(modifierRoot) };
             };
-
-            return {
-                target: (() => {
-                    const base = collectSingle(thingCauseEffectNameInput, thingCauseEffectDescriptionInput, thingCauseEffectDurationInput, thingCauseEffectMaxHealthPercentInput, thingCauseEffectTargetOriginal);
-                    if (!base) return null;
-                    const modifiers = thingModifierTemplates.collect(thingCauseEffectTargetModifiers);
-                    base.attributes = modifiers.attributes;
-                    base.skills = modifiers.skills;
-                    base.needBars = modifiers.needBars;
-                    base.needBarMaximums = modifiers.needBarMaximums;
-                    return base;
-                })(),
-                equipper: (() => {
-                    const base = collectSingle(thingCauseEffectEquipperNameInput, thingCauseEffectEquipperDescriptionInput, thingCauseEffectEquipperDurationInput, thingCauseEffectEquipperMaxHealthPercentInput, thingCauseEffectEquipperOriginal);
-                    if (!base) return null;
-                    const modifiers = thingModifierTemplates.collect(thingCauseEffectEquipperModifiers);
-                    base.attributes = modifiers.attributes;
-                    base.skills = modifiers.skills;
-                    base.needBars = modifiers.needBars;
-                    base.needBarMaximums = modifiers.needBarMaximums;
-                    return base;
-                })()
-            };
+            return role === 'target'
+                ? collectSingle(thingCauseEffectNameInput, thingCauseEffectDescriptionInput,
+                    thingCauseEffectDurationInput, thingCauseEffectMaxHealthPercentInput,
+                    thingCauseEffectTargetOriginal, thingCauseEffectTargetModifiers)
+                : collectSingle(thingCauseEffectEquipperNameInput, thingCauseEffectEquipperDescriptionInput,
+                    thingCauseEffectEquipperDurationInput, thingCauseEffectEquipperMaxHealthPercentInput,
+                    thingCauseEffectEquipperOriginal, thingCauseEffectEquipperModifiers);
         }
 
         function populateThingRarityOptions(selectedRarity = '') {
@@ -15278,7 +15311,11 @@
                 return;
             }
 
-            const normalized = typeof selectedRarity === 'string' ? selectedRarity.trim().toLowerCase() : '';
+            let normalized = normalizeRarityKey(selectedRarity);
+            if (normalized && !rarityInfoByKey.has(normalized)) {
+                const matches = rarityClassLookup.filter(entry => normalizeRarityKey(entry.label) === normalized);
+                if (matches.length === 1) normalized = matches[0].key;
+            }
 
             thingEditRarityInput.innerHTML = '';
 
@@ -15292,7 +15329,7 @@
                 option.value = key;
                 option.textContent = label || getRarityLabel(key);
                 option.className = className;
-                if (normalized && (normalized === key || normalized.includes(key))) {
+                if (normalized === key) {
                     option.selected = true;
                 }
                 thingEditRarityInput.appendChild(option);
@@ -15310,9 +15347,6 @@
                 thingEditRarityInput.appendChild(customOption);
             }
 
-            if (!thingEditRarityInput.value && normalized) {
-                thingEditRarityInput.value = normalized;
-            }
         }
 
         function populateThingSlotOptions(selectedSlot = '', { mode = 'edit' } = {}) {
@@ -15486,6 +15520,9 @@
                 thingEditLevelInput.value = Number.isFinite(numericLevel) ? numericLevel : '';
             }
 
+            thingEditCountInput.value = thing?.count ?? thing?.metadata?.count ?? 1;
+            thingEditCountGroup.hidden = mode === 'create';
+            thingEditCountInput.disabled = mode === 'create';
 
             if (thingEditImageIdInput) {
                 thingEditImageIdInput.value = thing?.imageId || '';
@@ -15524,19 +15561,9 @@
             }
             renderThingEditModFields(mode === 'edit' ? (thing || {}) : {});
 
-            currentThingLockedMetadata = {};
-            if (thing && typeof thing.metadata === 'object' && thing.metadata) {
-                const locked = {};
-                if (thing.metadata.location !== undefined) {
-                    locked.location = thing.metadata.location;
-                }
-                if (thing.metadata.locationId !== undefined) {
-                    locked.locationId = thing.metadata.locationId;
-                }
-                currentThingLockedMetadata = locked;
-            }
-
             const metadata = extractEditableThingMetadata(thing);
+            currentThingLockedMetadata = Object.fromEntries(Object.entries(thing?.metadata || {})
+                .filter(([key]) => !Object.hasOwn(metadata, key)));
             renderThingMetadataEntries(metadata);
 
             const bonuses = Array.isArray(thing?.attributeBonuses)
@@ -15559,6 +15586,111 @@
 
             updateThingStatusEffectVisibility();
             updateThingEditStatus('');
+            currentThingEditFields = mode === 'edit' ? readThingEditFields() : null;
+        }
+
+        function thingEditScalarInputs() {
+            return {
+                name: thingEditNameInput, description: thingEditDescriptionInput,
+                shortDescription: thingEditShortDescriptionInput, imagePrompt: thingEditImagePromptInput,
+                thingType: thingEditTypeSelect, rarity: thingEditRarityInput,
+                itemTypeDetail: thingEditItemDetailInput, slot: thingEditSlotSelect,
+                level: thingEditLevelInput,
+                ...(!thingEditCountInput.disabled ? { count: thingEditCountInput } : {}),
+                imageId: thingEditImageIdInput, ammoType: document.getElementById('thingEditAmmoType'),
+                isVehicle: thingEditIsVehicleInput, isCraftingStation: thingEditIsCraftingStationInput,
+                isProcessingStation: thingEditIsProcessingStationInput, isHarvestable: thingEditIsHarvestableInput,
+                isSalvageable: thingEditIsSalvageableInput, isContainer: thingEditIsContainerInput,
+                requiresCheckToOpen: thingEditRequiresCheckToOpenInput
+            };
+        }
+
+        function readThingEditFields() {
+            const state = {};
+            const readValue = input => input.type === 'checkbox' ? input.checked : input.value;
+            for (const [key, input] of Object.entries(thingEditScalarInputs())) {
+                if (input) state[key] = readValue(input);
+            }
+            const descendants = selector => [...thingEditForm.querySelectorAll(selector)];
+            const groups = {
+                charge: descendants('.item-charge-editor input, .item-charge-editor select'),
+                discovery: [thingEditHiddenFromPlayerInput, thingEditDiscoveryDifficultyInput],
+                metadata: descendants('#thingEditMetadataList input, #thingEditMetadataList textarea'),
+                bonuses: descendants('#thingEditAttributeBonusesList input, #thingEditAttributeBonusesList select'),
+                target: descendants('#thingOnHitSection input, #thingOnHitSection select, #thingOnHitSection textarea'),
+                equipper: descendants('#thingEquipSection input, #thingEquipSection select, #thingEquipSection textarea')
+            };
+            const controls = 'input, select, textarea';
+            for (const field of descendants('#thingEditModFieldsList [data-field-name]')) {
+                groups[`mod:${field.dataset.fieldName}`] = field.matches(controls) ? [field] : [...field.querySelectorAll(controls)];
+            }
+            for (const [key, inputs] of Object.entries(groups)) {
+                state[key] = JSON.stringify(inputs.filter(Boolean).map(input => [readValue(input), input.validity.badInput]));
+            }
+            return state;
+        }
+
+        function collectThingEditPatch() {
+            const values = readThingEditFields();
+            const changed = key => values[key] !== currentThingEditFields[key];
+            const payload = {};
+            if (thingEditLevelInput?.validity.badInput) {
+                throw new Error('Level must be a whole number.');
+            }
+            if (!thingEditCountInput.disabled && thingEditCountInput.validity.badInput) {
+                throw new Error('Count must be a whole number of 0 or greater.');
+            }
+            for (const key of Object.keys(thingEditScalarInputs()).filter(changed)) {
+                const value = values[key];
+                if (key === 'level') {
+                    const level = Number.parseInt(value, 10);
+                    payload.level = Number.isFinite(level) ? level : null;
+                } else if (key === 'count') {
+                    const count = thingEditCountInput.valueAsNumber;
+                    if (!Number.isSafeInteger(count) || count < 0) {
+                        throw new Error('Count must be a whole number of 0 or greater.');
+                    }
+                    payload.count = count;
+                } else if (key === 'slot') {
+                    const slot = normalizeSlotType(value);
+                    payload.slot = slot && slot !== 'none' && slot !== 'n/a' ? slot : null;
+                } else if (['rarity', 'itemTypeDetail', 'imageId', 'ammoType'].includes(key)) {
+                    payload[key] = value.trim() || null;
+                } else {
+                    payload[key] = typeof value === 'string' && ['name', 'shortDescription'].includes(key)
+                        ? value.trim() : value;
+                }
+            }
+            if (changed('charge')) {
+                const charge = {};
+                collectThingChargeFields(charge);
+                payload.chargePool = charge.chargePool;
+            }
+            if (changed('discovery')) {
+                payload.hiddenFromPlayer = Boolean(thingEditHiddenFromPlayerInput?.checked);
+                payload.discoveryDifficulty = payload.hiddenFromPlayer ? (thingEditDiscoveryDifficultyInput?.value || '') : null;
+                if (payload.hiddenFromPlayer && !payload.discoveryDifficulty) {
+                    throw new Error('Select a discovery difficulty for the hidden Thing.');
+                }
+            }
+            const changedMods = Object.keys(values).filter(key => key.startsWith('mod:') && changed(key))
+                .map(key => key.slice(4));
+            const clearModuleSlots = Object.hasOwn(values, 'mod:moduleSlots')
+                && ((changed('slot') && !payload.slot) || changedMods.includes('moduleType'));
+            if (changedMods.length || clearModuleSlots) {
+                const modFieldValues = collectThingEditModFieldValues();
+                for (const key of changedMods) payload[key] = modFieldValues[key];
+                if (clearModuleSlots && !modFieldValues.moduleSlots?.length) payload.moduleSlots = [];
+                if (thingEditModFieldsRequireSlotClear(payload)) {
+                    payload.slot = null;
+                    if (Object.hasOwn(values, 'mod:moduleSlots')) payload.moduleSlots = [];
+                }
+            }
+            if (changed('metadata')) payload.metadata = { ...collectThingMetadataEntries(), ...currentThingLockedMetadata };
+            if (changed('bonuses')) payload.attributeBonuses = collectThingAttributeBonuses();
+            if (changed('target')) payload.causeStatusEffectOnTarget = collectThingCauseStatusEffect('target');
+            if (changed('equipper')) payload.causeStatusEffectOnEquipper = collectThingCauseStatusEffect('equipper');
+            return payload;
         }
 
         function collectThingChargeFields(target) {
@@ -16317,6 +16449,7 @@
         let currentThingEditMode = 'edit';
         let currentThingCreationLocation = null;
         let currentThingLockedMetadata = {};
+        let currentThingEditFields = null;
 
         function isNpcEditorAvailable() {
             return Boolean(npcEditModal && npcEditForm && npcModalBackdrop);
@@ -21224,6 +21357,7 @@
                 thingEditNotesGroup.setAttribute('hidden', '');
             }
             currentThingLockedMetadata = {};
+            currentThingEditFields = null;
 
 
 
@@ -22804,142 +22938,12 @@
 
                 updateThingEditStatus('');
 
-                const payload = {};
-                try { collectThingChargeFields(payload); }
-                catch (error) { updateThingEditStatus(error.message, 'error'); return; }
-                payload.hiddenFromPlayer = Boolean(thingEditHiddenFromPlayerInput?.checked);
-                payload.discoveryDifficulty = payload.hiddenFromPlayer ? (thingEditDiscoveryDifficultyInput?.value || '') : null;
-                if (payload.hiddenFromPlayer && !payload.discoveryDifficulty) {
-                    updateThingEditStatus('Select a discovery difficulty for the hidden Thing.', 'error');
-                    return;
-                }
-
-                const trimmedName = thingEditNameInput?.value?.trim();
-                if (trimmedName) {
-                    payload.name = trimmedName;
-                }
-
-                if (thingEditDescriptionInput) {
-                    payload.description = thingEditDescriptionInput.value ?? '';
-                }
-                if (thingEditShortDescriptionInput) {
-                    payload.shortDescription = thingEditShortDescriptionInput.value?.trim() ?? '';
-                }
-                if (thingEditImagePromptInput) {
-                    payload.imagePrompt = thingEditImagePromptInput.value ?? '';
-                }
-
-                if (thingEditTypeSelect) {
-                    const typeValue = (thingEditTypeSelect.value || '').toLowerCase();
-                    payload.thingType = typeValue === 'scenery' ? 'scenery' : 'item';
-                }
-
-                if (thingEditRarityInput) {
-                    const rarityKey = thingEditRarityInput.value?.trim();
-                    payload.rarity = rarityKey ? getRarityLabel(rarityKey) : null;
-                }
-
-                if (thingEditItemDetailInput) {
-                    const detailValue = thingEditItemDetailInput.value?.trim();
-                    payload.itemTypeDetail = detailValue || null;
-                }
-
-                if (thingEditSlotSelect) {
-                    const slotValue = normalizeSlotType(thingEditSlotSelect.value);
-                    if (slotValue) {
-                        addAvailableSlotType(slotValue);
-                    }
-                    payload.slot = slotValue || null;
-                }
-
-                if (thingEditLevelInput) {
-                    const parsedLevel = Number.parseInt(thingEditLevelInput.value ?? '', 10);
-                    payload.level = Number.isFinite(parsedLevel) ? parsedLevel : null;
-                }
-
-                let modFieldValues = {};
+                let payload;
                 try {
-                    modFieldValues = collectThingEditModFieldValues();
+                    payload = collectThingEditPatch();
                 } catch (error) {
-                    updateThingEditStatus(error?.message || 'Invalid mod field value.', 'error');
+                    updateThingEditStatus(error.message, 'error');
                     return;
-                }
-                Object.entries(modFieldValues).forEach(([fieldName, value]) => {
-                    payload[fieldName] = value;
-                });
-                if (thingEditModFieldsRequireSlotClear(modFieldValues)) {
-                    payload.slot = null;
-                }
-
-                if (thingEditImageIdInput) {
-                    const imageValue = thingEditImageIdInput.value?.trim();
-                    payload.imageId = imageValue || null;
-                }
-
-                const metadataValue = collectThingMetadataEntries();
-                const finalMetadata = { ...metadataValue };
-                if (currentThingLockedMetadata && typeof currentThingLockedMetadata === 'object') {
-                    Object.entries(currentThingLockedMetadata).forEach(([key, value]) => {
-                        if (value !== undefined) {
-                            finalMetadata[key] = value;
-                        }
-                    });
-                }
-                if (thingEditIsVehicleInput) {
-                    const flag = Boolean(thingEditIsVehicleInput.checked);
-                    finalMetadata.isVehicle = flag;
-                    payload.isVehicle = flag;
-                }
-                if (thingEditIsCraftingStationInput) {
-                    const flag = Boolean(thingEditIsCraftingStationInput.checked);
-                    finalMetadata.isCraftingStation = flag;
-                    payload.isCraftingStation = flag;
-                }
-                if (thingEditIsProcessingStationInput) {
-                    const flag = Boolean(thingEditIsProcessingStationInput.checked);
-                    finalMetadata.isProcessingStation = flag;
-                    payload.isProcessingStation = flag;
-                }
-                if (thingEditIsHarvestableInput) {
-                    const flag = Boolean(thingEditIsHarvestableInput.checked);
-                    finalMetadata.isHarvestable = flag;
-                    payload.isHarvestable = flag;
-                }
-                if (thingEditIsSalvageableInput) {
-                    const flag = Boolean(thingEditIsSalvageableInput.checked);
-                    finalMetadata.isSalvageable = flag;
-                    payload.isSalvageable = flag;
-                }
-                if (thingEditIsContainerInput) {
-                    const flag = Boolean(thingEditIsContainerInput.checked);
-                    finalMetadata.isContainer = flag;
-                    payload.isContainer = flag;
-                }
-                if (thingEditRequiresCheckToOpenInput) {
-                    const flag = Boolean(thingEditRequiresCheckToOpenInput.checked);
-                    finalMetadata.requiresCheckToOpen = flag;
-                    payload.requiresCheckToOpen = flag;
-                }
-                payload.metadata = finalMetadata;
-
-                const attributeBonusesValue = collectThingAttributeBonuses();
-                payload.attributeBonuses = attributeBonusesValue;
-
-                const causeStatusEffectValue = collectThingCauseStatusEffect();
-                if (causeStatusEffectValue) {
-                    if (causeStatusEffectValue.target) {
-                        payload.causeStatusEffectOnTarget = causeStatusEffectValue.target;
-                    }
-                    if (causeStatusEffectValue.equipper) {
-                        payload.causeStatusEffectOnEquipper = causeStatusEffectValue.equipper;
-                    }
-                } else {
-                    payload.causeStatusEffectOnTarget = null;
-                    payload.causeStatusEffectOnEquipper = null;
-                }
-
-                if (!payload.thingType) {
-                    payload.thingType = 'item';
                 }
 
                 try {
@@ -31291,6 +31295,7 @@
         }
             const chatSpinnerStatusBar = document.getElementById('chatSpinnerStatusBar');
             const chatSpinnerStatusText = document.getElementById('chatSpinnerStatusText');
+            const chatSpinnerStatuses = {};
             const locationNPCs = document.getElementById('locationNPCs');
             const toggleHiddenNpcsButton = document.getElementById('toggleHiddenNpcsButton');
             const toggleHiddenExitsButton = document.getElementById('toggleHiddenExitsButton');
@@ -32118,22 +32123,35 @@
             window.registerNpcContextMenu = registerNpcContextMenu;
 
             function showLocationOverlay(message = 'Loading location...') {
-                if (!chatSpinnerStatusBar) return;
-                window.AIRPG_WIDGETS.StatusSurface.attach(chatSpinnerStatusBar, {
-                    textElement: chatSpinnerStatusText, visibleClass: 'is-visible'
-                }).update({ text: message ? String(message) : chatSpinnerStatusText.textContent, visible: true, busy: true });
+                setChatSpinnerStatuses({ local: message ? String(message) : chatSpinnerStatuses.local });
             }
 
             function hideLocationOverlay() {
+                setChatSpinnerStatuses({ local: null });
+            }
+
+            function setChatSpinnerStatuses(statuses) {
                 if (!chatSpinnerStatusBar) return;
-                window.AIRPG_WIDGETS.StatusSurface.attach(chatSpinnerStatusBar, {
+                Object.assign(chatSpinnerStatuses, statuses);
+
+                const { movement, local, tool, chat, tinyBrain, tinyBrainBackground } = chatSpinnerStatuses;
+                const priorityMessage = movement || local || tool;
+                const text = priorityMessage
+                    ? [priorityMessage, tinyBrain || tinyBrainBackground].filter(Boolean).join(' · ')
+                    : (tinyBrain || chat || tinyBrainBackground || '');
+                if (chatSpinnerStatusText.textContent === text && chatSpinnerStatusBar.hidden === !text) return;
+
+                const surface = window.AIRPG_WIDGETS.StatusSurface.attach(chatSpinnerStatusBar, {
                     textElement: chatSpinnerStatusText, visibleClass: 'is-visible'
-                }).update({ text: '', visible: false, busy: false });
+                });
+                if (text) surface.update({ text, visible: true, busy: true });
+                else surface.update({ text: '', visible: false, busy: false });
             }
 
             if (typeof window !== 'undefined') {
                 window.showLocationOverlay = showLocationOverlay;
                 window.hideLocationOverlay = hideLocationOverlay;
+                window.setChatSpinnerStatuses = setChatSpinnerStatuses;
             }
 
         function setLocationEditStatus(message = '', type = null) {
@@ -40320,7 +40338,7 @@
                 row.appendChild(descriptionInputField);
                 const removeButton = createQuestRewardRemoveButton();
                 row.appendChild(removeButton);
-                questEditorRows.items.add(row, () => ({ nameInput, descriptionInput }), { removeButton });
+                questEditorRows.items.add(row, () => ({ nameInput, descriptionInput, rarity: normalizedRewardItem.rarity }), { removeButton });
             }
 
             function addQuestFactionRewardRow(reward = {}) {
@@ -41175,7 +41193,8 @@
                         }
                         return {
                             name,
-                            description: row.descriptionInput?.value?.trim() || ''
+                            description: row.descriptionInput?.value?.trim() || '',
+                            ...(row.rarity && { rarity: row.rarity })
                         };
                     })
                     .filter(Boolean);

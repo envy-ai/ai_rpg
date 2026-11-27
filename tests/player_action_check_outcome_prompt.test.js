@@ -39,6 +39,20 @@ test('standard and TinyBrain player-action prompts describe until clock-time dur
     );
 });
 
+test('final player-action and arrival prose receive the plain-language check', () => {
+    const guidance = readPrompt('player-action-dialogue.njk');
+    assert.match(guidance, /cut ominous flourishes, vague metaphors, and dramatic warnings/);
+    assert.match(guidance, /concrete consequence they can support and make any guess clear/);
+    assert.match(guidance, /Read the dialogue as spoken aloud/);
+    assert.match(readPrompt('player-action-dialogue-audit.njk'), /Would a real person in this character's situation say these words aloud\?/);
+    assert.match(readPrompt('player-action.njk'), /Write your final, refined prose[\s\S]*?include "_includes\/player-action-dialogue\.njk"/);
+    const arrival = readPrompt('player-action.tinybrain.njk').match(
+        /Write only the final refined DESTINATION portion[\s\S]*?as destinationProse/
+    );
+    assert.ok(arrival);
+    assert.match(arrival[0], /include "_includes\/player-action-dialogue\.njk"/);
+});
+
 test('shared player-action outcome contract covers every resolver result label', () => {
     const promptEnv = new nunjucks.Environment(
         new nunjucks.FileSystemLoader(promptsDir, { noCache: true }),
@@ -64,6 +78,23 @@ test('shared player-action outcome contract covers every resolver result label',
     assert.match(rendered, /reasonable practical intent/);
     assert.match(rendered, /Established canon remains authoritative/);
     assert.match(rendered, /new immediate fact needed to express an otherwise plausible successful result is allowed/);
+});
+
+test('direct damage requires the targeted combat resolver in both player-action modes', () => {
+    const promptEnv = new nunjucks.Environment(
+        new nunjucks.FileSystemLoader(promptsDir, { noCache: true }),
+        { autoescape: false }
+    );
+    const standard = readPrompt('player-action.njk');
+    const tinyBrain = readPrompt('player-action.tinybrain.njk');
+    const plan = promptEnv.render('_includes/player-action-resolution-plan.njk');
+
+    assert.match(standard, /committed player attack, call resolveAttack or resolveAreaAttack, or useTechnique/);
+    assert.ok(standard.indexOf('player-action-combat-resolution.njk') < standard.indexOf('In markdown format, list three'));
+    assert.match(plan, /including a swarm, needs an attack or damaging technique against the actual target/);
+    assert.match(plan, /Use the relevant skill, such as Spellcasting, in the attack or technique/);
+    assert.match(tinyBrain, /A standalone skill check leaves a direct attack pending[\s\S]+llmparse\('player_action_resolution_plan'\) as draftResolutions/);
+    assert.match(tinyBrain, /every narrated hit, injury, or defeat[\s\S]+llmparse\('player_action_resolution_plan'\) as revisionResolutions/);
 });
 
 test('skill-check tools preserve the result label as the first line of enriched content', () => {

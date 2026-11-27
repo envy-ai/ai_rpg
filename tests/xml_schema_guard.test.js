@@ -120,3 +120,36 @@ test('production location schema accepts parser-valid rich description and optio
     assert.match(parsed.data.description, /<em>canals<\/em>/);
     assert.equal(new XmlClosingTagGuard({ schema: locationSchema }).inspect(xml), null);
 });
+
+test('starting technique status recipe guard requires missing fields per selected component', async () => {
+    const techniqueSchema = loadXmlGenerationSchema('starting-technique.schema.xml');
+    const scanner = () => new XmlClosingTagGuard({ schema: techniqueSchema });
+    const start = '<technique><candidate><name>Grinding Call</name><description>Produce a low grinding vibration to signal pack location.</description><shortDescription>Low grinding vibration signals pack location</shortDescription><semanticKey>grinding_call_pack_signal</semanticKey><revisions><revision><acquisitionRequirements/><useRequirements/><target><kind>area</kind></target><check><kind>automatic</kind></check><recipe>';
+    const end = '</recipe></revision></revisions></candidate></technique>';
+    // The logged second attempt ended here after the guard rejected an invented statName.
+    const prefix = start + '<components><component><kind>buff</kind><statusStatKind>skill</statusStatKind>';
+    for (const closing of ['</', '</com']) assert.equal(scanner().isViablePrefix(prefix + closing), false);
+    assert.equal(scanner().isViablePrefix(prefix + '<'), true);
+    const chosen = await controller().inspectXml({ responseText: prefix + '<statName>', tokenRecords: [sampled('<statName>', prefix.length, [
+        { id: 2, token: '</', logprob: -0.2 }, { id: 3, token: '<statusModifierKind>', logprob: -0.3 }
+    ])], schema: techniqueSchema, remainingTokens: 50, continuationLimit: 5 });
+    assert.equal(chosen.alternative.token, '<statusModifierKind>');
+    const forced = await controller().inspectXml({ responseText: prefix + '<statName>', tokenRecords: [], schema: techniqueSchema, remainingTokens: 50, continuationLimit: 5 });
+    assert.equal(forced.rewindOffset, prefix.length);
+    assert.equal(forced.alternative.token, '<statusModifierKind>');
+    assert.ok(scanner().inspect(prefix + '</component>'));
+    const fields = '<statusModifierKind>fixed</statusModifierKind><statusName>Focus</statusName><statusDescription>Improves focus.</statusDescription>';
+    for (const kind of ['buff', 'debuff']) {
+        const body = `<kind>${kind}</kind>${fields}`;
+        assert.equal(scanner().inspect(start + `<components><component>${body}</component></components>` + end), null);
+        assert.equal(scanner().inspect(start + body + end), null);
+        assert.equal(scanner().inspect(start + `<components><component>${fields}<kind>${kind}</kind></component></components>` + end), null);
+        assert.equal(scanner().inspect(start + `<recipeId>standard-${kind}</recipeId>${fields}` + end), null);
+        assert.ok(scanner().inspect(start + `<recipeId>standard-${kind}</recipeId></recipe>`));
+    }
+    for (const kind of ['healing', 'damage']) {
+        assert.equal(scanner().inspect(start + `<components><component><kind>${kind}</kind></component></components>` + end), null);
+        assert.equal(scanner().inspect(start + `<kind>${kind}</kind>` + end), null);
+    }
+    assert.ok(scanner().inspect(start + `<components><component><kind>buff</kind>${fields}</component><component><kind>debuff</kind></component>`));
+});

@@ -46,6 +46,8 @@
         <description optional="true">text value</description>
       </check>
       <recipe optional="true">
+        <requires when="kind" equals="buff debuff" children="statusModifierKind statusName statusDescription"/>
+        <requires when="recipeId" equals="standard-buff standard-debuff" children="statusModifierKind statusName statusDescription"/>
         <kind optional="true">healing, damage, buff or debuff standard recipe intent</kind>
         <recipeId optional="true">text value</recipeId>
         <skillName optional="true">text value</skillName>
@@ -59,6 +61,7 @@
         <statusDescription optional="true">text value</statusDescription>
         <components optional="true">
           <component optional="true" multiple="true">
+            <requires when="kind" equals="buff debuff" children="statusModifierKind statusName statusDescription"/>
             <kind optional="true">healing, damage, buff or debuff</kind>
             <skillName optional="true">text value</skillName>
             <attributeName optional="true">text value</attributeName>

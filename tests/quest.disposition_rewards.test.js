@@ -480,7 +480,8 @@ test('completed quest directly grants item and currency rewards without event-ch
                 assert.deepEqual(seeds, [{
                     name: expectedName,
                     description: expectedDescription,
-                    itemOrScenery: 'item'
+                    itemOrScenery: 'item',
+                    ...(rewardIndex === 0 ? { rarity: 'legendary' } : {})
                 }]);
                 if (rewardIndex === 1) {
                     archiveSealAttempts += 1;
@@ -519,7 +520,8 @@ test('completed quest directly grants item and currency rewards without event-ch
             rewardItems: [
                 {
                     name: 'Archivist Token',
-                    description: 'A brass token stamped with the archive crest.'
+                    description: 'A brass token stamped with the archive crest.',
+                    rarity: 'legendary'
                 },
                 {
                     name: 'Archive Seal',
@@ -660,4 +662,46 @@ test('quest disposition rewards are exposed through editor and API source hooks'
     assert.match(viewSource, /normalizeQuestNpcDispositionRewards/);
     assert.match(viewSource, /gatherQuestNpcDispositionRewards/);
     assert.match(chatToolSource, /rewardNpcDispositions/);
+});
+
+test('promised reward rarity persists on native quest items while legacy items stay untyped', () => {
+    const quest = new Quest({ originLocationLevel: 1, relativeLevel: 0, name: 'Ending reward', rewardItems: [
+        { name: 'Legendary Lantern', description: 'An enduring light.', rarity: 'legendary' },
+        { name: 'Old token', description: 'A token.' }
+    ] });
+    const restored = Quest.fromJSON(quest.toJSON());
+    assert.equal(restored.rewardItems[0].rarity, 'legendary');
+    assert.equal(Object.hasOwn(restored.rewardItems[1], 'rarity'), false);
+});
+
+test('ending reward authoring requires one objective, portable item and new player favor before attaching', { concurrency: false }, async () => {
+    const saved = { config: Globals.config, factionById: Faction.getById, playerById: Player.getById, deps: Events._deps, handlers: Events._handlers, parsers: Events._parsers, aggregators: Events._aggregators, timeout: Events._baseTimeout, chat: LLMClient.chatCompletion };
+    const faction = { id: 'faction_ending', name: 'Wardens', favors: [], reputationTiers: [], getFavor() { return null; } };
+    const player = { id: 'player_ending', name: 'Hero', level: 3, health: 10, isDead: false, getFactionFavorGrant() {}, grantFactionFavor() {}, removeFactionFavorGrant() {}, addQuest(quest) { this.quest = quest; }, getQuestById(id) { return this.quest?.id === id ? this.quest : null; } };
+    const item = '<item><name>Star Lantern</name><description>A lamp carrying a fallen star.</description></item>';
+    const favor = '<benefits><factionFavor><factionId>faction_ending</factionId><label>Warden aid</label><description>Repeatable aid.</description><reason>The Wardens promised aid.</reason><newFavor><name>Warden aid</name><shortDescription>Receive aid</shortDescription><description>The Wardens aid the hero.</description><cooldownMinutes>60</cooldownMinutes><requiresTarget>false</requiresTarget><presence>anywhere</presence><effect><type>heal</type><magnitude>small</magnitude></effect></newFavor></factionFavor></benefits>';
+    const response = (objectives, rewards) => `<quest><relativeLevel>0</relativeLevel><name>Ending reward</name><description>The conflict ended.</description><objectives>${objectives}</objectives><rewards><xp>0</xp>${rewards}</rewards></quest>`;
+    const objective = '<objective><description>Ended the conflict.</description></objective>';
+    Globals.config = { ...(saved.config || {}), faction_quest_reputation_rewards: { trivial: 2, small: 4, medium: 8, large: 16, huge: 25 } };
+    Faction.getById = id => id === faction.id ? faction : null;
+    Player.getById = id => id === player.id ? player : null;
+    Events.initialize({ promptEnv: { render: () => '<template/>' }, parseXMLTemplate: () => ({ systemPrompt: 'system', generationPrompt: 'task' }), prepareBasePromptContext: async () => ({}), confirmQuestWithPlayer: async () => { throw new Error('unexpected offer'); }, Location: { getAll: () => [] }, fs: null, path: null, baseDir: null });
+    LLMClient.chatCompletion = async options => {
+        await assert.rejects(() => options.responseValidator(response(objective + objective, item + favor)), /exactly one required objective/);
+        await assert.rejects(() => options.responseValidator(response(objective, favor)), /item is required/);
+        await assert.rejects(() => options.responseValidator(response(objective, item)), /new repeatable favor/);
+        const valid = response(objective, item + favor);
+        await options.responseValidator(valid);
+        return valid;
+    };
+    try {
+        const context = { player, location: { id: 'loc_ending', baseLevel: 1 } };
+        await Events._handlers.received_quest.call(Events, [{ summary: 'The conflict ended.', questLine: { questLineId: 'mquest_ending', stageId: 'stage_1', endingReward: true } }], context);
+        assert.equal(context.stageQuests.length, 1);
+        assert.equal(context.stageQuests[0].rewardItems[0].rarity, 'legendary');
+        assert.equal(context.stageQuests[0].rewardBenefits[0].type, 'faction-favor');
+    } finally {
+        Globals.config = saved.config; Faction.getById = saved.factionById; Player.getById = saved.playerById; LLMClient.chatCompletion = saved.chat;
+        Events._deps = saved.deps; Events._handlers = saved.handlers; Events._parsers = saved.parsers; Events._aggregators = saved.aggregators; Events._baseTimeout = saved.timeout;
+    }
 });

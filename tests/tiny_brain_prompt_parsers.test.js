@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { loadXmlGenerationSchema } = require('../XmlGenerationSchema.js');
+const { XmlClosingTagGuard } = require('../XmlClosingTagGuard.js');
 
 const {
     parseAllowedCharacterSelection,
@@ -9,7 +11,7 @@ const {
     parseExactXmlRoot,
     parseGameIntroResult,
     parseNarrativeScope,
-    parseNeedBarCharactersResult,
+    parseNeedBarChangesResult,
     parseOutcomeAcknowledgement,
     parsePlayerActionDestination,
     parsePlayerActionVehicleDestination,
@@ -20,6 +22,7 @@ const {
     parsePlayerActionAccompanyingCharacters,
     parsePlayerActionHiddenContests,
     parsePlayerActionHiddenNotes,
+    parsePlayerActionNpcThoughts,
     parsePlayerActionDestinationNameOrNa,
     parsePlayerActionMovement,
     parsePlayerActionOptionalProse,
@@ -41,6 +44,43 @@ const {
     parseWhileYouWereAwayResult,
     parseWhileYouWereAwayStagedResult
 } = require('../TinyBrainPromptParsers.js');
+
+test('NPC thought checkpoint keeps XML and requires a name and thoughts for each NPC', () => {
+    const xml = '<npcThoughts>'
+        + '<npc><name>Bob &amp; Co.</name><thoughts>Wait.\nListen.</thoughts></npc>'
+        + '<npc><name>An unknown bystander</name><thoughts>Time to go.</thoughts></npc>'
+        + '</npcThoughts>';
+    assert.deepEqual(parsePlayerActionNpcThoughts(xml), {
+        normalizedResponse: xml,
+        debugEntry: {
+            title: 'NPC thoughts audit',
+            content: '- **Bob & Co.**\n  - Wait. Listen.\n- **An unknown bystander**\n  - Time to go.'
+        },
+        value: [
+            { name: 'Bob & Co.', thoughts: 'Wait. Listen.' },
+            { name: 'An unknown bystander', thoughts: 'Time to go.' }
+        ]
+    });
+    assert.deepEqual(parsePlayerActionNpcThoughts('<npcThoughts/>'), {
+        value: [],
+        normalizedResponse: '<npcThoughts/>'
+    });
+
+    const npc = fields => '<npcThoughts><npc>' + fields + '</npc></npcThoughts>';
+    assert.throws(() => parsePlayerActionNpcThoughts(npc('<thoughts>Wait.</thoughts>')), /missing <name>/);
+    assert.throws(() => parsePlayerActionNpcThoughts(npc('<name>Bob</name>')), /missing <thoughts>/);
+    assert.throws(() => parsePlayerActionNpcThoughts(npc('<name>Bob</name><thoughts> </thoughts>')), /<thoughts> is empty/);
+    assert.throws(() => parsePlayerActionNpcThoughts(npc('<name>Bob</name><thoughts><line>Wait.</line></thoughts>')), /Use plain text/);
+    assert.throws(() => parsePlayerActionNpcThoughts(npc('<name>Bob</name><name>Jane</name><thoughts>Wait.</thoughts>')), /duplicate <name>/);
+
+    const schema = loadXmlGenerationSchema('npc-thoughts.schema.xml');
+    for (const validXml of [xml, '<npcThoughts/>']) {
+        const guard = new XmlClosingTagGuard({ schema });
+        assert.equal(guard.inspect(validXml), null);
+        assert.equal(guard.terminalState(validXml).incomplete, false);
+    }
+    assert.ok(new XmlClosingTagGuard({ schema }).inspect(npc('<name>Bob</name>')));
+});
 
 test('container-open check accepts a unary plus on modifiers but rejects malformed integers', () => {
     const plan = amount => '<containerOpenCheck><type>unopposed</type><reason>Test</reason>'
@@ -277,111 +317,42 @@ test('XML roots accept surrounding commentary and fences but validate the final 
     );
 });
 
-test('need-bar characters parser enforces the staged XML contract', () => {
-    const xml = '<characters><character><name>Wanderer</name><affectedNeedBars>'
-        + '<needBar><id>stamina</id><changeDirection>decrease</changeDirection>'
-        + '<change>small</change><reason>swung a weapon</reason></needBar>'
-        + '</affectedNeedBars></character></characters>';
-    assert.equal(parseNeedBarCharactersResult(xml, ['stamina']).value, xml);
-    assert.equal(
-        parseNeedBarCharactersResult('<characters></characters>', ['stamina']).value,
-        '<characters></characters>'
-    );
-    const wrappedXml = 'Reviewing the update.\n```xml\n' + xml + '\n```\nThis is the final update.';
-    const wrappedParsed = parseNeedBarCharactersResult(wrappedXml, ['stamina']);
-    assert.equal(wrappedParsed.normalizedResponse, xml);
-    assert.throws(
-        () => parseNeedBarCharactersResult(
-            `Commentary.\n${xml.replace('<id>stamina</id>', '<id>hunger</id>')}\nDone.`,
-            ['stamina']
-        ),
-        /unknown need-bar id/i
-    );
-    assert.throws(
-        () => parseNeedBarCharactersResult(
-            xml.replace('</characters>', `${xml.slice('<characters>'.length, -'</characters>'.length)}</characters>`),
-            ['stamina']
-        ),
-        /duplicate character/i
-    );
-    const duplicateBarXml = xml.replace(
-        '</affectedNeedBars>',
-        '<needBar><id>STAMINA</id><changeDirection>decrease</changeDirection>'
-            + '<change>medium</change><reason>kept swinging</reason></needBar></affectedNeedBars>'
-    );
-    assert.throws(
-        () => parseNeedBarCharactersResult(duplicateBarXml, ['stamina']),
-        /duplicate need bar/i
-    );
-    assert.throws(
-        () => parseNeedBarCharactersResult(
-            xml.replace('<changeDirection>decrease</changeDirection>', '<changeDirection>lower</changeDirection>'),
-            ['stamina']
-        ),
-        /changeDirection.*increase or decrease/i
-    );
-    assert.throws(
-        () => parseNeedBarCharactersResult(
-            xml.replace('<change>small</change>', '<change>slightly</change>'),
-            ['stamina']
-        ),
-        /<change>.*small, medium, large/i
-    );
-    assert.throws(
-        () => parseNeedBarCharactersResult(
-            '<characters><commentary>Wanderer used stamina.</commentary></characters>',
-            ['stamina']
-        ),
-        /unexpected(?: direct child)? <commentary>/i
-    );
-    const longReasonXml = xml.replace(
-        'swung a weapon',
-        'one two three four five six seven eight nine ten eleven twelve'
-    );
-    assert.equal(
-        parseNeedBarCharactersResult(longReasonXml, ['stamina']).value,
-        longReasonXml
-    );
-    assert.equal(
-        parseNeedBarCharactersResult(`Planning:\n\`\`\`xml\n${xml}\n\`\`\``, ['stamina']).value,
-        xml
-    );
-
-    const fillAliasXml = xml
-        .replace('<changeDirection>decrease</changeDirection>', '<changeDirection>increase</changeDirection>')
-        .replace('<change>small</change>', '<change>fill</change>');
-    assert.equal(
-        parseNeedBarCharactersResult(fillAliasXml, ['stamina']).value,
-        fillAliasXml.replace('<change>fill</change>', '<change>full</change>')
-    );
-    const drainAliasXml = xml.replace('<change>small</change>', '<change>drain</change>');
-    assert.equal(
-        parseNeedBarCharactersResult(drainAliasXml, ['stamina']).value,
-        drainAliasXml.replace('<change>drain</change>', '<change>empty</change>')
-    );
-    assert.throws(
-        () => parseNeedBarCharactersResult(
-            xml.replace('<change>small</change>', '<change>full</change>'),
-            ['stamina']
-        ),
-        /requires <changeDirection>increase/i
-    );
-    assert.throws(
-        () => parseNeedBarCharactersResult(
-            fillAliasXml.replace('<changeDirection>increase</changeDirection>', '<changeDirection>decrease</changeDirection>'),
-            ['stamina']
-        ),
-        /requires <changeDirection>increase/i
-    );
+test('grouped need-bar parser expands all characters and preserves separate changes in document order', () => {
+    const group = (id, direction, change, reason, names) => `<needBarChange><id>${id}</id><changeDirection>${direction}</changeDirection><change>${change}</change><reason>${reason}</reason><characters>${names.map(name => `<character>${name}</character>`).join('')}</characters></needBarChange>`;
+    const xml = `<needBarChanges>${group('stamina', 'increase', 'fill', 'ate', ['Wanderer', 'Mira'])}${group('STAMINA', 'decrease', 'small', 'worked', ['Wanderer'])}</needBarChanges>`;
+    const result = parseNeedBarChangesResult(xml, ['stamina']);
+    assert.deepEqual(result.entries, [
+        { character: 'Wanderer', bar: 'stamina', direction: 'increase', magnitude: 'full', reason: 'ate' },
+        { character: 'Mira', bar: 'stamina', direction: 'increase', magnitude: 'full', reason: 'ate' },
+        { character: 'Wanderer', bar: 'stamina', direction: 'decrease', magnitude: 'small', reason: 'worked' }
+    ]);
+    assert.match(result.value, /<change>full<\/change>/);
+    assert.equal(result.normalizedResponse, result.value);
+    assert.deepEqual(parseNeedBarChangesResult('<needBarChanges/>', ['stamina']).entries, []);
+    const longReason = 'A long and detailed reason for this change. '.repeat(30).trim();
+    const wrapped = parseNeedBarChangesResult(`Plan: account for effort first.\n\`\`\`xml\n<needBarChanges>${group('stamina', 'decrease', 'drain', longReason, ['Mira'])}</needBarChanges>\n\`\`\``, ['stamina']);
+    assert.equal(wrapped.entries[0].magnitude, 'empty');
+    assert.equal(wrapped.entries[0].reason, longReason);
+    for (const [direction, magnitude] of [['increase', 'drain'], ['decrease', 'fill']]) {
+        assert.throws(() => parseNeedBarChangesResult(`<needBarChanges>${group('stamina', direction, magnitude, 'work', ['Mira'])}</needBarChanges>`, ['stamina']), /change|direction/i);
+    }
+    for (const invalid of [
+        '<needBarChanges><needBarChange>',
+        `<needBarChanges>${group('stamina', 'increase', 'small', 'work', ['Mira']).replace('<id>stamina</id>', '<id>stamina</id><id>stamina</id>')}</needBarChanges>`,
+        `<needBarChanges>${group('stamina', 'increase', 'small', 'work', ['Mira']).replace('<changeDirection>increase</changeDirection>', '<changeDirection>increase</changeDirection><changeDirection>increase</changeDirection>')}</needBarChanges>`
+    ]) {
+        assert.throws(() => parseNeedBarChangesResult(invalid, ['stamina']));
+    }
+    assert.throws(() => parseNeedBarChangesResult(`<needBarChanges>${group('stamina', 'decrease', 'small', 'work', ['Mira', 'mira'])}</needBarChanges>`, ['stamina']), /duplicate.*character/i);
+    assert.throws(() => parseNeedBarChangesResult(`<needBarChanges>${group('hunger', 'decrease', 'small', 'work', ['Mira'])}</needBarChanges>`, ['stamina']), /unknown need.bar/i);
+    assert.throws(() => parseNeedBarChangesResult(`<needBarChanges>${group('stamina', 'sideways', 'small', 'work', ['Mira'])}</needBarChanges>`, ['stamina']), /changeDirection/i);
+    assert.throws(() => parseNeedBarChangesResult('<needBarChanges><commentary>text</commentary></needBarChanges>', ['stamina']), /commentary/i);
 });
 
 test('TinyBrain need-bar and reward responses report independent problems', () => {
-    const invalidBars = '<characters><character><name>Wanderer</name><affectedNeedBars>'
-        + '<needBar><id>unknown</id><changeDirection>sideways</changeDirection><change>enormous</change><reason/></needBar>'
-        + '</affectedNeedBars></character><character><name>Companion</name><affectedNeedBars>'
-        + '<needBar><id>stamina</id><changeDirection>sideways</changeDirection><change>small</change><reason>walking</reason></needBar>'
-        + '</affectedNeedBars></character></characters>';
-    assert.throws(() => parseNeedBarCharactersResult(invalidBars, ['stamina']), error => {
+    const invalidBars = '<needBarChanges><needBarChange><id>unknown</id><changeDirection>sideways</changeDirection><change>enormous</change><reason/><characters><character>Wanderer</character></characters></needBarChange>'
+        + '<needBarChange><id>stamina</id><changeDirection>sideways</changeDirection><change>small</change><reason>walking</reason><characters><character>Companion</character></characters></needBarChange></needBarChanges>';
+    assert.throws(() => parseNeedBarChangesResult(invalidBars, ['stamina']), error => {
         assert.match(error.message, /unknown need-bar id/i);
         assert.match(error.message, /changeDirection/i);
         assert.match(error.message, /<change>/i);
@@ -490,6 +461,30 @@ test('player-action non-XML parsers enforce compact branch-safe answers', () => 
         ).value,
         { location: 'North Gate', region: 'North Reach' }
     );
+    assert.throws(
+        () => parsePlayerActionVehicleDestination(
+            'Location: Ember Hollow Village Square\nRegion: Ember Hollow',
+            fixedRouteVehicle
+        ),
+        /not in its allowed route.*QA West Platform.*QA East Platform/is
+    );
+    const vehicleDestinationRetryState = {};
+    assert.deepEqual(
+        parsePlayerActionVehicleDestination(
+            'Location: Ember Hollow Village Square\nRegion: Ember Hollow',
+            { ...fixedRouteVehicle, routeRecoveryAvailable: true }
+        ).value,
+        { location: 'Ember Hollow Village Square', region: 'Ember Hollow' },
+        'interactive turns defer off-route approval to the mutation boundary without choosing a different stop'
+    );
+    assert.throws(
+        () => parsePlayerActionVehicleDestination(
+            'Location: Ember Hollow Village Square\nRegion: Ember Hollow\nUnexpected: value',
+            { ...fixedRouteVehicle, routeRecoveryAvailable: true }
+        ),
+        /must contain only Location and Region lines/i,
+        'interactive recovery must not relax destination syntax'
+    );
     const representationRetryState = {};
     assert.throws(
         () => parsePlayerActionVehicleDestination(
@@ -518,30 +513,6 @@ test('player-action non-XML parsers enforce compact branch-safe answers', () => 
             { retryState: representationRetryState }
         ), /may not replace|same mechanical destination/i,
         'a recognized allowed stop cannot silently turn into a different stop'
-    );
-    assert.throws(
-        () => parsePlayerActionVehicleDestination(
-            'Location: Ember Hollow Village Square\nRegion: Ember Hollow',
-            fixedRouteVehicle
-        ),
-        /not in its allowed route.*QA West Platform.*QA East Platform/is
-    );
-    const vehicleDestinationRetryState = {};
-    assert.deepEqual(
-        parsePlayerActionVehicleDestination(
-            'Location: Ember Hollow Village Square\nRegion: Ember Hollow',
-            { ...fixedRouteVehicle, routeRecoveryAvailable: true }
-        ).value,
-        { location: 'Ember Hollow Village Square', region: 'Ember Hollow' },
-        'interactive turns defer off-route approval to the mutation boundary without choosing a different stop'
-    );
-    assert.throws(
-        () => parsePlayerActionVehicleDestination(
-            'Location: Ember Hollow Village Square\nRegion: Ember Hollow\nUnexpected: value',
-            { ...fixedRouteVehicle, routeRecoveryAvailable: true }
-        ),
-        /must contain only Location and Region lines/i,
-        'interactive recovery must not relax destination syntax'
     );
     assert.throws(
         () => parsePlayerActionVehicleDestination(
@@ -1254,7 +1225,7 @@ test('built-in XML parser contracts declare the envelope each parser accepts', (
     const contracts = {
         parseContainerOpenCheckPlan: 'containerOpenCheck', parseSceneSummaryBoundaries: 'sceneBoundaries',
         parseSceneSummaryEntry: 'scene', parsePlayerActionDestinationDecision: 'playerDestination',
-        parsePlayerActionHiddenContests: 'hiddenContests', parseNeedBarCharactersResult: 'characters',
+        parsePlayerActionHiddenContests: 'hiddenContests', parseNeedBarChangesResult: 'needBarChanges',
         parseRevisionDecision: 'revisionDecision', parseAllowedCharacterSelection: 'selectedCharacters',
         parseNarrativeScope: 'narrativeScope', parseOutcomeAcknowledgement: 'outcomeAcknowledgement',
         parseQuestRewardResult: 'questRewardResult', parseGameIntroResult: 'gameIntro',

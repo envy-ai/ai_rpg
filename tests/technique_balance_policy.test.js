@@ -125,6 +125,24 @@ test('mixed recipe feedback identifies every independent selector in the second 
     assert.equal(accepted.components[1].skillName, 'Spellcasting');
 });
 
+test('incomplete status recipes identify all missing fields with XML correction guidance', () => {
+    const resolve = recipe => Balance.resolveAuthoringRecipeProposal(recipe, { actor: actor(), policy: Balance.resolvePolicy({}) });
+    for (const [recipe, path] of [
+        [{ kind: 'buff', statusStatKind: 'skill' }, 'recipe'],
+        [{ components: [{ kind: 'buff', statusStatKind: 'skill' }] }, 'recipe\\.components\\[0\\]']
+    ]) {
+        assert.throws(() => resolve(recipe), error => {
+            for (const field of ['statusModifierKind', 'statusName', 'statusDescription']) {
+                assert.match(error.message, new RegExp(`${path}\\.${field}`));
+                assert.match(error.message, new RegExp(`<${field}>`));
+            }
+            assert.match(error.message, /fixed/);
+            assert.match(error.message, /percent/);
+            return true;
+        });
+    }
+});
+
 test('policy validation rejects unknown fields and coefficients that could break cost monotonicity', () => {
     const policy = structuredClone(Balance.DEFAULT_POLICY);
     assert.throws(() => Balance.validatePolicy({ ...policy, surprise: true }), /techniques\.balance\.surprise is unsupported/);

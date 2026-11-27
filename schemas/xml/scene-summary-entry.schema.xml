@@ -1,0 +1,9 @@
+<scene>
+  <index>The assigned start index</index>
+  <summary>One or two paragraphs summarizing the assigned scene</summary>
+  <details optional="true">Durable details as text, one fact per line</details>
+  <quote optional="true" multiple="true">
+    <character>Name of the speaking character</character>
+    <text>Exact notable quote from the assigned scene</text>
+  </quote>
+</scene>

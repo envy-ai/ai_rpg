@@ -15,14 +15,22 @@ function sourceBetween(startMarker, endMarker) {
     return apiSource.slice(start, end);
 }
 
-test('player-action quest and maintenance phases run after applied event checks', () => {
+test('player-cycle quest and maintenance phases run after NPC responses', () => {
     const source = sourceBetween(
         'const textToCheck = stripHiddenNotesFromText(aiResponse);',
         "} catch (eventError) {"
     );
     assert.match(source, /eventResult = await Events\.runEventChecks\(\{[\s\S]*?suppressHousekeeping:\s*true/);
-    assert.match(source, /questResult = await runQuestBeforeMaintenance\(eventResult,[\s\S]*?runAutomaticMaintenancePrompts/);
+    assert.match(source, /runTurnMaintenance = \(\) =>\s*runAutomaticMaintenancePrompts/);
     assert.doesNotMatch(source, /questCheckPromise|Promise\.all\(/);
+    const afterNpc = sourceBetween('npcTurns = await executeNpcTurnsAfterPlayer({', 'if (runTurnMaintenance) {');
+    assert.match(afterNpc, /executeNpcTurnsAfterPlayer/);
+    const npcStart = apiSource.indexOf('npcTurns = await executeNpcTurnsAfterPlayer({');
+    const questStart = apiSource.indexOf('questResult = await runQuestBeforeMaintenance(npcQuestEvidence || eventResult, runTurnMaintenance);', npcStart);
+    assert.ok(npcStart >= 0 && questStart > npcStart, 'quest and maintenance must follow NPC responses');
+    const completion = apiSource.slice(npcStart, questStart);
+    assert.match(completion, /npcQuestEvidence/);
+    assert.match(apiSource.slice(questStart, questStart + 2000), /afterCharacterActions:\s*true/);
 });
 
 test('XML event path sequences owned need-bar prompts and staggers independent ones', () => {

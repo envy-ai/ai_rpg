@@ -49,14 +49,41 @@ test('base context and quest check render getter-derived quest level and XP', as
         };
         LLMClient.chatCompletion = async () => '<quests></quests>';
         LLMClient.logPrompt = () => {};
-        await Events.runQuestChecks({ bypassInterval: true });
+        await Events.runQuestChecks({ bypassInterval: true, committedMovement: 'Bart moves to South & East Bridge.' });
         checkQuestXml(extractXml(renderedCheck, 'quests'));
+        const movement = Utils.parseXmlDocumentStrict(extractXml(renderedCheck, 'committedMovement'), 'text/xml');
+        assert.equal(movement.documentElement.textContent, 'Bart moves to South & East Bridge.');
     } finally {
         Events._deps = oldDeps;
         LLMClient.chatCompletion = oldCompletion;
         LLMClient.logPrompt = oldLog;
         Quest.clear();
     }
+});
+
+test('quest check renders committed movement safely and keeps original unfinished objective indices', () => {
+    const env = createPromptEnv();
+    env.opts.throwOnUndefined = false;
+    const rendered = env.render('_includes/quest-check.njk', {
+        committedMovement: 'Bart moves to South & East <Bridge>.',
+        currentQuestPromptList: [{ index: 4, name: 'Journey', description: 'Travel.', rewardXp: 0, giver: 'Guide', objectives: [
+            { description: 'First completed step', completed: true },
+            { description: 'Reach the bridge', completed: false },
+            { description: 'Another completed step', completed: true },
+            { description: 'Return home', completed: false }
+        ] }]
+    });
+    const movement = Utils.parseXmlDocumentStrict(extractXml(rendered, 'committedMovement'), 'text/xml');
+    assert.equal(movement.documentElement.textContent, 'Bart moves to South & East <Bridge>.');
+    const quests = Utils.parseXmlDocumentStrict(extractXml(rendered, 'quests'), 'text/xml');
+    const quest = quests.getElementsByTagName('quest')[0];
+    assert.equal(quest.getAttribute('index'), '4');
+    const objectives = Array.from(quest.getElementsByTagName('objective'));
+    assert.deepEqual(objectives.map(objective => [objective.getAttribute('index'), objective.textContent]), [
+        ['2', 'Reach the bridge'], ['4', 'Return home']
+    ]);
+    assert.match(rendered, /all supplied recentStoryHistory/);
+    assert.match(rendered, /recorded arrival can confirm a travel objective/i);
 });
 
 test('accepted objective changes publish and final completion removes the quest; detached quests do not', () => {

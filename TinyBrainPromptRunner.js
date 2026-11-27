@@ -13,7 +13,7 @@ const {
     parseContainerOpenCheckPlan,
     parseContainerPermanentlyOpened,
     parseExactXmlRoot,
-    parseNeedBarCharactersResult,
+    parseNeedBarChangesResult,
     parseNarrativeScope,
     parseOutcomeAcknowledgement,
     parsePlayerActionDestination,
@@ -25,6 +25,7 @@ const {
     parsePlayerActionTimePassedDuration,
     parsePlayerActionAccompanyingCharacters,
     parsePlayerActionHiddenContests,
+    parsePlayerActionNpcThoughts,
     parsePlayerActionHiddenNotes,
     parsePlayerActionDestinationNameOrNa,
     parsePlayerActionMovement,
@@ -243,7 +244,7 @@ function createTinyBrainRenderState() {
 
 class TinyBrainPromptExtension {
     constructor() {
-        this.tags = ['llm_dummy_action', 'llmparse', 'llmresult'];
+        this.tags = ['llm_dummy_action', 'llm_dummy_action_debug', 'llmparse', 'llmresult'];
     }
 
     parse(parser, nodes) {
@@ -267,6 +268,12 @@ class TinyBrainPromptExtension {
             return new nodes.CallExtension(this, 'renderDummyCheckpoint', args);
         }
 
+        if (token.value === 'llm_dummy_action_debug') {
+            const args = parser.parseSignature(null, false);
+            parser.advanceAfterBlockEnd(token.value);
+            return new nodes.CallExtension(this, 'renderDebugCheckpoint', args);
+        }
+
         if (token.value === 'llmresult') {
             const args = parser.parseSignature(null, false);
             parser.advanceAfterBlockEnd(token.value);
@@ -287,13 +294,22 @@ class TinyBrainPromptExtension {
         return new nodes.CallExtension(this, 'renderParserCheckpoint', args);
     }
 
-    renderDummyCheckpoint(context, target = null) {
+    renderDummyCheckpoint(context, target = null, debugTitle = null, debugLiveDeslop = false) {
         return this.#renderCheckpoint(context, {
             kind: 'dummy',
             parserName: null,
             parserArgs: [],
-            target
+            target,
+            debugTitle,
+            debugLiveDeslop
         });
+    }
+
+    renderDebugCheckpoint(context, title, liveDeslop = false, ...extraArgs) {
+        if (extraArgs.length || typeof title !== 'string' || !title.trim() || typeof liveDeslop !== 'boolean') {
+            throw new Error('llm_dummy_action_debug requires a non-empty title and accepts an optional boolean. Use unquoted true or false.');
+        }
+        return this.renderDummyCheckpoint(context, null, title.trim(), liveDeslop);
     }
 
     renderParserCheckpoint(context, parserName, ...runtimeArgs) {
@@ -379,6 +395,7 @@ class TinyBrainPromptRunner {
         finalParser = null,
         finalOutputContract = null,
         afterParse = null,
+        onDebugCheckpoint = null,
         onParseFailure = null,
         logPrompt = LLMClient.logPrompt.bind(LLMClient),
         metadataLabel = 'player_action_tinybrain',
@@ -426,6 +443,9 @@ class TinyBrainPromptRunner {
         if (afterParse !== null && typeof afterParse !== 'function') {
             throw new Error('TinyBrainPromptRunner afterParse must be a function when provided.');
         }
+        if (onDebugCheckpoint !== null && typeof onDebugCheckpoint !== 'function') {
+            throw new Error('TinyBrainPromptRunner onDebugCheckpoint must be a function when provided.');
+        }
         if (onParseFailure !== null && typeof onParseFailure !== 'function') {
             throw new Error('TinyBrainPromptRunner onParseFailure must be a function when provided.');
         }
@@ -455,7 +475,7 @@ class TinyBrainPromptRunner {
             container_open_check_plan: parseContainerOpenCheckPlan,
             container_permanently_opened: parseContainerPermanentlyOpened,
             exact_xml_root: parseExactXmlRoot,
-            need_bar_characters: parseNeedBarCharactersResult,
+            need_bar_changes: parseNeedBarChangesResult,
             narrative_scope: parseNarrativeScope,
             outcome_acknowledgement: parseOutcomeAcknowledgement,
             player_action_destination: parsePlayerActionDestination,
@@ -467,6 +487,7 @@ class TinyBrainPromptRunner {
             player_action_time_passed_duration: parsePlayerActionTimePassedDuration,
             player_action_accompanying_characters: parsePlayerActionAccompanyingCharacters,
             player_action_hidden_contests: parsePlayerActionHiddenContests,
+            player_action_npc_thoughts: parsePlayerActionNpcThoughts,
             player_action_hidden_notes: parsePlayerActionHiddenNotes,
             player_action_destination_name_or_na: parsePlayerActionDestinationNameOrNa,
             player_action_movement: parsePlayerActionMovement,
@@ -499,6 +520,7 @@ class TinyBrainPromptRunner {
         this.finalOutputContract = finalOutputContract;
         this.finalParser = finalParser;
         this.afterParse = afterParse;
+        this.onDebugCheckpoint = onDebugCheckpoint;
         this.onParseFailure = onParseFailure;
         this.logPrompt = logPrompt;
         this.metadataLabel = metadataLabel.trim();
@@ -696,6 +718,15 @@ class TinyBrainPromptRunner {
                     progressGroupId,
                     priorToolInvocations: allToolInvocations
                 });
+                const debugEntry = checkpoint.debugTitle
+                    ? {
+                        title: checkpoint.debugTitle,
+                        content: stepResult.parsed.value
+                    }
+                    : stepResult.parsed.debugEntry;
+                if (debugEntry && this.onDebugCheckpoint) {
+                    await this.onDebugCheckpoint(debugEntry);
+                }
                 messages = stepResult.messages;
                 logFilePath = stepResult.logFilePath;
                 allToolInvocations.push(...stepResult.toolInvocations);
@@ -974,7 +1005,7 @@ class TinyBrainPromptRunner {
     #resolveCheckpointParser(checkpoint) {
         if (checkpoint.kind === 'dummy') {
             return (response, parseContext = {}) => {
-                if (typeof response === 'string' && !response.trim()) {
+                if (!checkpoint.debugTitle && typeof response === 'string' && !response.trim()) {
                     const successfulToolInvocations = Array.isArray(parseContext.currentToolInvocations)
                         ? parseContext.currentToolInvocations.filter(invocation => (
                             invocation
@@ -1043,6 +1074,11 @@ class TinyBrainPromptRunner {
 
         for (let attempt = 0; attempt <= this.retryAttempts; attempt += 1) {
             PromptAuditLog.setAttempt(attempt + 1);
+            LLMClient.setTinyBrainProgressStep(progressGroupId, {
+                label: this.metadataLabel,
+                checkpoint: isFinal ? null : checkpoint.index + 1,
+                attempt: attempt + 1
+            });
             const promptTextForAttempt = attempt === 0
                 ? trimmedPrompt
                 : workingMessages[workingMessages.length - 1]?.content;
@@ -1406,6 +1442,8 @@ function checkpointsMatch(actual, expected) {
         && actual.kind === expected.kind
         && actual.parserName === expected.parserName
         && actual.target === expected.target
+        && actual.debugTitle === expected.debugTitle
+        && actual.debugLiveDeslop === expected.debugLiveDeslop
         && JSON.stringify(actual.parserArgs) === JSON.stringify(expected.parserArgs);
 }
 

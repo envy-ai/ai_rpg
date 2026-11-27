@@ -51,7 +51,7 @@ const {
     runTinyBrainPromptProgram,
 } = require("./TinyBrainPromptFamilies.js");
 const {
-    parseNeedBarCharactersResult,
+    parseNeedBarChangesResult,
     parseQuestRewardResult,
 } = require("./TinyBrainPromptParsers.js");
 const { buildQuestRewardResult } = require("./TinyBrainResultBuilders.js");
@@ -1074,6 +1074,17 @@ function locationBelongsToEventRegion(location, region) {
     return location.regionId === regionId
         || location.stubMetadata?.regionId === regionId
         || location.stubMetadata?.targetRegionId === regionId;
+}
+
+function departureTargetsEventLocation(deps, destinationLocation, destinationRegion, location) {
+    if (!location || !destinationLocation) return false;
+    const key = destinationLocation.toLowerCase();
+    if (normalizeString(location.id).toLowerCase() === key) return true;
+    const region = resolveEventRegionByName(deps, destinationRegion);
+    if (destinationRegion && !region) return normalizeString(location.name).toLowerCase() === key;
+    if (region && !locationBelongsToEventRegion(location, region)) return false;
+    if (normalizeString(location.name).toLowerCase() === key) return true;
+    return Boolean(location.id && resolveEventLocationByName({ ...deps, region }, destinationLocation)?.id === location.id);
 }
 
 async function resolveExitDiscoveryOrigin(entry, context, deps, eventLabel) {
@@ -2840,13 +2851,17 @@ class Events {
     static async resolveEventSignaledQuestCheck({
         eventResult = null,
         existingQuestResult = null,
+        committedMovement = null,
     } = {}) {
         if (!this.eventResultIndicatesAnyQuestObjectivesCompleted(eventResult)) {
             return existingQuestResult;
         }
 
         const questResult = existingQuestResult === null || existingQuestResult === undefined
-            ? await this.runQuestChecks({ bypassInterval: true })
+            ? await this.runQuestChecks({
+                bypassInterval: true,
+                ...(committedMovement ? { committedMovement } : {}),
+            })
             : existingQuestResult;
         if (questResult !== null && questResult !== undefined) {
             this.resetQuestCheckTurnCounter();
@@ -3134,6 +3149,22 @@ class Events {
         )).join(" | ");
     }
 
+    static _setAppliedNpcMovements(structured, entries) {
+        structured.parsed.npc_arrival_departure = entries;
+        if (!structured.rawEntries) structured.rawEntries = {};
+        structured.rawEntries.npc_arrival_departure = entries
+            .filter(entry => !entry.firstAppearance)
+            .map(entry => {
+                const parts = [entry.name, entry.action];
+                if (entry.destinationRegion || entry.destinationLocation || entry.destination) {
+                    parts.push(entry.destinationRegion || "", entry.destinationLocation || entry.destination || "");
+                }
+                if (typeof entry.hideFromPlayer === "boolean") parts.push(String(entry.hideFromPlayer));
+                return parts.join(" → ");
+            })
+            .join(" | ");
+    }
+
     static _appendItemAppearanceApplicationNotice(sequence, structured, errors) {
         const failures = errors.filter(error => error.code === "EVENT_ITEM_APPEAR_FAILED");
         if (!sequence || !failures.length) return;
@@ -3275,96 +3306,6 @@ class Events {
         };
 
         return true;
-    }
-
-    static _parseNeedBarPromptResponse(responseText) {
-        if (typeof responseText !== "string" || !responseText.trim()) {
-            throw new Error(
-                "Need-bar event check response is missing a <characters> block.",
-            );
-        }
-
-        const charactersXml = extractTinyBrainXmlResponse(responseText, "characters");
-        if (!/^<characters\b/i.test(charactersXml)) {
-            throw new Error("Need-bar event check response is missing a <characters> block.");
-        }
-        const doc = Utils.parseXmlDocumentStrict(charactersXml, "text/xml");
-        const root = doc?.documentElement;
-        if (!root || root.tagName !== "characters") {
-            throw new Error(
-                "Need-bar event check response did not parse into a <characters> document.",
-            );
-        }
-
-        const getText = (node, tagName) => {
-            if (!node || typeof node.getElementsByTagName !== "function") {
-                return "";
-            }
-            const child = node.getElementsByTagName(tagName)?.[0] || null;
-            const text = child?.textContent;
-            return typeof text === "string" ? text.trim() : "";
-        };
-
-        const sanitizeReason = (value) => {
-            if (typeof value !== "string") {
-                return null;
-            }
-            const trimmed = value.trim();
-            if (!trimmed || trimmed.toLowerCase() === "n/a") {
-                return null;
-            }
-            return trimmed;
-        };
-
-        const entries = [];
-        const characterNodes = Array.from(root.getElementsByTagName("character"));
-        for (const characterNode of characterNodes) {
-            const characterName = getText(characterNode, "name");
-            const affectedNeedBarsNode =
-                characterNode.getElementsByTagName("affectedNeedBars")?.[0] || null;
-            if (!affectedNeedBarsNode) {
-                continue;
-            }
-
-            const needBarNodes = Array.from(
-                affectedNeedBarsNode.getElementsByTagName("needBar"),
-            );
-            if (!needBarNodes.length) {
-                continue;
-            }
-
-            if (!characterName) {
-                throw new Error(
-                    "Need-bar event check response has a <character> with affected need bars but no <name>.",
-                );
-            }
-
-            for (const needBarNode of needBarNodes) {
-                const barId = getText(needBarNode, "id");
-                const direction = getText(needBarNode, "changeDirection").toLowerCase();
-                const magnitude = getText(needBarNode, "change").toLowerCase();
-                const reason = sanitizeReason(getText(needBarNode, "reason"));
-
-                if (!barId || !direction || !magnitude) {
-                    throw new Error(
-                        `Need-bar event check response entry for "${characterName}" is missing required fields.`,
-                    );
-                }
-                if (magnitude === "none") {
-                    continue;
-                }
-
-                entries.push({
-                    character: characterName,
-                    bar: barId,
-                    direction,
-                    magnitude,
-                    reason,
-                });
-            }
-        }
-
-        return entries;
     }
 
     static _serializeNeedBarPromptEntries(entries = []) {
@@ -3524,53 +3465,49 @@ class Events {
             throw new Error("Need-bar event check template did not produce prompts.");
         }
 
-        let requestPayloadForLog = null;
-        let responsePayloadForLog = null;
-        const responseText = useTinyBrainNeedBarChecks
-            ? await this._runTinyBrainNeedBarEventChecks({
+        if (useTinyBrainNeedBarChecks) {
+            return this._runTinyBrainNeedBarEventChecks({
                 initialRenderedTemplate: rendered,
                 templateContext,
                 tinyBrain,
                 promptEnv,
                 parseXMLTemplate,
-            })
-            : await LLMClient.chatCompletion({
-                messages: [
-                    { role: "system", content: parsedTemplate.systemPrompt },
-                    { role: "user", content: parsedTemplate.generationPrompt },
-                ],
-                metadataLabel: "need_bar_event_checks",
-                timeoutMs: this._baseTimeout,
-                temperature: 0,
-                validateXML: true,
-                validateXMLStrict: true,
-                expectedXmlRootTag: "characters",
-                requiredRegex: /<characters>[\s\S]*<\/characters>/i,
-                responseValidationRetryFeedback: true,
-                throwOnError: true,
-                responseValidator: response => this._parseNeedBarPromptResponse(response),
-                dumpReasoningToConsole: true,
-                stream: true,
-                // captureRequestPayload: (payload) => { requestPayloadForLog = payload; },
-                // captureResponsePayload: (payload) => { responsePayloadForLog = payload; }
-            });
-
-        if (!useTinyBrainNeedBarChecks) {
-            this.logEventCheck({
-                systemPrompt: parsedTemplate.systemPrompt,
-                generationPrompt: parsedTemplate.generationPrompt,
-                responseText,
-                metadataLabel: "need_bar_event_checks",
-                prefix: "need_bar_event_checks",
-                requestPayload: requestPayloadForLog,
-                responsePayload: responsePayloadForLog,
             });
         }
 
-        return {
+        const allowedNeedBarIds = baseContext.needBarDefinitions.map(definition => definition.id);
+        let accepted = null;
+        const responseText = await LLMClient.chatCompletion({
+            messages: [
+                { role: "system", content: parsedTemplate.systemPrompt },
+                { role: "user", content: parsedTemplate.generationPrompt },
+            ],
+            metadataLabel: "need_bar_event_checks",
+            timeoutMs: this._baseTimeout,
+            temperature: 0,
+            validateXML: true,
+            validateXMLStrict: true,
+            expectedXmlRootTag: "needBarChanges",
+            requiredRegex: /<needBarChanges(?:\s*\/>|\b[^>]*>[\s\S]*<\/needBarChanges\s*>)/i,
+            responseValidationRetryFeedback: true,
+            throwOnError: true,
+            responseValidator: response => {
+                accepted = { response, parsed: parseNeedBarChangesResult(response, allowedNeedBarIds) };
+            },
+            dumpReasoningToConsole: true,
+            stream: true,
+        });
+        const parsed = accepted?.response === responseText
+            ? accepted.parsed
+            : parseNeedBarChangesResult(responseText, allowedNeedBarIds);
+        this.logEventCheck({
+            systemPrompt: parsedTemplate.systemPrompt,
+            generationPrompt: parsedTemplate.generationPrompt,
             responseText,
-            entries: this._parseNeedBarPromptResponse(responseText),
-        };
+            metadataLabel: "need_bar_event_checks",
+            prefix: "need_bar_event_checks",
+        });
+        return { responseText: parsed.value, entries: parsed.entries };
     }
 
     static async _runTinyBrainNeedBarEventChecks({
@@ -3590,6 +3527,7 @@ class Events {
                 .map(definition => definition?.id)
                 .filter(id => typeof id === "string" && id.trim())
             : [];
+        let accepted;
         const result = await runTinyBrainPromptProgram({
             initialRenderedTemplate,
             templateContext,
@@ -3601,11 +3539,11 @@ class Events {
                 metadataLabel: "need_bar_event_checks",
                 toolDefinitions: [],
                 logPrefix: "need_bar_event_checks_tinybrain",
-                finalOutputContract: { xmlOutput: true, expectedXmlRootTag: "characters" },
-                finalParser: response => parseNeedBarCharactersResult(
-                    response,
-                    allowedNeedBarIds,
-                ),
+                finalOutputContract: { xmlOutput: true, expectedXmlRootTag: "needBarChanges" },
+                finalParser: response => {
+                    accepted = parseNeedBarChangesResult(response, allowedNeedBarIds);
+                    return accepted;
+                },
                 complete: async ({ messages, queueReservation }) => {
                     const response = await LLMClient.chatCompletion({
                         messages,
@@ -3632,7 +3570,7 @@ class Events {
                 },
             },
         });
-        return result.aiResponse;
+        return { responseText: result.aiResponse, entries: accepted.entries };
     }
 
     static _trackItemsFromParsing(parsedEntries = {}) {
@@ -3876,8 +3814,9 @@ class Events {
     static _scheduleHousekeepingForEventChecks({
         depth = 0,
         suppressHousekeeping = false,
+        isNpcTurn = false,
     } = {}) {
-        if (depth > 0 || suppressHousekeeping) {
+        if (depth > 0 || suppressHousekeeping || isNpcTurn) {
             return false;
         }
         const runner = this._getHousekeepingPromptRunner();
@@ -3923,6 +3862,7 @@ class Events {
         allowWithoutEventChecks = false,
         recentTextOverride = null,
         bypassInterval = false,
+        committedMovement = null,
     } = {}) {
         const config = this.config || Globals.config || {};
         if (config?.event_checks?.enabled === false && !allowWithoutEventChecks) {
@@ -4035,6 +3975,7 @@ class Events {
             promptType: "quest-check",
             omitGameHistory: true,
             currentQuestPromptList,
+            committedMovement,
         });
 
         const parsedQuestTemplate = parseXMLTemplate(renderedQuestCheck);
@@ -4428,6 +4369,12 @@ class Events {
                 hiddenExitTargets: eventCheckHiddenExitTargets,
         });
         templateContext.eventTechniqueAuthoringEnabled = techniqueContextStages.some(stage => stage.allowedTags.includes('techniqueChange'));
+        const disciplinePolicy = TechniqueService.getAutomaticTechniqueDisciplines();
+        templateContext.disciplinePolicy = disciplinePolicy;
+        templateContext.techniqueDisciplinePolicyActive = Boolean(disciplinePolicy);
+        if (templateContext.eventTechniqueAuthoringEnabled) {
+            templateContext.techniqueAuthoringInstructions = require('./TechniquePrompt.js').getTechniqueCreationInstructions({ disciplinePolicy });
+        }
         templateContext.techniqueSelectionInstructions = TechniqueSelectionContext.getTechniqueSelectionInstructions({ purpose: 'authoring' });
         if (useTinyBrainEventChecks) {
             templateContext.tinyBrainEventStages = techniqueContextStages;
@@ -4496,6 +4443,7 @@ class Events {
                     ignoredEventKeys: normalizedIgnoredEventKeys,
                     protectedConsumptionThingIds, location,
                     requireFinalStateTags: true,
+                    disciplinePolicy,
                 }),
                 buildRetryInstruction: (error) => [
                     `The previous <events> response could not be accepted: ${error?.message || error}`,
@@ -4583,6 +4531,7 @@ class Events {
                 ignoredEventKeys: normalizedIgnoredEventKeys,
                 protectedConsumptionThingIds, location,
                 requireFinalStateTags,
+                disciplinePolicy,
             },
         );
         const needBarPromptEntries = Array.isArray(needBarEventCheck?.entries)
@@ -4750,6 +4699,12 @@ class Events {
                 ...(xmlEvents.travelMove.structured.parsed.item_appear || []),
                 ...(xmlEvents.afterTravel.structured.parsed.item_appear || []),
             ]);
+        }
+        if (Object.hasOwn(xmlEvents.structured.parsed, "npc_arrival_departure")) {
+            const phases = [xmlEvents.beforeTravel, xmlEvents.travelMove, xmlEvents.afterTravel];
+            this._setAppliedNpcMovements(xmlEvents.structured, phases.flatMap(
+                phase => phase.structured.parsed.npc_arrival_departure || [],
+            ));
         }
         this._appendItemAppearanceApplicationNotice(
             eventSequence,
@@ -5125,8 +5080,9 @@ class Events {
         const housekeepingScheduled = this._scheduleHousekeepingForEventChecks({
             depth,
             suppressHousekeeping: Boolean(suppressHousekeeping),
+            isNpcTurn,
         });
-        const factionHousekeepingScheduled = depth === 0 && !suppressHousekeeping
+        const factionHousekeepingScheduled = depth === 0 && !suppressHousekeeping && !isNpcTurn
             && Boolean(this._getFactionHousekeepingPromptRunner())
             && this.shouldRunAutomaticFactionHousekeepingThisTurn();
 
@@ -5175,6 +5131,7 @@ class Events {
 
         const promptGroups = EVENT_PROMPT_ORDER;
 
+        const disciplinePolicy = TechniqueService.getAutomaticTechniqueDisciplines();
         const legacyTechniqueAuthoringEnabled = this._buildTinyBrainEventStages({
             eventSectionKind: normalizedEventSectionKind, eventMode: normalizedEventMode,
             ignoredEventKeys: normalizedIgnoredEventKeys, suppressTimeAdvance, suppressTrackerUpdates
@@ -5199,14 +5156,18 @@ class Events {
             }));
         const groupResponsesPromise = Promise.all(
             promptGroups.map(async (group, groupIndex) => {
+                const techniqueIndex = group.findIndex(definition => definition.key === 'technique_change');
                 const questions = group.map((definition) => {
-                    if (location?.name && typeof definition.prompt === "string") {
-                        return definition.prompt.replace(
+                    const prompt = disciplinePolicy && definition.key === 'technique_change'
+                        ? definition.prompt.replace('parent disciplineId OR new parent metadata', 'one allowed parent disciplineId')
+                        : definition.prompt;
+                    if (location?.name && typeof prompt === "string") {
+                        return prompt.replace(
                             /%CURRENT_LOCATION%/g,
                             location.name,
                         );
                     }
-                    return definition.prompt;
+                    return prompt;
                 });
 
                 const rendered = promptEnv.render("base-context.xml.njk", {
@@ -5217,8 +5178,11 @@ class Events {
                     actionText: normalizedActionText,
                     includePlayerActionBlock,
                     eventQuestions: questions,
-                    eventTechniqueAuthoringEnabled: legacyTechniqueAuthoringEnabled && group.some(definition => definition.key === 'technique_change'),
-                    selectedTechniqueDetails: group.some(definition => definition.key === 'technique_change') ? legacyTechniqueDetails : '',
+                    eventTechniqueAuthoringEnabled: legacyTechniqueAuthoringEnabled && techniqueIndex !== -1,
+                    techniqueAuthoringInstructions: techniqueIndex !== -1
+                        ? require('./TechniquePrompt.js').getTechniqueCreationInstructions({ disciplinePolicy }) : '',
+                    techniqueDisciplinePolicyActive: Boolean(disciplinePolicy),
+                    selectedTechniqueDetails: techniqueIndex !== -1 ? legacyTechniqueDetails : '',
                     eventCheckIgnoredEventKeys: Array.from(normalizedIgnoredEventKeys),
                     eventCheckIgnoreInstructions:
                         typeof eventCheckIgnoreInstructions === "string"
@@ -5259,6 +5223,14 @@ class Events {
                     // captureRequestPayload: (payload) => { requestPayloadForLog = payload; },
                     // captureResponsePayload: (payload) => { responsePayloadForLog = payload; }
                 };
+                if (disciplinePolicy && techniqueIndex !== -1) {
+                    requestOptions.responseValidationRetryFeedback = true;
+                    requestOptions.throwOnError = true;
+                    requestOptions.responseValidator = response => {
+                        const numbered = this._extractNumberedResponses(this._extractFinalEventBlock(response));
+                        this._parsers.technique_change(numbered.get(techniqueIndex + 1) || '', { disciplinePolicy });
+                    };
+                }
 
                 const [responseText, questResponseText] = await Promise.all([
                     LLMClient.chatCompletion(requestOptions),
@@ -5317,6 +5289,7 @@ class Events {
         const structured = this._parseEventPromptResponse(cleaned, {
             isFinalBlock: true,
             protectedConsumptionThingIds, location,
+            disciplinePolicy,
         });
         const needBarPromptEntries = Array.isArray(needBarEventCheck?.entries)
             ? needBarEventCheck.entries
@@ -6330,6 +6303,7 @@ class Events {
                         seeds: [{
                             name: requestedItemName,
                             description: rewardItem.description,
+                            ...(rewardItem.rarity && { rarity: rewardItem.rarity }),
                             itemOrScenery: "item",
                         }],
                         options: {
@@ -6800,7 +6774,7 @@ class Events {
         });
     }
 
-    static _parseEventPromptResponse(responseText, { isFinalBlock = false, ...consumptionOptions } = {}) {
+    static _parseEventPromptResponse(responseText, { isFinalBlock = false, disciplinePolicy, ...consumptionOptions } = {}) {
         if (typeof responseText !== "string") {
             throw new Error("Event check response must be a string.");
         }
@@ -6820,7 +6794,7 @@ class Events {
 
             rawGroups.get(definition.key).push(raw);
             const parser = this._parsers[definition.key];
-            const parsed = parser ? parser(raw) : raw;
+            const parsed = parser ? parser(raw, { disciplinePolicy }) : raw;
             const value =
                 typeof definition.postProcess === "function"
                     ? ensureArray(parsed).map((entry) => definition.postProcess(entry))
@@ -7337,6 +7311,7 @@ class Events {
         hiddenNpcNames = null,
         hiddenThingTargets = null,
         hiddenExitTargets = null,
+        disciplinePolicy,
     } = {}) {
         const normalizedSectionKind = this._normalizeTinyBrainEventSectionKind(
             sectionKind,
@@ -7711,16 +7686,6 @@ class Events {
                 continue;
             }
 
-            if (!registeredEvent) {
-                this._requireTinyBrainXmlEventFields(
-                    node,
-                    normalizedSectionKind,
-                    normalizedStageId,
-                );
-            }
-            if (tagName === "itemAppear") {
-                this._assertNewItemAppearanceName(node, eventLocation || Globals.location);
-            }
             if (
                 authoritativeMovementCompanionNameSet.size > 0
                 && (tagName === "npcArrival"
@@ -7741,6 +7706,17 @@ class Events {
                 ) {
                     continue;
                 }
+            }
+            if (!this._validateXmlNpcDeparture(node, tagName, eventLocation)) continue;
+            if (!registeredEvent) {
+                this._requireTinyBrainXmlEventFields(
+                    node,
+                    normalizedSectionKind,
+                    normalizedStageId,
+                );
+            }
+            if (tagName === "itemAppear") {
+                this._assertNewItemAppearanceName(node, eventLocation || Globals.location);
             }
             if (tagName === "thingArrival") {
                 const emittedName = this._getXmlDirectChildText(node, "thingName");
@@ -7830,7 +7806,7 @@ class Events {
                     continue;
                 }
             }
-            const mappedEvent = this._mapXmlEventNodeToLegacyRaw(node);
+            const mappedEvent = this._mapXmlEventNodeToLegacyRaw(node, { disciplinePolicy });
             if (!mappedEvent) {
                 continue;
             }
@@ -8171,15 +8147,15 @@ class Events {
                 parserOutputContracts: {
                     event_xml_stage: { xmlOutput: true, expectedXmlRootTag: "events" },
                     technique_selection: { xmlOutput: true, expectedXmlRootTag: "techniqueSelections" },
-                    need_bar_characters: { xmlOutput: true, expectedXmlRootTag: "characters" },
+                    need_bar_changes: { xmlOutput: true, expectedXmlRootTag: "needBarChanges" },
                 },
                 parsers: {
                     technique_selection: response => TechniqueSelectionContext.parseTechniqueSelections(response, { actors: TechniqueSelectionContext.actorsFromTechniqueContext(templateContext) }),
-                    need_bar_characters: (response, allowedNeedBarIds) => {
-                        const parsed = parseNeedBarCharactersResult(response, allowedNeedBarIds);
+                    need_bar_changes: (response, allowedNeedBarIds) => {
+                        const parsed = parseNeedBarChangesResult(response, allowedNeedBarIds);
                         return { ...parsed, value: {
                             responseText: parsed.value,
-                            entries: this._parseNeedBarPromptResponse(parsed.value),
+                            entries: parsed.entries,
                         } };
                     },
                     event_xml_stage: (
@@ -8233,6 +8209,7 @@ class Events {
                             hiddenNpcNames,
                             hiddenThingTargets,
                             hiddenExitTargets,
+                            disciplinePolicy: templateContext.disciplinePolicy,
                         });
                     },
                 },
@@ -8247,9 +8224,9 @@ class Events {
                 resultBuilders: {
                     event_xml_result: ({ assignments }) => {
                         if (templateContext.tinyBrainAppendNeedBarChecks) {
-                            const accepted = assignments.tinyBrainNeedBarCharacters;
+                            const accepted = assignments.tinyBrainNeedBarChanges;
                             if (typeof accepted?.responseText !== "string" || !Array.isArray(accepted.entries)) {
-                                throw new Error("Combined Tiny-brain event checks require validated need-bar characters.");
+                                throw new Error("Combined Tiny-brain event checks require validated need-bar changes.");
                             }
                             needBarEventCheck = accepted;
                         }
@@ -8260,7 +8237,7 @@ class Events {
                 },
                 complete: async ({ messages, checkpoint, queueReservation, appendLogSection }) => {
                     const isNeedBarCheckpoint = checkpoint.target === "tinyBrainNeedBarPlan"
-                        || checkpoint.parserName === "need_bar_characters";
+                        || checkpoint.parserName === "need_bar_changes";
                     const metadataLabel = isNeedBarCheckpoint ? "need_bar_event_checks" : "event_checks";
                     const complete = async () => {
                         const response = await LLMClient.chatCompletion({
@@ -8938,7 +8915,7 @@ class Events {
         return worldMinute;
     }
 
-    static _mapXmlEventNodeToLegacyRaw(node) {
+    static _mapXmlEventNodeToLegacyRaw(node, { disciplinePolicy } = {}) {
         const sourceTagName = node?.tagName;
         const tagName = this._resolveCoreXmlEventTag(sourceTagName) || sourceTagName;
         if (require('./FavorReceiptEvents.js').suppress(node,tagName)) return null;
@@ -8959,7 +8936,7 @@ class Events {
                 return { key: "equip_item", raw: `@equip:${Buffer.from(JSON.stringify(command)).toString("base64")}` };
             }
             case "techniqueChange": {
-                const command = TechniqueEvents.parseChangeXml(node);
+                const command = TechniqueEvents.parseChangeXml(node, { disciplinePolicy });
                 return { key: 'technique_change', raw: `@technique:${Buffer.from(JSON.stringify(command)).toString('base64')}` };
             }
             case "newExitDiscovered": {
@@ -9834,6 +9811,7 @@ class Events {
         const travelMoveRawLists = {};
         const afterRawLists = {};
         const ignoredDuringEvents = [];
+        const afterTravelDepartures = [];
         let phase = "before";
         let hasTravelBoundary = false;
         let hasArrived = false;
@@ -9885,7 +9863,7 @@ class Events {
                 continue;
             }
 
-            const mappedEvent = this._mapXmlEventNodeToLegacyRaw(child);
+            const mappedEvent = this._mapXmlEventNodeToLegacyRaw(child, { disciplinePolicy: options.disciplinePolicy });
             if (!mappedEvent) {
                 continue;
             }
@@ -9896,6 +9874,12 @@ class Events {
             }
             if (key === "item_appear" && phase !== "during") {
                 this._assertNewItemAppearanceName(child, options?.location || Globals.location);
+            }
+            if (key === "npc_arrival_departure" && phase !== "during") {
+                if (!this._validateXmlNpcDeparture(child, tagName, phase === "before" ? options?.location : null)) {
+                    continue;
+                }
+                if (phase === "after") afterTravelDepartures.push({ child, tagName });
             }
             if (phase === "before") {
                 this._appendXmlRawEvent(beforeRawLists, key, raw);
@@ -9935,6 +9919,12 @@ class Events {
             rawEventLists: travelMoveRawLists,
             structured: this._buildStructuredEventsFromRawLists(travelMoveRawLists, options),
         };
+        if (afterTravelDepartures.length) {
+            const arrivalLocation = this._resolveStructuredTravelMoveDestinationLocation(travelMove.structured);
+            for (const { child, tagName } of afterTravelDepartures) {
+                this._validateXmlNpcDeparture(child, tagName, arrivalLocation);
+            }
+        }
         const afterTravel = {
             rawEventLists: afterRawLists,
             structured: this._buildStructuredEventsFromRawLists(afterRawLists, options),
@@ -9954,6 +9944,21 @@ class Events {
             afterTravel,
             structured,
         };
+    }
+
+    static _validateXmlNpcDeparture(node, tagName, eventLocation) {
+        if (tagName !== "npcDeparture" && !(tagName === "npcArrivalDeparture"
+            && this._getXmlDirectChildText(node, "action").toLowerCase() === "left")) return true;
+        const npcName = this._getXmlDirectChildText(node, "npcName");
+        const rawLocation = this._getXmlDirectChildText(node, "destinationLocation");
+        const destinationLocation = normalizeOptionalEventLocationField(rawLocation);
+        if (!rawLocation || /^(?:none|n\/?a)$/i.test(rawLocation)) return false;
+        const destinationRegion = normalizeOptionalEventLocationField(this._getXmlDirectChildText(node, "destinationRegion"));
+        if (!destinationLocation || departureTargetsEventLocation(this._deps, destinationLocation, destinationRegion, eventLocation)) {
+            const scene = eventLocation?.name || eventLocation?.id || "the current location";
+            throw new Error(`npcDeparture for "${npcName}": destinationLocation "${rawLocation}" must name a different concrete location from "${scene}". Choose a plausible distinct place for the NPC to flee to, or omit the departure or leave destinationLocation empty to cancel it. Keep unrelated events.`);
+        }
+        return true;
     }
 
     static _extractFinalEventBlock(responseText) {
@@ -10139,6 +10144,7 @@ class Events {
             const entries = parsedMap[key];
             if (suppressedNpc?.has(key) || suppressedItems?.has(key) || suppressedMoves?.has(key)) {
                 if (key === "item_appear") this._setAppliedItemAppearances(parsedEvents, []);
+                if (key === "npc_arrival_departure") this._setAppliedNpcMovements(parsedEvents, []);
                 continue;
             }
             const registry = Globals.modExtensionRegistry || this._deps?.modExtensionRegistry || null;
@@ -10173,6 +10179,7 @@ class Events {
                 }
             } finally {
                 if (key === "item_appear") this._setAppliedItemAppearances(parsedEvents, entries);
+                if (key === "npc_arrival_departure") this._setAppliedNpcMovements(parsedEvents, entries);
                 if (key === "consume_item" && context.protectedConsumptionThingIds?.length && parsedEvents.rawEntries) {
                     parsedEvents.rawEntries.consume_item = entries.map(entry =>
                         [entry.item, entry.quantity, entry.reason || ""].join(" -> ")
@@ -10874,10 +10881,10 @@ class Events {
             reload_item: raw => this._parseChargeEventRaw(raw, 'reloadItem'),
             charge_adjust: raw => this._parseChargeEventRaw(raw, 'chargeAdjust'),
             equip_item: raw => this._parseEquipEventRaw(raw),
-            technique_change: raw => {
+            technique_change: (raw, { disciplinePolicy } = {}) => {
                 if (!raw || NO_EVENT_TOKENS.has(raw.trim().toLowerCase())) return [];
                 if (raw.trim().startsWith('@technique:')) return raw.split(' | ').map(value => TechniqueEvents.parseChange(Buffer.from(value.trim().slice(11), 'base64').toString('utf8')));
-                return TechniqueEvents.parseChangesXml(raw);
+                return TechniqueEvents.parseChangesXml(raw, { disciplinePolicy });
             },
             new_exit_discovered: (raw) =>
                 splitPipeList(raw)
@@ -13724,6 +13731,7 @@ class Events {
                     if (questLine && (!questLine.questLineId || !questLine.stageId)) {
                         throw new Error("received_quest questLine requires questLineId and stageId.");
                     }
+                    const endingReward = questLine?.endingReward === true;
                     const entryOriginLocationLevel = questLine
                         ? Quest.normalizeInteger(player.level,
                             'quest.originLocationLevel (player level for a main quest stage)', { required: true, minimum: 1 })
@@ -13746,14 +13754,17 @@ class Events {
                         giver: questGiverName,
                     };
 
+                    const disciplinePolicy = TechniqueService.getAutomaticTechniqueDisciplines();
                     const renderedTemplate = promptEnv.render("base-context.xml.njk", {
                         ...baseContext,
                         promptType: "quest-generate-rewards-v2",
                         shortDescription: questSummary,
                         quest: questSeed,
                         questOriginLocationLevel: entryOriginLocationLevel,
+                        mainQuestEndingReward: endingReward,
                         eligibleRouteKnowledgeRewards,
-                        questTechniqueXmlInstructions: require('./TechniqueXml.js').getTechniqueXmlInstructions(),
+                        questTechniqueXmlInstructions: require('./TechniqueXml.js').getTechniqueXmlInstructions({ disciplinePolicy }),
+                        techniqueDisciplinePolicyActive: Boolean(disciplinePolicy),
                         questRewardCharacterCandidates: Player.getAll().map(actor=>({id:actor.id,name:actor.name,isDead:actor.isDead})),
                         questRewardPropertyCandidates: [...Location.getAll().map(entity=>({kind:'location',id:entity.id,name:entity.name,ownerCharacterId:entity.ownerCharacterId})),...Region.getAll().map(entity=>({kind:'region',id:entity.id,name:entity.name,ownerCharacterId:entity.ownerCharacterId})),...Array.from(this._deps?.pendingRegionStubs || [], ([id,entity])=>require('./RewardPromptContext.js').compactProperty('region',{...entity,isStub:true},id))],
                     });
@@ -13789,7 +13800,7 @@ class Events {
 
                     let validatedQuestDraft = null;
                     const prepareQuestResponse = async (response) => {
-                        const questData = Events._parseQuestXml(response, { factionReputationRewards });
+                        const questData = Events._parseQuestXml(response, { factionReputationRewards, disciplinePolicy });
                         const questName = questData.name || Events._generateQuestName(questSummary);
                         const matchedQuest = !questLine && typeof player.getQuestByName === "function"
                             ? player.getQuestByName(questName) : null;
@@ -13797,12 +13808,36 @@ class Events {
                             originLocationLevel: matchedQuest ? matchedQuest.originLocationLevel : entryOriginLocationLevel,
                             relativeLevel: questData.relativeLevel,
                         }, { required: true });
+                        if (endingReward) {
+                            if (questData.objectives.length !== 1 || questData.objectives[0].optional) {
+                                throw new Error("quest.objectives must contain exactly one required objective for the main quest ending reward. Describe the established outcome the player already achieved.");
+                            }
+                            if (!questData.rewardItems.length) {
+                                throw new Error("quest.rewards.item is required for the main quest ending reward. Add a named and described portable item worthy of the ending; the server assigns legendary rarity to the first item.");
+                            }
+                            questData.rewardItems[0] = { ...questData.rewardItems[0], rarity: 'legendary' };
+                        }
+                        const rewardBenefits = Quest.normalizeRewardBenefits(
+                            Events._resolveQuestRewardBenefits(questData.rewardBenefits || [], {
+                                player,
+                                findActorByName,
+                                findLocationById,
+                                contextLabel: `Generated quest "${questName}" reward benefit`,
+                            }),
+                        );
+                        if (endingReward && !rewardBenefits.some(benefit =>
+                            ['faction-favor', 'individual-favor'].includes(benefit.type)
+                            && benefit.beneficiaryCharacterId === player.id
+                            && benefit.prepared.mode === 'new'
+                        )) {
+                            throw new Error("quest.rewards.benefits must give the completing player new repeatable favor access. Use newFavor inside factionFavor for an existing faction or inside individualFavor for an existing living provider. Give a grounded repeatable service commitment and omit beneficiaryCharacterId for the player.");
+                        }
                         return {
                             questData,
                             levelData,
                             questName,
                             questDescription: questData.description || questSummary,
-                            rewardItems: Array.isArray(questData.rewardItems) ? questData.rewardItems : [],
+                            rewardItems: Quest.normalizeRewardItems(questData.rewardItems),
                             rewardCurrency: Number.isFinite(questData.rewardCurrency) ? Math.max(0, questData.rewardCurrency) : 0,
                             rewardXp: questData.rewardXp,
                             rewardFactionReputation: Events._resolveQuestFactionRewardMap(questData.rewardFactionReputation),
@@ -13813,14 +13848,7 @@ class Events {
                                     contextLabel: `Generated quest "${questName}" NPC disposition reward`,
                                 }),
                             ),
-                            rewardBenefits: Quest.normalizeRewardBenefits(
-                                Events._resolveQuestRewardBenefits(questData.rewardBenefits || [], {
-                                    player,
-                                    findActorByName,
-                                    findLocationById,
-                                    contextLabel: `Generated quest "${questName}" reward benefit`,
-                                }),
-                            ),
+                            rewardBenefits,
                             rewardLargeItems: await Promise.all((questData.rewardLargeItems||[]).map(seed=>{
                                 const service=this._deps?.questLargeItemRewardService||Globals.questLargeItemRewardService;
                                 if (!service) throw new Error('Quest large-item preparation service is unavailable.');
@@ -14104,8 +14132,17 @@ class Events {
                             ...questCandidate,
                             questLineId: questLine.questLineId,
                             stageId: questLine.stageId,
+                            substageId: questLine.substageId,
                         });
-                        player.addQuest(stageQuest);
+                        try {
+                            player.addQuest(stageQuest);
+                        } catch (error) {
+                            if ((endingReward || questLine.substageId) && player.getQuestById(stageQuest.id) === stageQuest) {
+                                if (endingReward) context.attachedEndingRewardQuestId = stageQuest.id;
+                                else context.attachedSubstageQuestId = stageQuest.id;
+                            }
+                            throw error;
+                        }
                         context.questsAwarded.push(stageQuest);
                         if (!Array.isArray(context.stageQuests)) {
                             context.stageQuests = [];
@@ -16389,30 +16426,6 @@ class Events {
                     return null;
                 };
 
-                const isCurrentLocationDestination = (
-                    destinationLocationName,
-                    destinationRegionName,
-                ) => {
-                    const currentLocation = context.location || null;
-                    const trimmedLocation = normalize(destinationLocationName);
-                    if (!currentLocation || !trimmedLocation) {
-                        return false;
-                    }
-                    const locationMatches =
-                        (typeof currentLocation.id === "string" &&
-                            currentLocation.id.trim().toLowerCase() ===
-                            trimmedLocation.toLowerCase()) ||
-                        (typeof currentLocation.name === "string" &&
-                            currentLocation.name.trim().toLowerCase() ===
-                            trimmedLocation.toLowerCase());
-                    if (!locationMatches) {
-                        return false;
-                    }
-                    const trimmedRegion = normalize(destinationRegionName);
-                    return !trimmedRegion ||
-                        doesLocationMatchRegion(currentLocation, trimmedRegion);
-                };
-
                 const createOffscreenDepartureLocation = async ({
                     finalizedName,
                     destinationRegionName,
@@ -16579,6 +16592,7 @@ class Events {
 
                     const npc = findActorByName?.(finalizedName);
                     if (!npc) {
+                        if (action === "left") suppressedIndexes.add(index);
                         continue;
                     }
                     if (action === "arrived" || isFirstAppearance) {
@@ -16678,9 +16692,8 @@ class Events {
                         );
 
                         if (
-                            isCurrentLocationDestination(
-                                destinationLocationName,
-                                destinationRegionName,
+                            departureTargetsEventLocation(
+                                this._deps, destinationLocationName, destinationRegionName, context.location,
                             )
                         ) {
                             console.warn(
@@ -16727,14 +16740,14 @@ class Events {
                             console.warn(
                                 `NPC departure destination not found for ${finalizedName}: region='${destinationRegionName || ""}', location='${destinationLocationName || ""}'`,
                             );
+                            suppressedIndexes.add(index);
                             continue;
                         }
 
-                        if (
-                            getLocationId(targetLocation) &&
-                            getLocationId(context.location) &&
-                            getLocationId(targetLocation) === getLocationId(context.location)
-                        ) {
+                        const targetLocationId = getLocationId(targetLocation);
+                        if (targetLocationId && (
+                            targetLocationId === getLocationId(context.location) || targetLocationId === npc.currentLocation
+                        )) {
                             console.warn(
                                 `Ignoring NPC departure for ${finalizedName}: resolved destination is the current location.`,
                             );
@@ -16791,6 +16804,9 @@ class Events {
                             } else {
                                 throw new Error(`NPC ${finalizedName} cannot move: missing setLocation method.`);
                             }
+                            if (targetLocationId && npc.currentLocation !== targetLocationId) {
+                                throw new Error(`NPC ${finalizedName} did not move to location ${targetLocationId}.`);
+                            }
                             if (
                                 targetLocation &&
                                 typeof targetLocation.addNpcId === "function"
@@ -16800,8 +16816,8 @@ class Events {
                             if (entry.hideFromPlayer === true) {
                                 npc.hiddenFromPlayer = true;
                             }
-                            this.departedCharacters.add(finalizedName);
                             Player.notifyNpcPlacementCommitted(placementToken);
+                            this.departedCharacters.add(finalizedName);
                         } catch (error) {
                             if (placementToken?.accepted) throw error;
                             const rollbackErrors = [];
@@ -16821,6 +16837,7 @@ class Events {
                                 `Failed to move NPC ${finalizedName} to destination '${targetLocation?.name || destinationLocationName}':`,
                                 error.message,
                             );
+                            suppressedIndexes.add(index);
                         }
                     }
                 }
@@ -17881,7 +17898,14 @@ class Events {
                 if (!Array.isArray(context.needBarChanges)) {
                     context.needBarChanges = [];
                 }
+                const decreases = [];
+                const increases = [];
                 for (const entry of entries) {
+                    const ordered = Player.normalizeNeedBarChangeDirection(entry.direction) === "decrease"
+                        ? decreases : increases;
+                    ordered.push(entry);
+                }
+                for (const entry of [...decreases, ...increases]) {
                     const actor = findActorByName?.(entry.character);
                     if (!actor || typeof actor.applyNeedBarChange !== "function") {
                         continue;
@@ -19162,7 +19186,7 @@ class Events {
                 throw new Error(`${contextLabel} entry ${index + 1} must be an object.`);
             }
             const type = typeof entry.type === "string" ? entry.type.trim() : "";
-            if (['technique-learn','technique-upgrade'].includes(type)) return require('./QuestTechniqueRewards.js').prepare(entry,{player});
+            if (['technique-learn', 'technique-upgrade'].includes(type)) return entry;
             if (['faction-favor','individual-favor'].includes(type)) {
                 const {type:ignored,...proposal}=entry;
                 return require(type==='faction-favor'?'./QuestFactionFavorRewards.js':'./QuestIndividualFavorRewards.js').prepare(proposal,{player,findActorById:id=>Player.getById(id),findFactionById:id=>Faction.getById(id),source:{...(proposal.reason?{reason:proposal.reason}:type==='faction-favor'?{reason:proposal.description||'Quest repeatable favor commitment'}:{})}});
@@ -19404,7 +19428,7 @@ class Events {
         return appliedChanges;
     }
 
-    static _parseQuestXml(xmlContent, { factionReputationRewards } = {}) {
+    static _parseQuestXml(xmlContent, { factionReputationRewards, disciplinePolicy } = {}) {
         if (typeof xmlContent !== "string" || !xmlContent.trim()) {
             throw new Error("Quest generation response must be a non-empty string.");
         }
@@ -19578,7 +19602,15 @@ class Events {
                         const fields=favorXml.fields(node,['techniqueId','definitionRevision','discipline','label','description'],path);
                         if (Boolean(fields.techniqueId) === Boolean(fields.discipline)) throw new Error(`${path} requires exactly one techniqueId or discipline branch.`);
                         const raw={type:'technique-learn',label:favorXml.scalar(fields.label,`${path}.label`)||undefined,description:favorXml.scalar(fields.description,`${path}.description`)||undefined};
-                        if (fields.discipline) { const group=techniqueXml.parseTechniqueDisciplineGroupXml(fields.discipline,{disciplines:stagedDisciplines,maxTechniques:1}); if (group.candidateDiscipline&&!stagedDisciplines.some(d=>d.id===group.disciplineId)) stagedDisciplines.push(group.candidateDiscipline); Object.assign(raw,group.techniques[0]); }
+                        if (fields.discipline) {
+                            const group = techniqueXml.parseTechniqueDisciplineGroupXml(fields.discipline, {
+                                disciplines: stagedDisciplines, maxTechniques: 1, disciplinePolicy
+                            });
+                            if (group.candidateDiscipline && !stagedDisciplines.some(discipline => discipline.id === group.disciplineId)) {
+                                stagedDisciplines.push(group.candidateDiscipline);
+                            }
+                            Object.assign(raw, group.techniques[0]);
+                        }
                         else { raw.techniqueId=favorXml.scalar(fields.techniqueId,`${path}.techniqueId`); const value=favorXml.scalar(fields.definitionRevision,`${path}.definitionRevision`); if (value) raw.definitionRevision=Quest.normalizeInteger(value,`${path}.definitionRevision`,{required:true,minimum:1}); }
                         rewardBenefits.push(raw);
                     } else if (node.tagName === 'techniqueUpgrade') {

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const Utils = require('./Utils.js');
+const REQUIREMENT_ATTRIBUTES = ['when', 'equals', 'children'];
 
 // Bare flags are a schema-definition shorthand, never a generated-response repair.
 function expandBareFlags(source) {
@@ -27,6 +28,40 @@ function expandBareFlags(source) {
     return result;
 }
 
+function readConditionalRequirement(element, parentName) {
+    const location = `<${parentName}>/<requires>`;
+    const [when, equals, children] = REQUIREMENT_ATTRIBUTES.map(name => (element.getAttribute(name) || '').trim());
+    if (!when || !equals || !children || element.attributes.length !== REQUIREMENT_ATTRIBUTES.length
+        || Array.from(element.childNodes).some(node => node.nodeType === 1 || node.nodeValue?.trim())) {
+        throw new Error(`XML schema ${location} must be empty and have nonempty when, equals and children attributes. Use when for a single child name and whitespace-separated lists for equals and children.`);
+    }
+    return Object.freeze({ when, equals: Object.freeze(equals.split(/\s+/)), children: Object.freeze(children.split(/\s+/)) });
+}
+
+function compileConditionalRequirements(conditions, children, parentName) {
+    if (!conditions.length) return null;
+    const fields = new Map(children.map(child => [child.name, child]));
+    const selectors = Object.create(null);
+    for (const condition of conditions) {
+        const { when, equals } = condition;
+        const selector = fields.get(when);
+        if (!selector || selector.max !== 1 || selector.children.length || selector.markup) {
+            throw new Error(`XML schema <${parentName}>/<requires>/@when names ${when}, which is not a singleton text child. Name a declared direct leaf that allows one occurrence and no markup.`);
+        }
+        for (const name of condition.children) {
+            if (!fields.has(name)) throw new Error(`XML schema <${parentName}>/<requires>/@children names undeclared <${name}>. Declare that child on <${parentName}> or remove its name from the requirement.`);
+        }
+        const compiled = selectors[when] ??= { maxLength: 0, conditions: [] };
+        for (const value of equals) compiled.maxLength = Math.max(compiled.maxLength, value.length);
+        compiled.conditions.push(condition);
+    }
+    for (const selector of Object.values(selectors)) {
+        Object.freeze(selector.conditions);
+        Object.freeze(selector);
+    }
+    return Object.freeze(selectors);
+}
+
 function compileXmlGenerationSchema(source, { resolveReference = null, extensions = {} } = {}) {
     if (typeof source !== 'string' || !source.trim()) throw new TypeError('XML generation schema requires nonempty source.');
     const document = Utils.parseXmlDocumentStrict(expandBareFlags(source), 'text/xml');
@@ -51,6 +86,7 @@ function compileXmlGenerationSchema(source, { resolveReference = null, extension
         }
         const partialReference = flag('partial');
         const children = [];
+        const conditions = [];
         for (const child of Array.from(element.childNodes || []).filter(node => node.nodeType === 1)) {
             if (child.tagName === 'extensions' && child.hasAttribute('source')) {
                 if (Array.from(child.attributes).some(attribute => attribute.name !== 'source')
@@ -62,14 +98,19 @@ function compileXmlGenerationSchema(source, { resolveReference = null, extension
                 for (const fragment of fragments) {
                     if (!fragment || !Array.isArray(fragment.children)) throw new TypeError('XML schema extensions require compiled fragment roots.');
                     children.push(...fragment.children);
+                    if (fragment.conditionalRequirements) {
+                        for (const selector of Object.values(fragment.conditionalRequirements)) conditions.push(...selector.conditions);
+                    }
                 }
+            } else if (child.tagName === 'requires' && REQUIREMENT_ATTRIBUTES.some(name => child.hasAttribute(name))) {
+                conditions.push(readConditionalRequirement(child, element.tagName));
             } else children.push(compile(child));
         }
         const description = Array.from(element.childNodes || [])
             .filter(node => node.nodeType === 3 || node.nodeType === 4).map(node => node.nodeValue || '').join('').trim();
         let resolved = null;
         if (element.hasAttribute('ref')) {
-            if (typeof resolveReference !== 'function' || children.length || description) throw new Error('XML schema references need a resolver and an empty reference element.');
+            if (typeof resolveReference !== 'function' || children.length || conditions.length || description) throw new Error('XML schema references need a resolver and an empty reference element.');
             resolved = resolveReference(element.getAttribute('ref'));
             if (!resolved || resolved.name !== element.tagName) throw new Error(`XML schema reference root must match ${element.tagName}.`);
             children.push(...resolved.children.map(child => partialReference
@@ -78,9 +119,10 @@ function compileXmlGenerationSchema(source, { resolveReference = null, extension
         if (flag('markup') && children.length) throw new Error(`XML schema markup payload ${element.tagName} cannot declare child fields.`);
         if (children.length && description && !flag('text')) throw new Error(`XML schema container ${element.tagName} cannot also declare leaf text.`);
         if (new Set(children.map(child => child.name)).size !== children.length) throw new Error(`Duplicate child declaration in XML schema ${element.tagName}.`);
+        const conditionalRequirements = partialReference ? null : resolved?.conditionalRequirements || compileConditionalRequirements(conditions, children, element.tagName);
         return Object.freeze({ name: element.tagName, min: flag('optional') ? 0 : 1,
             max: flag('multiple') ? Infinity : 1, allowText: flag('text') || resolved?.allowText || false, markup: flag('markup') || resolved?.markup || false, children: Object.freeze(children),
-            description: resolved?.description || description });
+            conditionalRequirements, description: resolved?.description || description });
     };
     return compile(document.documentElement);
 }

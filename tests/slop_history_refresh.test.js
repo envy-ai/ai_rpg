@@ -111,7 +111,7 @@ test('a queued API history refresh cancelled by reset cannot poison a later prom
 test('live controller marks preparation failures terminal for TinyBrain retries', async () => {
     const fs = require('node:fs'), vm = require('node:vm');
     const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
-    const start = source.indexOf('        const createLiveDeslopControllerForPrompt = async () =>');
+    const start = source.indexOf('        const createLiveDeslopControllerForPrompt = async ({ includeNgrams = true } = {}) =>');
     const end = source.indexOf('        const formatLiveTokenStreamFallbackLogContent', start);
     assert.ok(start >= 0 && end > start);
     for (const failurePoint of ['queue', 'acquire']) {

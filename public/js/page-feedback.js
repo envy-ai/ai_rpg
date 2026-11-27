@@ -66,6 +66,18 @@
             }
             return this.dialog('Operation stopped', message, options);
         }
+        showModelThinkTagWarning() {
+            return this.dialog('Model reasoning tag filtered', 'The model returned a </think> tag. This may mean reasoning is enabled, or it may be a mistake by the model. Further </think> tags will be filtered out this session.');
+        }
+        formatTinyBrainStep(entry, { includeFamily = false } = {}) {
+            const step = entry?.tinyBrainStep;
+            if (!step) return '';
+            const stage = step.checkpoint === null ? 'final response' : `checkpoint ${step.checkpoint}`;
+            const description = `${stage} (attempt ${step.attempt})`;
+            if (!includeFamily) return description[0].toUpperCase() + description.slice(1);
+            const family = step.label.replace(/_tinybrain$/i, '').replace(/[_-]+/g, ' ');
+            return `TinyBrain ${description} · ${family.charAt(0).toUpperCase()}${family.slice(1)}`;
+        }
         async promptAction(id, action, clientId = null) {
             if (typeof id !== 'string' || !id || !['cancel','retry'].includes(action)) throw new Error('Invalid prompt action.');
             const response = await fetch(`/api/prompts/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(clientId ? { clientId } : {}) });
@@ -124,7 +136,42 @@
             this.render();
         }
         mount() { if (document.getElementById('chatForm') || document.querySelector('script[src="/js/chat.js"]')) return; this.dock = document.createElement('aside'); this.dock.className = 'page-feedback-progress prompt-progress-dock'; this.dock.setAttribute('aria-live','polite'); this.dock.setAttribute('aria-label','AI prompt activity'); document.body.append(this.dock); this.render(); this.connect(); window.addEventListener('pagehide', () => { this.closed = true; this.socket?.close(); }); }
-        connect() { if (this.closed) return; const id=`feedback-${Date.now()}-${Math.random().toString(36).slice(2)}`; this.socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?clientId=${encodeURIComponent(id)}`); this.socket.addEventListener('message', event => { try { const payload=JSON.parse(event.data); if(payload.type==='prompt_progress'){this.entries=payload.entries||[];this.render();}else if(payload.type==='prompt_progress_cleared'){this.entries=[];this.render();}else if(payload.type==='prompt_progress_group_failure')this.groupFailure(payload);else if(payload.type==='prompt_failed')window.AIRPG_PROMPT_WINDOWS.showFailure(payload); } catch(error){this.showError(error);} }); this.socket.addEventListener('close',()=>{if(!this.closed)setTimeout(()=>this.connect(),2000);}); }
+        connect() {
+            if (this.closed) return;
+            const id = `feedback-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+            this.socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?clientId=${encodeURIComponent(id)}`);
+            this.socket.addEventListener('message', event => {
+                try {
+                    const payload = JSON.parse(event.data);
+                    switch (payload.type) {
+                        case 'prompt_progress':
+                            this.entries = payload.entries || [];
+                            this.render();
+                            break;
+                        case 'prompt_progress_cleared':
+                            this.entries = [];
+                            this.render();
+                            break;
+                        case 'prompt_progress_group_failure':
+                            this.groupFailure(payload);
+                            break;
+                        case 'prompt_failed':
+                            window.AIRPG_PROMPT_WINDOWS.showFailure(payload);
+                            break;
+                        case 'model_think_tag_filtered':
+                            this.showModelThinkTagWarning();
+                            break;
+                    }
+                } catch (error) {
+                    this.showError(error);
+                }
+            });
+            this.socket.addEventListener('close', () => {
+                this.entries = [];
+                if (!this.presentationDisposed) this.render();
+                if (!this.closed) setTimeout(() => this.connect(), 2000);
+            });
+        }
         render() {
             if (!this.dock) return;
             if (!this.progressRows) {
@@ -142,10 +189,13 @@
                                     this.dialog(entry.label || 'Prompt', `${entry.promptText || ''}\n\n${entry.previewText || ''}${entry.failedResponses?.length ? `\n\nEarlier invalid responses:\n${entry.failedResponses.join('\n\n')}` : ''}`);
                                     return;
                                 }
-                                actions.setPending([action], true);
-                                try { await this.promptAction(entry.id, action); }
+                                actions.setPending(['cancel', 'retry'], true);
+                                try {
+                                    await this.promptAction(entry.id, action);
+                                    if (action === 'retry') this.notify(`Retry requested for ${entry.label || 'prompt'}.`);
+                                }
                                 catch (error) { this.showError(error, { returnFocus: button.isConnected ? button : document.activeElement }); }
-                                finally { if (!actions.destroyed) actions.setPending([action], false); }
+                                finally { if (!actions.destroyed) actions.setPending(['cancel', 'retry'], false); }
                             }
                         });
                         return row;
@@ -159,9 +209,15 @@
                         const hasContextProgress = Number.isFinite(entry.contextProgressFraction) && entry.contextProgressFraction > 0;
                         const importing = entry.progressPhase === 'context' && entry.isComplete !== true && entry.isGroupWaiting !== true && (!hasResponse || hasContextProgress);
                         const contextPercent = Number.isFinite(entry.contextProgressFraction) ? ` · ${Math.floor(entry.contextProgressFraction * 100)}%` : '';
-                        row.feedbackLabel.textContent = importing ? `${entry.label || 'Prompt'} · Importing context${contextPercent}` : `${entry.label || 'Prompt'} · ${entry.receivedCount ?? entry.bytes ?? 0} characters`;
+                        const step = this.formatTinyBrainStep(entry);
+                        const progress = entry.isRetrying ? 'Retrying…'
+                            : importing ? `Importing context${contextPercent}` : `${receivedCount ?? 0} characters`;
+                        const retry = entry.retries > 0 && !entry.isRetrying ? `Retry ${entry.retries}` : '';
+                        const label = [entry.label || 'Prompt', step, progress, retry].filter(Boolean).join(' · ');
+                        if (row.feedbackLabel.textContent !== label) row.feedbackLabel.textContent = label;
                         window.AIRPG_WIDGETS.ActionGroup.get(row).update(['view', 'cancel', 'retry'].map(id => ({
-                            id, className: 'btn', label: id[0].toUpperCase() + id.slice(1)
+                            id, className: 'btn', label: id[0].toUpperCase() + id.slice(1),
+                            disabled: id !== 'view' && (entry.isComplete || entry.isGroupWaiting || entry.isRetrying)
                         })));
                     },
                     dispose: row => window.AIRPG_WIDGETS.ActionGroup.destroyWithin(row)

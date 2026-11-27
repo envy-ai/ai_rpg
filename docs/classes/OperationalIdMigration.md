@@ -13,3 +13,5 @@ Bound Story/setup games retain the explicit unsupported guard: their independent
 Deterministic native operation IDs keep their semantics: player/NPC technique, NPC ordinary-attack, resolution and native charged-attack cache keys map their exact canonical source/actor selectors while retaining their known structure. Only directly UUID-backed opaque editor/learn operations receive fresh whole operation IDs. Arbitrary compound/provider strings are not substring-rewritten. Persisted `techniqueRecordId` use/change keys map with receipt operations, preserving observer deduplication.
 
 Saved housekeeping/review turn cursors and scene-summary `startEntryId`, `endEntryId` and `entryIndexMap[].entryId` follow their migrated canonical chat rows. Their timestamps, indices and prose remain unchanged.
+
+Faction housekeeping standing-evidence receipts follow their canonical turn and source IDs. Exact migrated operational UUIDs cited inside saved faction plan guidance and trigger conditions are updated in those fields to preserve bounded history retrieval.

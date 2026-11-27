@@ -123,6 +123,8 @@ Cancelled logical completions fail with terminal `PROMPT_CANCELLED` errors. They
 ## POST /api/prompts/:promptId/retry
 Abort the current in-flight LLM prompt attempt and immediately retry the same prompt call.
 
+For a TinyBrain prompt this retries the model request at the current checkpoint. Earlier checkpoints and completed tool calls keep their results. A successful response acknowledges the interruption request. The replacement response arrives through the usual prompt progress stream.
+
 Request:
 - Path: `promptId` is the tracked prompt-progress id.
 

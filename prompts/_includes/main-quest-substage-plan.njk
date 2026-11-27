@@ -1,0 +1,18 @@
+{% include "_includes/main-quest-state.njk" %}
+{% if mainQuestFull.followHeroJourney %}{% set heroJourneyBeats = mainQuestFull.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
+<task>
+The player has reached stage {{ mainQuestStageNumber }}. Outline the ordered substages for this stage alone. Include {% if mainQuestFull.substageRange.min == mainQuestFull.substageRange.max %}exactly {{ mainQuestFull.substageRange.min }}{% else %}between {{ mainQuestFull.substageRange.min }} and {{ mainQuestFull.substageRange.max }} inclusive{% endif %}. {% if mainQuestFull.followHeroJourney %}Use the stage's assigned Hero's Journey beat to shape the arc while leaving the player's choices open. {% endif %}Base the first substage on the current situation. Give each substage a distinct purpose with an exit condition the player can satisfy by more than one route. Each substage should contribute to fulfilling the parent stage's established exit condition. The final substage shares that exit condition, so omit its exitCondition element.
+
+Use the parent stage's established title, outline and exit condition as given. Respect actual outcomes, established facts, cast roles and player agency. Write GM-private outlines only. The game will develop objectives, hooks, giver details and introductory scenes when each substage is reached. The player may also satisfy the parent exit condition earlier through a route that bypasses some of these substages.
+</task>
+
+Output only XML with this schema:
+<mainQuestSubstagePlan>
+  <substages>
+    <substage>
+      <title>Short substage title.</title>
+      <outline>What this part of the stage is about, GM-private.</outline>
+      <exitCondition>What must become true in the world for this substage to be complete. Omit the element for the final substage.</exitCondition>
+    </substage>
+  </substages>
+</mainQuestSubstagePlan>

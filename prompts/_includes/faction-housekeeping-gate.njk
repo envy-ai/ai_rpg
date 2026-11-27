@@ -1,0 +1,32 @@
+Assess each supplied faction and each trigger in its inventory. Use only the bounded evidence and current canonical facts. Give exactly one brief evidence sentence per faction, even for a faction with no trigger. Include what closed any missed opportunities in that same sentence. Cite exact supplied source references for observations. Leave proposals for the full review if the game requests one.
+
+Use one exact label for each trigger.
+
+- Use activated when the specific condition is met and the opportunity is currently actionable.
+- Use nearly activated when a concrete development brings the opportunity close and an identifiable requirement remains unmet.
+- Use not activated when the evidence establishes neither activation, proximity, nor closure. Use this label for an unresolved evidence gap.
+- Use missed when cited evidence establishes that the opportunity has expired or become impossible. Cite the closure source in that trigger's references. Uncertainty, a missing passage, or a lack of activation alone leaves the opportunity unresolved.
+
+Compare closesAtWorldMinute with current total world minute and cite world_time in the trigger's references when the time boundary has arrived or passed. An impossibility established by other supplied evidence can close an opportunity even before its time boundary or when there is no time boundary. A missed trigger can inform future planning and cannot retroactively cause an activity. Only an actual supplied passage communicating a still-active deadline can establish an exception to the per-thread awareness rule. Exact older references are available to assess specific triggers but do not establish fresh evidence for standing triggers.
+
+A standing trigger watches for newly established evidence of direct organizational involvement. Activate it only for a concrete stake, action, or constraint shown by a fresh source. Cite that exact source in the standing trigger's own references, excluding any source marked previously used by that faction. Repeated background facts, a member's personal agenda, and speculative opportunities leave it inactive. Standing triggers have no closing window.
+
+Return only this XML. Include one faction row per supplied faction and one trigger row per listed trigger for that faction.
+<factionHousekeepingGate>
+  <factions>
+    <faction>
+      <factionRef>Exact faction ID</factionRef>
+      <evidence>One brief sentence grounding this faction's assessment.</evidence>
+      <references><reference>Exact supporting source reference</reference></references>
+      <triggers>
+        <trigger>
+          <triggerId>Exact trigger ID listed for this faction</triggerId>
+          <status>activated</status>
+          <references><reference>Exact supporting source reference</reference></references>
+        </trigger>
+      </triggers>
+    </faction>
+  </factions>
+</factionHousekeepingGate>
+
+Cite evidence for activated and nearly activated using faction or trigger references. Each missed trigger and each activated standing trigger needs its own references. Keep all explanation in the faction's single evidence sentence. Omit empty references and omit triggers when there are no listed triggers. Keep text fields plain, escape XML-special characters, and omit attributes and extra fields.

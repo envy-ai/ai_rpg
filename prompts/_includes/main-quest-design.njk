@@ -1,0 +1,42 @@
+{% set premise = mainQuestGeneration.premiseDraft %}
+<acceptedMainQuestConcept mode="{{ premise.mode | xmlText }}">
+  <title>{{ premise.title | xmlText }}</title>
+  <premise>{{ premise.premise | xmlText }}</premise>
+  <hiddenTruth>{{ premise.hiddenTruth | xmlText }}</hiddenTruth>
+  <antagonist>
+    <description>{{ premise.antagonist.description | xmlText }}</description>
+    {% if premise.antagonist.factionId %}<factionId>{{ premise.antagonist.factionId | xmlText }}</factionId>{% endif %}
+    {% if premise.antagonist.npcId %}<npcId>{{ premise.antagonist.npcId | xmlText }}</npcId>{% endif %}
+  </antagonist>
+  {% if premise.roles.length %}<roles>
+{% for role in premise.roles %}    <role><key>{{ role.key | xmlText }}</key><description>{{ role.description | xmlText }}</description>{% if role.boundTo %}<boundTo type="{{ role.boundTo.type | xmlText }}">{{ (role.boundTo.name or role.boundTo.id) | xmlText }}</boundTo>{% endif %}</role>
+{% endfor %}  </roles>{% endif %}
+</acceptedMainQuestConcept>
+{% if mainQuestGeneration.playerGoal %}<playerGoal>{{ mainQuestGeneration.playerGoal | xmlText }}</playerGoal>
+{% endif %}
+{% if mainQuestGeneration.previous %}
+{% set mainQuestFull = mainQuestGeneration.previous %}
+{% include "_includes/main-quest-state.njk" %}
+{% endif %}
+{% if mainQuestGeneration.followHeroJourney %}{% set heroJourneyBeats = mainQuestGeneration.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
+
+<task>
+Turn the accepted premise into {% include "_includes/main-quest-stage-count.njk" %}.{% if mainQuestGeneration.stageRange.min != mainQuestGeneration.stageRange.max and not mainQuestGeneration.followHeroJourney %} Choose the count that fits the story.{% endif %} Keep the premise, hidden truth, and cast as established. Use the existing world and actual story so far.
+
+Each stage should be a broad arc that can support {% if mainQuestGeneration.substageRange.min == mainQuestGeneration.substageRange.max %}{{ mainQuestGeneration.substageRange.min }}{% else %}{{ mainQuestGeneration.substageRange.min }} to {{ mainQuestGeneration.substageRange.max }}{% endif %} meaningful quests, with one quest per substage. Give each stage a distinct purpose and a concrete exit condition describing a change in the world the player could bring about in several ways. Each substage will contribute to that outcome. Write only broad stage outlines here. Build toward challenges and consequences of increasing significance.
+
+Where the game's tone supports it, include opportunities for combat and journeys to distinct, previously unexplored dangerous regions. Allow alternative routes such as diplomacy or stealth. Give the storyline a concrete resolution and include two or three possible endings. Each ending should resolve the main conflict and leave the world playable. Respect established facts, the player's agency, and the banned tropes.
+</task>
+
+Output only XML with this schema:
+<mainQuestDesign>
+  <stages>
+    <stage>
+      <title>Short stage title.</title>
+      <outline>What this broad arc is about, GM-private.</outline>
+      <exitCondition>What must become true in the world for this stage to be complete.</exitCondition>
+    </stage>
+  </stages>
+  <endings><ending><description>One possible resolution of the main quest.</description></ending></endings>
+{% set pressureEnabled = mainQuestGeneration.pressureEnabled %}{% include "_includes/main-quest-pressure-schema.njk" %}
+</mainQuestDesign>

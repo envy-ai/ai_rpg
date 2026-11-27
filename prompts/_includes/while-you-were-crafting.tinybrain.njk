@@ -18,6 +18,20 @@ Return only a Markdown outline in this format, with one character heading per ac
   * Action: One short sentence about what this character does during the available time.
 {% llmparse('crafting_interlude_initiatives') %}
 
-Write the player-facing scene from the feasible actions selected above. Keep both worksheets private.
+{% include "_includes/tinybrain-npc-thoughts-audit.njk" %}
+
+Write a first draft of the player-facing scene from the feasible actions selected above. Keep both worksheets and the NPC thoughts private.
 
 {{ interludeResult() }}
+
+{% llmparse('crafting_interlude_draft') as craftingInterludeDraft %}
+
+{% if craftingInterludeDraft | length %}
+{% include "_includes/tinybrain-dialogue-audit.njk" %}
+
+Write a second draft of the player-facing scene. Apply the dialogue audit's corrections, preserve the resolved crafting outcome, and keep the narrated activities grounded in the private plan. Keep the worksheets, NPC thoughts, and audit private.
+
+{{ interludeResult() }}
+{% else %}
+{% llmresult('empty_crafting_interlude') %}
+{% endif %}

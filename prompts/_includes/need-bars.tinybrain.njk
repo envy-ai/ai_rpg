@@ -8,7 +8,7 @@ Write only a Markdown outline in this format:
 * Character name
   * Need bar: One sentence about how and why it should change.
 
-Use one top-level bullet per character and one indented bullet per affected need bar. Omit unaffected need bars and characters with no changes. If no need bars change, write exactly N/A. Do not include headings, code fences, HTML, XML, or extra analysis. Do not write XML yet.
+Use one top-level bullet per character and one indented bullet per distinct adjustment. A need bar may have more than one bullet when separate effects change it, such as expenditure and recovery. Omit unaffected need bars and characters with no changes. If no need bars change, write exactly N/A. Do not include headings, code fences, HTML, XML, or extra analysis. Do not write XML yet.
 
 {% if tinyBrainAppendNeedBarChecks %}
 {% llm_dummy_action as tinyBrainNeedBarPlan %}
@@ -16,6 +16,6 @@ Use one top-level bullet per character and one indented bullet per affected need
 {% llm_dummy_action %}
 {% endif %}
 
-Characters phase: Using your completed planning analysis, return the affected need bars in the exact schema below. Include only characters and need bars that changed. Output only one `<characters>...</characters>` XML block, with no planning text, commentary, or markdown fences.
+Changes phase: Using your completed planning outline, return the grouped adjustments in the exact schema below. Output only one `<needBarChanges>...</needBarChanges>` XML block or the self-closing empty form, with no planning text, commentary, or Markdown fences.
 
-{% include "_includes/need-bars-characters-schema.njk" %}
+{% include "_includes/need-bars-changes-schema.njk" %}

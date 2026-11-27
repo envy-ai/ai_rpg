@@ -123,6 +123,30 @@ test('attachment preflight reports independent invalid references without instal
     });
 });
 
+test('new attachment candidates validate skill and attribute references on revision and effect checks', async () => {
+    await withTechniqueWorld(({ player }) => {
+        player.setAbilities([ability]);
+        player.setSkillValue('Spellcasting', 3);
+        const before = TechniqueService.toJSON();
+        const actorBefore = player.getAbilities();
+        for (const field of ['skill', 'opposedSkill', 'attribute', 'opposedAttribute']) {
+            for (const perEffect of [false, true]) {
+                const check = { kind: 'opposed', skill: 'Spellcasting', opposedSkill: 'Spellcasting', attribute: 'intelligence', opposedAttribute: 'intelligence', [field]: 'ImaginaryReference' };
+                const effects = [{ id: 'ward', kind: 'buff', status: { name: 'Ward', description: 'A ward.', duration: 1, attributes: [{ attribute: 'strength', modifier: 1 }] }, ...(perEffect ? { check } : {}) }];
+                const candidate = { name: 'Attached Check', description: 'A checked action.', semanticKey: `attached-${field}-${perEffect}`, disciplineId: 'discipline-integration', aliases: [], revisions: [mechanics({ check: perEffect ? { kind: 'automatic' } : check, effects })] };
+                const entries = [{ abilityId: ability.id, statusEffects: [{ description: 'Grants an action.', duration: -1, techniqueEntries: [{ candidate }] }] }];
+                assert.throws(() => TechniqueService.previewAbilityAttachmentBatch({ actor: player, entries }), error => {
+                    assert.match(error.message, new RegExp(`check\\.${field}`));
+                    assert.match(error.message, /ImaginaryReference/);
+                    return true;
+                }, `${field}, perEffect=${perEffect}`);
+            }
+        }
+        assert.deepEqual(TechniqueService.toJSON(), before);
+        assert.deepEqual(player.getAbilities(), actorBefore);
+    }, { includeMana: true });
+});
+
 test('status modifier validation preserves both magnitudes and rejects invalid values', () => {
     const status = new StatusEffect({ description: 'Test', attributes: [{ attribute: 'strength', modifier: -2, percentModifier: -10 }], skills: [{ skill: 'Spellcasting', percentModifier: 15 }], maxHealthPercent: -20 });
     assert.deepEqual(status.toJSON().attributes, [{ attribute: 'strength', modifier: -2, percentModifier: -10 }]);

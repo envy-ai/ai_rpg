@@ -11,6 +11,11 @@ const normalized = value => String(value || '').trim().normalize('NFC').toLowerC
 const ordered = value => Array.isArray(value) ? value.map(ordered)
     : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, ordered(value[key])])) : value;
 const equal = (a, b) => JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
+const comparableDesign = blueprint => {
+    const design = ItemCatalogue.normalizeOptionalDesignFields({ ...blueprint });
+    if (typeof design.slot === 'string') design.slot = design.slot.trim().toLowerCase();
+    return design;
+};
 
 const INSTANCE_TOP_LEVEL = new Set([
     'id', 'createdAt', 'lastUpdated', 'imageId', 'imagePrompt', 'count', 'level', 'relativeLevel',
@@ -27,7 +32,7 @@ const INTRINSIC_TOP_LEVEL = new Set([
 ]);
 const INTRINSIC_METADATA = new Set([
     'rarity', 'itemType', 'itemTypeDetail', 'value', 'weight', 'properties', 'slot',
-    'attributeBonuses', 'unscaledAttributeBonuses', 'causeStatusEffectOnTarget',
+    'attributeBonuses', 'unscaledAttributeBonuses', 'causeStatusEffect', 'causeStatusEffects', 'causeStatusEffectOnTarget',
     'causeStatusEffectOnEquipper', 'itemReuseFamilyName', 'itemReuseFingerprint',
     'itemFamilyId', 'level', 'itemValueAnchor'
 ]);
@@ -48,6 +53,14 @@ function resolveFamily({ name, familyId = null, catalogue = ItemCatalogue }) {
     }
     if (byId && matches[0] && matches[0].id !== byId.id) throw new Error(`thing.name ${JSON.stringify(name)} and itemFamilyId ${familyId} refer to different families.`);
     return byId || matches[0] || null;
+}
+
+function resolveRarityKey(rarity) {
+    const Thing = require('./Thing.js');
+    const key = Thing.normalizeRarityKey(rarity);
+    if (!key || Thing.getRarityDefinition(key)) return key;
+    const matches = Thing.getAllRarityDefinitions().filter(definition => Thing.normalizeRarityKey(definition.label) === key);
+    return matches.length === 1 ? matches[0].key : key;
 }
 
 function materialize({ family, rarity, absoluteLevel, instance = {}, scaleBonuses, initializeValueAnchor = true }) {
@@ -155,8 +168,9 @@ function assertCanonicalCandidate({ thing, candidate, catalogue = ItemCatalogue,
     }
     const familyId = after.metadata?.itemFamilyId || null;
     const family = resolveFamily({ name: after.name, familyId, catalogue });
+    const afterDesign = comparableDesign(catalogue.blueprintFrom(after));
     if (!family) {
-        if (before.thingType === 'item' && equal(catalogue.blueprintFrom(before), catalogue.blueprintFrom(after))) return candidate;
+        if (before.thingType === 'item' && equal(comparableDesign(catalogue.blueprintFrom(before)), afterDesign)) return candidate;
         throw new Error(`thing.name ${JSON.stringify(after.name)} has no canonical family; create or review a distinct family before changing intrinsic item fields.`);
     }
     if (familyId && familyId !== family.id) throw new Error(`thing.metadata.itemFamilyId must be ${family.id} for ${JSON.stringify(after.name)}; do not forge a different family binding.`);
@@ -164,7 +178,7 @@ function assertCanonicalCandidate({ thing, candidate, catalogue = ItemCatalogue,
         throw new Error(`thing.metadata.itemFamilyId is required for canonical item ${JSON.stringify(after.name)}; preserve ${before.metadata.itemFamilyId}.`);
     }
     if (!familyId && !before.metadata?.itemFamilyId) {
-        if (equal(catalogue.blueprintFrom(before), catalogue.blueprintFrom(after))) return candidate;
+        if (equal(comparableDesign(catalogue.blueprintFrom(before)), afterDesign)) return candidate;
         throw new Error(`thing.metadata.itemFamilyId is missing on legacy item ${JSON.stringify(after.name)}; review its canonical family before changing intrinsic fields.`);
     }
     const expectedData = materialize({ family, rarity: after.rarity,
@@ -175,7 +189,7 @@ function assertCanonicalCandidate({ thing, candidate, catalogue = ItemCatalogue,
         throw new Error(`thing.metadata.itemValueAnchor conflicts with canonical family ${family.id} ${after.rarity}; preserve its original observed price and level.`);
     }
     const expected = require('./Thing.js').fromJSON(expectedData, { register: false });
-    if (!equal(catalogue.blueprintFrom(after), catalogue.blueprintFrom(expected))) {
+    if (!equal(afterDesign, comparableDesign(catalogue.blueprintFrom(expected)))) {
         throw new Error(`thing.canonicalBase for ${JSON.stringify(after.name)} differs from family ${family.id} at ${after.rarity} level ${after.level}; use its exact canonical variant or author a distinct new family name before applying permanent changes.`);
     }
     return candidate;
@@ -184,22 +198,26 @@ function assertCanonicalCandidate({ thing, candidate, catalogue = ItemCatalogue,
 function prepareCanonicalUpdate({ thing, candidate, catalogue = ItemCatalogue, scaleBonuses }) {
     const before = readRecord(thing);
     const after = readRecord(candidate);
-    if (before.thingType !== 'item' || after.thingType !== 'item'
-        || (before.rarity === after.rarity && before.level === after.level)) return candidate;
     const familyId = before.metadata?.itemFamilyId;
+    const sameRarity = before.rarity === after.rarity
+        || (familyId && resolveRarityKey(before.rarity) === after.rarity);
+    if (before.thingType !== 'item' || after.thingType !== 'item'
+        || (sameRarity && before.level === after.level)) return candidate;
     if (!familyId || familyId !== after.metadata?.itemFamilyId) {
         throw new Error('thing.metadata.itemFamilyId must retain the original canonical family before changing rarity or level; review legacy items first.');
     }
     const family = resolveFamily({ name: after.name, familyId, catalogue });
     const freelyChanging = new Set([...INSTANCE_TOP_LEVEL, 'rarity', 'chargePool', 'statusEffects', 'metadata']);
+    const beforeComparable = comparableDesign(before);
+    const afterComparable = comparableDesign(after);
     const otherChanged = Object.keys({ ...before, ...after }).find(field =>
-        !freelyChanging.has(field) && !equal(before[field], after[field]));
+        !freelyChanging.has(field) && !equal(beforeComparable[field], afterComparable[field]));
     if (otherChanged) {
         throw new Error(`thing.${otherChanged} changes beyond rarity/level; author a distinct canonical family name before applying this permanent change.`);
     }
     const metadataFields = new Set(['rarity', 'level', 'attributeBonuses', 'unscaledAttributeBonuses', 'value', 'itemValueAnchor']);
-    const beforeMetadata = before.metadata || {};
-    const afterMetadata = after.metadata || {};
+    const beforeMetadata = comparableDesign(before.metadata);
+    const afterMetadata = comparableDesign(after.metadata);
     const changedMetadata = Object.keys({ ...beforeMetadata, ...afterMetadata }).find(field =>
         !metadataFields.has(field) && !equal(beforeMetadata[field], afterMetadata[field]));
     if (changedMetadata) {
@@ -233,22 +251,36 @@ function prepareDirectUpdate({ thing, candidate, catalogue = ItemCatalogue, scal
     }
 
     const Thing = require('./Thing.js');
+    const family = resolveFamily({ name: after.name, familyId, catalogue });
+    const rarity = resolveRarityKey(after.rarity);
+    const savedVariant = family.variants.find(entry => entry.rarity === rarity);
+    if (!savedVariant) {
+        throw new Error(`thing.rarity ${JSON.stringify(after.rarity)} has no saved tier in family ${familyId}; select an existing tier (${family.rarities.join(', ')}).`);
+    }
+    if (after.rarity !== rarity) {
+        after.rarity = rarity;
+        if (resolveRarityKey(after.metadata?.rarity) === rarity) after.metadata.rarity = rarity;
+        candidate = Thing.fromJSON(after, { register: false });
+    }
     const beforeDesign = catalogue.blueprintFrom(before);
     const afterDesign = catalogue.blueprintFrom(after);
+    const beforeComparable = comparableDesign(beforeDesign);
+    const afterComparable = comparableDesign(afterDesign);
     // A changed level can reprice an anchored item. Only a submitted price can
     // replace that anchor.
-    const observedPrice = raw => ItemValueService.observedAnchor({ level: 1, metadata: { value: raw } })?.basePrice;
+    const observedPrice = raw => ItemCatalogue.isUnsetOptionalMetadataValue(raw) ? null
+        : ItemValueService.observedAnchor({ level: 1, metadata: { value: raw } })?.basePrice;
     const originalValue = before.metadata?.value;
     const valueChanged = value !== undefined && !equal(value, originalValue)
         && (observedPrice(value) === undefined || observedPrice(value) !== observedPrice(originalValue));
     const instanceFields = new Set([...INSTANCE_TOP_LEVEL, 'thingType', 'name', 'rarity', 'value']);
-    const changed = Object.keys({ ...beforeDesign, ...afterDesign }).filter(field =>
-        !instanceFields.has(field) && !equal(beforeDesign[field], afterDesign[field]));
+    const changed = Object.keys({ ...beforeComparable, ...afterComparable }).filter(field =>
+        !instanceFields.has(field) && !equal(beforeComparable[field], afterComparable[field]));
     const changedFlags = new Set([...(before.flags || []), ...(after.flags || [])].filter(flag =>
         (before.flags || []).includes(flag) !== (after.flags || []).includes(flag)));
     if (!changed.length && !changedFlags.size && !valueChanged) return unchangedFamily();
     if (after.count !== 1 || !catalogue.hasSoleLiveFamilyMember(thing)) {
-        if (before.rarity !== after.rarity || before.level !== after.level) {
+        if (resolveRarityKey(before.rarity) !== rarity || before.level !== after.level) {
             // Retain the field-specific diagnostic for existing mixed edits.
             unchangedFamily();
         }
@@ -256,11 +288,6 @@ function prepareDirectUpdate({ thing, candidate, catalogue = ItemCatalogue, scal
         throw new Error(`thing.${path} differs from its canonicalBase; keep the existing design or author a distinct family before applying permanent changes to a family with multiple item units.`);
     }
 
-    const family = resolveFamily({ name: after.name, familyId, catalogue });
-    const savedVariant = family.variants.find(entry => entry.rarity === after.rarity);
-    if (!savedVariant) {
-        throw new Error(`thing.rarity ${JSON.stringify(after.rarity)} has no saved tier in family ${familyId}; select an existing tier.`);
-    }
     const variant = clone(savedVariant);
     for (const field of changed) {
         if (field === 'attributeBonuses' || field === 'unscaledAttributeBonuses') continue;
@@ -316,7 +343,7 @@ function prepareDirectUpdate({ thing, candidate, catalogue = ItemCatalogue, scal
     let valueAnchor;
     if (valueChanged) {
         valueAnchor = ItemValueService.observedAnchor({ level: after.level, metadata: { value } });
-        if (!valueAnchor && value !== null && value !== '') {
+        if (!valueAnchor && !ItemCatalogue.isUnsetOptionalMetadataValue(value)) {
             throw new Error('thing.metadata.value must be a finite nonnegative price or null to clear it.');
         }
         variant.value = valueAnchor?.basePrice ?? null;
@@ -344,9 +371,18 @@ function prepareDirectUpdate({ thing, candidate, catalogue = ItemCatalogue, scal
     if (data.flags === undefined && variant.metadata?.flags !== undefined) data.flags = clone(variant.metadata.flags);
     const edited = Thing.fromJSON(data, { register: false });
     const editedDesign = catalogue.blueprintFrom(edited);
+    // Reuse the current instance's effect IDs whenever the canonical mechanics
+    // are identical. Family templates deliberately omit live bindings.
+    if (after.causeStatusEffects?.length && equal(editedDesign.causeStatusEffects, afterDesign.causeStatusEffects)) {
+        edited.setCauseStatusEffects({ legacy: after.causeStatusEffects });
+    }
+    if (after.statusEffects?.length && equal(editedDesign.statusEffects, afterDesign.statusEffects)) {
+        edited.setStatusEffects(after.statusEffects);
+    }
+    const editedComparable = comparableDesign(editedDesign);
     for (const field of changed) {
         if (field === 'attributeBonuses' || field === 'unscaledAttributeBonuses') continue;
-        if (!equal(editedDesign[field], afterDesign[field])) {
+        if (!equal(editedComparable[field], afterComparable[field])) {
             throw new Error(`thing.${field} cannot be materialized on the selected tier; reconcile the conflicting item fields before saving.`);
         }
     }
@@ -447,15 +483,8 @@ function prepareSceneryConversion({ candidate, catalogue = ItemCatalogue, scaleB
         throw new Error(`thing.rarity ${JSON.stringify(rarity)} is missing from family ${JSON.stringify(family.name)}; choose an existing tier or a distinct name for this conversion.`);
     }
     const existing = fromFamily(family);
-    const observed = catalogue.blueprintFrom(edited);
-    const expected = catalogue.blueprintFrom(existing);
-    // A family may store a numerical value or weight as text in older saves.
-    for (const field of ['value', 'weight']) {
-        for (const blueprint of [observed, expected]) {
-            const value = blueprint[field];
-            if (typeof value === 'string' && value.trim() && Number.isFinite(Number(value))) blueprint[field] = Number(value);
-        }
-    }
+    const observed = comparableDesign(catalogue.blueprintFrom(edited));
+    const expected = comparableDesign(catalogue.blueprintFrom(existing));
     const differingField = Object.keys({ ...observed, ...expected }).find(field => !equal(observed[field], expected[field]));
     if (differingField || !equal((edited.toJSON().flags || []).sort(), (existing.toJSON().flags || []).sort())) {
         throw new Error(`thing.${differingField || 'flags'} conflicts with canonical family ${JSON.stringify(family.name)} at ${rarity}; choose a distinct name to preserve this scenery's design when converting it.`);

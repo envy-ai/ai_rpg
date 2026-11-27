@@ -10,6 +10,7 @@ const Utils = require('./Utils.js');
 const { LiveDeslopController } = require('./LiveDeslop.js');
 const { XmlClosingTagGuard } = require('./XmlClosingTagGuard.js');
 const { loadXmlGenerationSchema, loadXmlGenerationSchemaRootName } = require('./XmlGenerationSchema.js');
+const { resolveDescriptionLiveDeslopTags } = require('./DescriptionLiveDeslop.js');
 const { dump } = require('js-yaml');
 const readline = require('readline');
 const { AsyncLocalStorage } = require('async_hooks');
@@ -32,6 +33,7 @@ const { resolveConfiguredPromptMaxAttempts } = require('./PromptRetryPolicy.js')
 const { isUnclosedXmlResponse, withResponseRetryFeedback } = require('./XmlRetryFeedback.js');
 const { ValidationIssueCollector } = require('./ResponseValidation.js');
 const { resolveWorldGenerationMaxTokens } = require('./WorldGenerationTokenBudget.js');
+const { filterModelThinkTags, ModelThinkTagPreview } = require('./ModelThinkTags.js');
 let sharpModule = null;
 
 const ERROR_LOG_IMAGE_CONTENT_FORMAT_OPTIONS = Object.freeze({
@@ -319,6 +321,8 @@ class LLMClient {
     static #forcedOutputFixtureSource = null;
     static #forcedOutputFixtureData = null;
     static #forcedOutputLabelCounters = new Map();
+    static #thinkTagWarningOwners = new WeakSet();
+    static #thinkTagWarningBeforeRuntime = false;
     static #streamProgress = {
         active: new Map(),
         timer: null,
@@ -433,7 +437,21 @@ class LLMClient {
         }, 1000);
     }
 
-    static #trackStreamStart(label, { startTimeoutMs = null, continueTimeoutMs = null, isBackground = false, model = null, promptText = '', progressDisplayLabel = null, progressGroupId = null, progressGroupTargetLabel = null, receivedUnit = 'characters', contextProgressEnabled = false } = {}) {
+    static #trackStreamStart(label, {
+        startTimeoutMs = null,
+        continueTimeoutMs = null,
+        isBackground = false,
+        model = null,
+        promptText = '',
+        progressDisplayLabel = null,
+        progressGroupId = null,
+        progressGroupTargetLabel = null,
+        tinyBrainStep = null,
+        retryingStreamId = null,
+        retries = 0,
+        receivedUnit = 'characters',
+        contextProgressEnabled = false
+    } = {}) {
         if (!LLMClient.#shouldTrackPromptProgress()) {
             return null;
         }
@@ -453,9 +471,9 @@ class LLMClient {
         const characterStats = LLMClient.getPromptOutputCharacterStats(progressTargetLabel);
         const targetCharacters = LLMClient.#resolvePromptProgressTargetForRun(progressTargetLabel, characterStats);
 
-        if (resolvedProgressGroupId) {
+        if (resolvedProgressGroupId || retryingStreamId) {
             for (const [existingId, existingEntry] of LLMClient.#streamProgress.active.entries()) {
-                if (existingEntry?.progressGroupId !== resolvedProgressGroupId) {
+                if (retryingStreamId ? existingId !== retryingStreamId : existingEntry.progressGroupId !== resolvedProgressGroupId) {
                     continue;
                 }
                 if (LLMClient.#abortControllers.has(existingId)) {
@@ -487,6 +505,8 @@ class LLMClient {
                     hasTextPreview: false,
                     stageStartTs: startTs,
                     stageReceivedStartCount: previousReceivedCount,
+                    retries,
+                    isRetrying: false,
                     startDeadline,
                     continueDeadline,
                     firstByteTs: null,
@@ -525,6 +545,7 @@ class LLMClient {
             previewText: '',
             progressGroupId: resolvedProgressGroupId,
             progressGroupTargetLabel: resolvedProgressGroupTargetLabel,
+            tinyBrainStep,
             failedResponses: resolvedProgressGroupId
                 ? [...(LLMClient.#streamProgress.failedResponsesByGroup.get(resolvedProgressGroupId) || [])]
                 : [],
@@ -533,6 +554,7 @@ class LLMClient {
             startTs,
             stageStartTs: startTs,
             stageReceivedStartCount: 0,
+            retries,
             startDeadline,
             continueDeadline,
             firstByteTs: null,
@@ -655,7 +677,7 @@ class LLMClient {
     }
 
     static #applyStreamPreviewText(id, previewText, continueTimeoutMs = null, { replace = false, trackTimeout = true } = {}) {
-        if (!id || typeof previewText !== 'string' || !previewText) {
+        if (!id || typeof previewText !== 'string' || (!previewText && !replace)) {
             return;
         }
         const entry = LLMClient.#streamProgress.active.get(id);
@@ -683,7 +705,9 @@ class LLMClient {
         LLMClient.#renderStreamProgress();
     }
 
-    static #applyPromptPreviewUpdate(id, previewUpdate, continueTimeoutMs = null, { trackTimeout = true } = {}) {
+    static #applyPromptPreviewUpdate(id, previewUpdate, continueTimeoutMs = null, {
+        trackTimeout = true, visibleText = previewUpdate?.text
+    } = {}) {
         if (!id || !previewUpdate || typeof previewUpdate.text !== 'string' || !previewUpdate.text) {
             return false;
         }
@@ -718,11 +742,24 @@ class LLMClient {
         }
         LLMClient.#applyStreamPreviewText(
             id,
-            nextPreviewText,
+            visibleText,
             continueTimeoutMs,
             { replace: previewUpdate.replace === true, trackTimeout }
         );
         return true;
+    }
+
+    static #warnFilteredThinkTag(runtimeOwner) {
+        if (Globals.getTurnPromptContext() !== runtimeOwner
+            || (!Globals.realtimeHub || typeof Globals.realtimeHub.emit !== 'function')) return;
+        if (runtimeOwner) {
+            if (LLMClient.#thinkTagWarningOwners.has(runtimeOwner)) return;
+            LLMClient.#thinkTagWarningOwners.add(runtimeOwner);
+        } else {
+            if (LLMClient.#thinkTagWarningBeforeRuntime) return;
+            LLMClient.#thinkTagWarningBeforeRuntime = true;
+        }
+        Globals.emitToClient(null, 'model_think_tag_filtered', {});
     }
 
     static #trackStreamStatus(id, statusText, continueTimeoutMs = null) {
@@ -1382,6 +1419,7 @@ class LLMClient {
             }
             return;
         }
+        entry.isRetrying = false;
         if (entry.progressGroupId) {
             entry.isComplete = false;
             entry.isGroupWaiting = true;
@@ -1392,6 +1430,25 @@ class LLMClient {
             return;
         }
         LLMClient.#completeStreamProgressEntry(id, entry);
+    }
+
+    static #trackStreamRetry(id, receivedBeforeCompletion) {
+        const entry = LLMClient.#streamProgress.active.get(id);
+        entry.isRetrying = true;
+        entry.retries += 1;
+        entry.bytes = receivedBeforeCompletion;
+        entry.receivedCount = receivedBeforeCompletion;
+        entry.stageReceivedStartCount = receivedBeforeCompletion;
+        entry.countedPreviewText = '';
+        entry.previewText = '';
+        entry.hasTextPreview = false;
+        entry.startDeadline = null;
+        entry.continueDeadline = null;
+        entry.firstByteTs = null;
+        entry.progressPhase = 'response';
+        entry.contextProgress = null;
+        entry.contextProgressFraction = null;
+        LLMClient.#broadcastProgress(false, { force: true });
     }
 
     static recordPromptProgressGroupFailure(progressGroupId, responseText) {
@@ -1405,7 +1462,7 @@ class LLMClient {
 
         const failedResponses = [
             ...(LLMClient.#streamProgress.failedResponsesByGroup.get(resolvedGroupId) || []),
-            responseText
+            filterModelThinkTags(responseText).text
         ];
         LLMClient.#streamProgress.failedResponsesByGroup.set(resolvedGroupId, failedResponses);
 
@@ -1637,7 +1694,7 @@ class LLMClient {
         if (controller?.signal?.aborted) {
             const reason = controller.signal.reason;
             if (controller.ownedRequestSignal?.aborted) throw controller.ownedRequestSignal.reason;
-            if (LLMClient.isPromptCancellationError(reason)) {
+            if (LLMClient.isPromptCancellationError(reason) || LLMClient.#controllerAbortIntents.get(controller) === 'retry') {
                 throw reason;
             }
             throw LLMClient.#createPromptCancellationError(reason?.message || reason);
@@ -1751,6 +1808,7 @@ class LLMClient {
                 contextProgress: entry.contextProgress ? { ...entry.contextProgress } : null,
                 isComplete,
                 isGroupWaiting,
+                isRetrying: entry.isRetrying === true,
                 runCount: Number.isInteger(entry.runCount) ? entry.runCount : 0,
                 averageOutputCharacters: Number.isFinite(entry.averageOutputCharacters)
                     ? entry.averageOutputCharacters
@@ -1761,6 +1819,7 @@ class LLMClient {
                 progressGroupTargetLabel: typeof entry.progressGroupTargetLabel === 'string'
                     ? entry.progressGroupTargetLabel
                     : null,
+                ...(entry.tinyBrainStep ? { tinyBrainStep: { ...entry.tinyBrainStep } } : {}),
                 failedResponses: Array.isArray(entry.failedResponses)
                     ? entry.failedResponses.filter(response => typeof response === 'string')
                     : [],
@@ -2283,7 +2342,7 @@ class LLMClient {
         return imagePromptConfiguration.aiConfig?.unload_during_image_generation === true;
     }
 
-    static async #readHttpErrorBody(error) {
+    static async #readHttpErrorBody(error, signal) {
         const body = error?.response?.data;
         if (body === undefined || body === null) return null;
         let text;
@@ -2299,6 +2358,7 @@ class LLMClient {
                     body.removeListener('error', onError);
                     body.removeListener('aborted', onAborted);
                     body.removeListener('close', onClose);
+                    signal.removeEventListener('abort', onAbort);
                 };
                 const finish = (readError = null) => {
                     if (settled) return;
@@ -2324,6 +2384,10 @@ class LLMClient {
                 const onClose = () => {
                     if (!body.readableEnded) finish(new Error('HTTP error response body closed before completion.'));
                 };
+                const onAbort = () => {
+                    finish(signal.reason);
+                    body.destroy();
+                };
                 const timer = setTimeout(() => {
                     finish(new Error('Timed out reading HTTP error response body.'));
                     body.destroy();
@@ -2333,7 +2397,9 @@ class LLMClient {
                 body.on('error', onError);
                 body.on('aborted', onAborted);
                 body.on('close', onClose);
-                if (body.readableEnded) finish();
+                signal.addEventListener('abort', onAbort, { once: true });
+                if (signal.aborted) onAbort();
+                else if (body.readableEnded) finish();
             });
             error.response.data = text;
         } else {
@@ -4043,14 +4109,30 @@ class LLMClient {
         if (LLMClient.#promptProgressGroupContext.getStore()) {
             throw new Error('Nested prompt progress groups are not supported.');
         }
-        return await LLMClient.#promptProgressGroupContext.run(Object.freeze({
+        return await LLMClient.#promptProgressGroupContext.run({
             progressGroupId: progressGroupId.trim(),
-            progressGroupTargetLabel: normalizedTargetLabel
-        }), callback);
+            progressGroupTargetLabel: normalizedTargetLabel,
+            tinyBrainStep: null
+        }, callback);
     }
 
     static hasActivePromptProgressGroup() {
         return Boolean(LLMClient.#promptProgressGroupContext.getStore());
+    }
+
+    static setTinyBrainProgressStep(progressGroupId, { label, checkpoint, attempt }) {
+        const group = LLMClient.#promptProgressGroupContext.getStore();
+        if (group?.progressGroupId !== progressGroupId) {
+            throw new Error('TinyBrain progress step must belong to the active prompt progress group.');
+        }
+        group.tinyBrainStep = { label, checkpoint, attempt };
+        for (const entry of LLMClient.#streamProgress.active.values()) {
+            if (entry.progressGroupId === progressGroupId && !entry.isComplete) {
+                entry.tinyBrainStep = group.tinyBrainStep;
+                LLMClient.#broadcastProgress(false, { force: true });
+                return;
+            }
+        }
     }
 
     static isTinyBrainXmlRepetitionFixEnabled() {
@@ -7040,7 +7122,7 @@ class LLMClient {
         return LLMClient.#xmlOutputContext.run(scope, callback);
     }
 
-    static #configureXmlClosingGuard(options) {
+    static async #configureXmlOutput(options) {
         const scope = LLMClient.#xmlOutputContext.getStore();
         if (!Object.hasOwn(options, 'expectedXmlRootTag') && !Object.hasOwn(options, 'expectedXmlRootTags')) {
             options = { ...options, expectedXmlRootTag: scope?.expectedXmlRootTag, expectedXmlRootTags: scope?.expectedXmlRootTags };
@@ -7051,7 +7133,7 @@ class LLMClient {
             throw new TypeError('xmlSchema must name a schema file or be null.');
         }
         const declaredXml = Boolean(schemaReference || options.expectedXmlRootTag || options.expectedXmlRootTags?.length || options.validateXMLStrict === true || options.requiredTags?.length);
-        const xmlOutput = options.xmlOutput ?? (scope?.xmlOutput === false ? false : declaredXml ? true : scope?.xmlOutput ?? 'auto');
+        let xmlOutput = options.xmlOutput ?? (scope?.xmlOutput === false ? false : declaredXml ? true : scope?.xmlOutput ?? 'auto');
         if (![true, false, 'auto'].includes(xmlOutput)) throw new TypeError('xmlOutput must be true, false or auto.');
         options = { ...options, xmlOutput, xmlGuardRootTags: expectedRootTags };
         if (xmlOutput === false) {
@@ -7073,8 +7155,12 @@ class LLMClient {
                     { ...Globals.config, ai: { ...Globals.config.ai, ...dedicated } }).aiConfig;
         }
         if (ai.xml_closing_tag_guard !== undefined && typeof ai.xml_closing_tag_guard !== 'boolean') throw new TypeError('AI xml_closing_tag_guard must be a boolean.');
-        if (ai.xml_closing_tag_guard !== true) return withSchemaRoot();
-        if (LLMClient.resolveBackend(ai) !== 'openai_compatible') {
+        const closingGuardEnabled = ai.xml_closing_tag_guard === true;
+        const descriptionLiveDeslopEnabled = Globals.config.ai.live_deslop === true
+            && Globals.config.slop_buster === true
+            && Globals.config.repetition_buster === true;
+        if (!closingGuardEnabled && !descriptionLiveDeslopEnabled) return withSchemaRoot();
+        if (closingGuardEnabled && LLMClient.resolveBackend(ai) !== 'openai_compatible') {
             const error = new Error('xml_closing_tag_guard requires OpenAI-compatible logprobs and assistant-prefill continuation for XML output.');
             error.isConfigurationError = true;
             LLMClient.writeLogFile({ prefix: 'xmlClosingGuardError', metadataLabel: options.metadataLabel, error });
@@ -7086,6 +7172,30 @@ class LLMClient {
             extensions: typeof extensionSource === 'function' ? extensionSource() : extensionSource
         }) : null;
         if (schema) options.xmlGuardRootTags = [schema.name];
+        if (descriptionLiveDeslopEnabled) {
+            const proseTags = resolveDescriptionLiveDeslopTags({
+                schema,
+                expectedRootTags,
+                metadataLabel: LLMClient.#normalizePromptLabel(options.metadataLabel) || ''
+            });
+            // Replayed cassettes still need the original request parameters to
+            // verify the recorded request fingerprint. Legacy fixtures cannot
+            // be combined with a live token hook.
+            const forcedFixture = proseTags.length ? LLMClient.#getForcedOutputFixture() : null;
+            if (proseTags.length && (!forcedFixture || forcedFixture.version === LLMCompletionCassette.version)) {
+                if (LLMClient.resolveBackend(ai) !== 'openai_compatible') {
+                    const error = new Error('Live entity description deslopping requires OpenAI-compatible logprobs and assistant-prefill continuation.');
+                    error.isConfigurationError = true;
+                    throw error;
+                }
+                if (typeof Globals.configureDescriptionLiveDeslopRequest !== 'function') {
+                    throw new Error('The live entity description slop checker is unavailable.');
+                }
+                options = await Globals.configureDescriptionLiveDeslopRequest(options, { proseTags });
+                xmlOutput = options.xmlOutput;
+            }
+        }
+        if (!closingGuardEnabled) return options;
         const continuationLimit = () => Number.isInteger(options.retryAttempts) && options.retryAttempts >= 0
             ? options.retryAttempts + 1 : resolveConfiguredPromptMaxAttempts(ai, { fallbackMaxAttempts: 1 });
         const guard = new LiveDeslopController({ detectSlop: async () => null });
@@ -7124,7 +7234,10 @@ class LLMClient {
             inspectTerminalTokens: true,
             allowStructuralPrefixes: true,
             xmlEnforcementAudit,
-            onTokenGenerationReset: () => guard.beginGeneration(),
+            onTokenGenerationReset: () => {
+                guard.beginGeneration();
+                options.onTokenGenerationReset?.();
+            },
             stream: options.nonStreamTokenChunkSize || options.stream === false ? false : true,
             additionalPayload: { ...(options.additionalPayload || {}), logprobs: true, top_logprobs: 20 },
             onStreamToken: async state => {
@@ -7196,7 +7309,7 @@ class LLMClient {
             });
             let outcome = 'no_output';
             try {
-                return await LLMClient.#chatCompletion(LLMClient.#configureXmlClosingGuard(options), completionObservation);
+                return await LLMClient.#chatCompletion(await LLMClient.#configureXmlOutput(options), completionObservation);
             } catch (error) {
                 outcome = PromptFailureReporter.isCancellation(error)
                     || (options.signal?.aborted && options.signal.reason?.name !== 'TimeoutError')
@@ -7253,7 +7366,7 @@ class LLMClient {
         frequencyPenalty = null,
         presencePenalty = null,
         topP = null,
-        seed = LLMClient.#generateSeed(),
+        seed = undefined,
         stream = undefined,
         captureRequestPayload = null,
         captureResponsePayload = null,
@@ -7295,6 +7408,7 @@ class LLMClient {
             throw new TypeError('chatCompletion progressDisplayLabel must be a non-empty string when provided.');
         }
         if (signal?.aborted) throw signal.reason;
+        const thinkTagRuntimeOwner = Globals.getTurnPromptContext();
         queueReservation ??= LLMClient.#promptQueueReservationContext.getStore() || null;
         const cancelAllGeneration = LLMClient.#cancelAllGeneration;
         const resolvedOutput = LLMClient.resolveOutput(output);
@@ -7465,6 +7579,7 @@ class LLMClient {
         let completionCassetteRecordingLease = null;
         let completionCassetteRequestDescriptor = null;
         let streamTrackerId = null;
+        let retryingStreamId = null;
         let currentTime = Date.now();
         try {
             if (completionCassetteSerializationEnabled) {
@@ -7596,7 +7711,8 @@ class LLMClient {
             if (typeof preferDedicatedMultimodalConfiguration !== 'boolean') {
                 throw new TypeError('chatCompletion preferDedicatedMultimodalConfiguration must be a boolean.');
             }
-            const resolvedSeed = Number.isFinite(seed) ? Math.trunc(seed) : LLMClient.#generateSeed();
+            const hasExplicitSeed = Number.isFinite(seed);
+            let resolvedSeed = hasExplicitSeed ? Math.trunc(seed) : LLMClient.#generateSeed();
             if (!Array.isArray(messages) || messages.length === 0) {
                 throw new Error('LLMClient.chatCompletion requires at least one message.');
             }
@@ -8391,6 +8507,7 @@ class LLMClient {
             let finalResponseToolCalls = [];
             let finalNormalizedResponseData = null;
             let retainedRetryPermits = null;
+            let callerThinkTagPrefill = '';
             let queueNextAttemptAtFront = false;
             const shouldLogStreamChunks = logStreamChunksToConsole === true;
             const hasForcedOutput = resolvedForcedOutput !== null && resolvedForcedOutput !== undefined;
@@ -8422,11 +8539,14 @@ class LLMClient {
                 }
                 throw new Error('requiredRegex must be a RegExp, a string, or { pattern, flags }.');
             })();
+            let manualRetries = 0;
+            let receivedBeforeCompletion = null;
             while (attempt <= retryAttempts) {
                 completionObservation.beginAttempt({ attempt: attempt + 1 });
                 PromptFailureReporter.transportAttempt(metadataLabel || 'unknown');
                 responseContent = '';
                 let rawResponseBeforeValidation;
+                const thinkTagPreview = new ModelThinkTagPreview();
                 streamTrackerId = null;
                 startTimer = null;
                 let responseToolCalls = [];
@@ -8443,6 +8563,18 @@ class LLMClient {
                 let adamantProgress = null;
                 let refreshAdamantStartTimeout = null;
                 let payload = null;
+                const warnFilteredThinkTag = source => {
+                    if (source) completionObservation.observeFilteredThinkTag({
+                        source,
+                        templateEnableThinking: payload?.chat_template_kwargs?.enable_thinking
+                    });
+                    LLMClient.#warnFilteredThinkTag(thinkTagRuntimeOwner);
+                };
+                const generatedPreviewText = (delta, replace, source) => {
+                    const filtered = thinkTagPreview.push(delta, { replace });
+                    if (filtered.hadClosingTag) warnFilteredThinkTag(source);
+                    return filtered.text;
+                };
                 let requestMessages = messages;
                 let resolvedPrefill = null;
                 let resolvedBackend = null;
@@ -8512,7 +8644,6 @@ class LLMClient {
                 LLMClient.#activeAttemptControllers.add(controller);
                 let response = null;
                 try {
-                    LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                     if (retainedRetryPermits) {
                         attemptSemaphore = retainedRetryPermits.semaphore;
                         attemptSemaphorePermit = retainedRetryPermits.semaphorePermit;
@@ -8520,6 +8651,7 @@ class LLMClient {
                         attemptAllModelsSemaphorePermit = retainedRetryPermits.allModelsSemaphorePermit;
                         retainedRetryPermits = null;
                     }
+                    LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                     if (hasForcedOutput) {
                         const forcedToolPayload = { ...basePayload };
                         LLMClient.#restrictToolExposure(forcedToolPayload, resolveExecutionAllowedToolNames(forcedToolPayload, {
@@ -8675,11 +8807,16 @@ class LLMClient {
                                 progressDisplayLabel,
                                 progressGroupId: resolvedProgressGroupId,
                                 progressGroupTargetLabel: resolvedProgressGroupTargetLabel,
+                                tinyBrainStep: inheritedProgressGroup?.tinyBrainStep,
+                                retryingStreamId,
+                                retries: attempt + manualRetries,
                                 receivedUnit: 'characters',
                                 contextProgressEnabled: attemptRuntime.contextProgressEnabled === true
                             })
                             : null;
                         if (streamTrackerId) {
+                            retryingStreamId = null;
+                            receivedBeforeCompletion ??= LLMClient.#streamProgress.active.get(streamTrackerId).stageReceivedStartCount;
                             LLMClient.#abortControllers.set(streamTrackerId, controller);
                             if (onPromptId) {
                                 try { onPromptId(streamTrackerId); }
@@ -8791,6 +8928,10 @@ class LLMClient {
                             catch (_) { captureRequestPayload(payload); }
                         }
 
+                        if (livePrefillOverride === undefined && !xmlContinuationPrefix) {
+                            callerThinkTagPrefill = resolvedPrefill || '';
+                        }
+
                         // All queue and model-lifecycle prerequisites are now complete. In
                         // particular, an exclusive image-render lifecycle has released the
                         // gate only after ComfyUI yielded VRAM and the local model reloaded.
@@ -8827,14 +8968,13 @@ class LLMClient {
                                                 ? 'first_generated_output' : 'first_response'
                                         });
                                     }
-                                    if (!streamTrackerId) {
-                                        return;
-                                    }
                                     if (previewUpdate) {
+                                        const visibleText = generatedPreviewText(previewUpdate.text, previewUpdate.replace, 'bridge_preview');
                                         LLMClient.#applyPromptPreviewUpdate(
                                             streamTrackerId,
                                             previewUpdate,
-                                            streamContinueTimeoutMs
+                                            streamContinueTimeoutMs,
+                                            { visibleText }
                                         );
                                         return;
                                     }
@@ -8982,6 +9122,25 @@ class LLMClient {
                         const decoder = new StringDecoder('utf8');
                         let assembled = '';
                         const streamPrefill = resolvedPrefill || '';
+                        const generatedThinkTags = new ModelThinkTagPreview();
+                        let echoedPrefillLength = streamPrefill ? 0 : -1;
+                        const observeGeneratedText = delta => {
+                            if (echoedPrefillLength !== -1) {
+                                const compared = Math.min(delta.length, streamPrefill.length - echoedPrefillLength);
+                                if (delta.slice(0, compared) === streamPrefill.slice(echoedPrefillLength, echoedPrefillLength + compared)) {
+                                    echoedPrefillLength += compared;
+                                    if (echoedPrefillLength < streamPrefill.length) return;
+                                    // An echoed assistant seed was supplied by the caller or an
+                                    // earlier attempt. It is not new model output.
+                                    echoedPrefillLength = -1;
+                                    delta = delta.slice(compared);
+                                } else {
+                                    delta = streamPrefill.slice(0, echoedPrefillLength) + delta;
+                                    echoedPrefillLength = -1;
+                                }
+                            }
+                            if (generatedThinkTags.push(delta).hadClosingTag) warnFilteredThinkTag('provider_content');
+                        };
                         if (typeof onStreamToken === 'function') {
                             const logicalPrefillLength = xmlContinuationPrefix.length + streamPrefill.length;
                             liveTokenRecords = liveTokenRecords.filter(record => record.end <= logicalPrefillLength);
@@ -9024,6 +9183,7 @@ class LLMClient {
                             response.data.removeListener('data', handleData);
                             response.data.removeListener('end', handleEnd);
                             response.data.removeListener('error', handleError);
+                            controller.signal.removeEventListener('abort', handleAbort);
                         };
 
                         const finishStream = async () => {
@@ -9047,6 +9207,8 @@ class LLMClient {
                             adamantProgress?.finish();
                             clear();
                             removeStreamListeners();
+                            const pendingPreview = thinkTagPreview.finish();
+                            if (pendingPreview) LLMClient.#trackStreamCharacters(streamId, 0, streamContinueTimeoutMs, pendingPreview);
                             LLMClient.#trackStreamEnd(streamId);
                             responseContent = liveSchemaCompletion?.responseText ?? assembled;
                             try {
@@ -9075,7 +9237,9 @@ class LLMClient {
                             adamantProgress?.finish();
                             clear();
                             removeStreamListeners();
-                            LLMClient.#trackStreamEnd(streamId);
+                            if (LLMClient.#controllerAbortIntents.get(controller) !== 'retry') {
+                                LLMClient.#trackStreamEnd(streamId);
+                            }
                             rejectWithPartial(error);
                         };
 
@@ -9117,11 +9281,11 @@ class LLMClient {
                                 error.isLiveStreamTokenError = true;
                                 throw error;
                             }
+                            LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                             if (!decision) {
                                 return;
                             }
                             const currentResponseText = `${xmlContinuationPrefix}${streamPrefill}${assembled}`;
-                            LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                             if (applySchemaCompletion(decision, currentResponseText, { terminalEvent, terminal,
                                 hasToolCalls: hasToolCalls || streamToolCallMap.size > 0,
                                 remainingTokens: remainingTokens ?? (Number.isSafeInteger(liveLogicalMaxTokens) ? liveLogicalMaxTokens - liveBudgetUsed() : null) })) {
@@ -9197,6 +9361,7 @@ class LLMClient {
                                 completionObservation.observeResponse(parsed);
                                 const deltaPayload = firstChoice?.delta || firstChoice?.message || null;
                                 const delta = LLMClient.#extractTextContent(deltaPayload?.content);
+                                if (delta) observeGeneratedText(delta);
                                 if ((delta || deltaPayload?.tool_calls?.length) && !Object.hasOwn(firstChoice?.logprobs || {}, 'terminal')) streamTerminal = null;
                                 if (LLMClient.#hasGeneratedOutput(deltaPayload, '', { streaming: true })) {
                                     if (!streamGeneratedOutputStarted) adamantProgress?.stop();
@@ -9237,7 +9402,7 @@ class LLMClient {
                                     responseContent = assembled;
                                     inspectTinyBrainXmlRepetition(`${xmlContinuationPrefix}${streamPrefill}${assembled}`);
                                     const deltaCharacters = LLMClient.#countTextCharacters(delta);
-                                    LLMClient.#trackStreamCharacters(streamId, deltaCharacters, streamContinueTimeoutMs, delta);
+                                    LLMClient.#trackStreamCharacters(streamId, deltaCharacters, streamContinueTimeoutMs, thinkTagPreview.push(delta).text);
                                     continue;
                                 }
 
@@ -9257,7 +9422,7 @@ class LLMClient {
                                         streamId,
                                         deltaCharacters,
                                         streamContinueTimeoutMs,
-                                        delta
+                                        thinkTagPreview.push(delta).text
                                     );
                                     continue;
                                 }
@@ -9312,7 +9477,7 @@ class LLMClient {
                                         streamId,
                                         tokenCharacters,
                                         streamContinueTimeoutMs,
-                                        tokenEntry.token
+                                        thinkTagPreview.push(tokenEntry.token).text
                                     );
                                 }
                             }
@@ -9338,10 +9503,19 @@ class LLMClient {
                             processing.then(() => processData('', true)).then(finishStream, failStream);
                         };
                         const handleError = error => failStream(error);
+                        const handleAbort = () => {
+                            failStream(controller.signal.reason);
+                            response.data.destroy();
+                        };
 
                         response.data.on('data', handleData);
                         response.data.on('end', handleEnd);
                         response.data.on('error', handleError);
+                        controller.signal.addEventListener('abort', handleAbort, { once: true });
+                        if (controller.signal.aborted) {
+                            handleAbort();
+                            return;
+                        }
                         if (adamantProgress) {
                             refreshAdamantStartTimeout = () => resetTimer(streamStartTimeoutMs);
                         }
@@ -9352,6 +9526,7 @@ class LLMClient {
 
                     if (payload.stream) {
                         const streamResult = await handleStream(streamTrackerId);
+                        LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                         completionObservation.transportFinished();
                         responseContent = streamResult.content || '';
                         responseToolCalls = Array.isArray(streamResult.toolCalls) ? streamResult.toolCalls : [];
@@ -9366,6 +9541,7 @@ class LLMClient {
                             lastTotalTokens = responseUsage.total_tokens;
                         }
                     } else {
+                        LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                         const firstChoice = response.data?.choices?.[0] || null;
                         const responseMessage = firstChoice?.message || null;
                         responseContent = LLMClient.#extractTextContent(responseMessage?.content);
@@ -9379,14 +9555,17 @@ class LLMClient {
                         responseFinishReason = firstChoice?.finish_reason || null;
                         if (sharedPrefixPrime) LLMClient.recordSharedPrefixPrimedResult(sharedPrefixPrime, responseUsage);
 
-                        if (!LLMClient.#isCliBridgeBackend(resolvedBackend) && streamTrackerId && responseContent) {
+                        if (!hasForcedOutput && !LLMClient.#isCliBridgeBackend(resolvedBackend) && responseContent) {
                             const generatedContent = resolvedPrefill && responseContent.startsWith(resolvedPrefill)
                                 ? responseContent.slice(resolvedPrefill.length)
                                 : responseContent;
                             LLMClient.#applyPromptPreviewUpdate(streamTrackerId, {
                                 text: generatedContent,
                                 replace: true
-                            }, null, { trackTimeout: false });
+                            }, null, {
+                                trackTimeout: false,
+                                visibleText: generatedPreviewText(generatedContent, true, 'provider_content') + thinkTagPreview.finish()
+                            });
                         }
 
                         if (activeNonStreamTokenChunkSize !== null && responseContent) {
@@ -9483,9 +9662,9 @@ class LLMClient {
                                     error.isLiveStreamTokenError = true;
                                     throw error;
                                 }
+                                LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                                 if (decision) {
                                     const currentResponseText = `${xmlContinuationPrefix}${chunkPrefill}${assembledChunk}`;
-                                    LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                                     if (applySchemaCompletion(decision, currentResponseText, { hasToolCalls: responseToolCalls.length > 0 })) break;
                                     const forcedStructure = allowStructuralPrefixes && decision.forcedStructure === true && decision.syntheticPrefix === true;
                                     if (
@@ -9541,6 +9720,7 @@ class LLMClient {
                                 allowToolCalls: LLMClient.#payloadHasToolDefinitions(payload) && !LLMClient.#payloadDisablesToolCalls(payload),
                                 remainingTokens: terminalRemainingTokens(responseUsage) });
                         } catch (error) { error.isLiveStreamTokenError = true; throw error; }
+                        LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                         if (decision) {
                             LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                             if (applySchemaCompletion(decision, responseContent, { terminalEvent: true, terminal,
@@ -9606,6 +9786,19 @@ class LLMClient {
                         });
                     }
 
+                    if (debug) log('Raw LLM response content:', responseContent);
+                    const filteredThinkTags = filterModelThinkTags(responseContent);
+                    const thinkTags = filteredThinkTags.pairedBlocks;
+                    if (!hasForcedOutput && filteredThinkTags.hadClosingTag) {
+                        const seedLength = responseContent.startsWith(callerThinkTagPrefill) ? callerThinkTagPrefill.length : 0;
+                        if (/<\/think>/i.test(responseContent.slice(seedLength))) {
+                            // HTTP detections are recorded from fresh content above, before any continuation text is stitched.
+                            warnFilteredThinkTag(LLMClient.#isCliBridgeBackend(resolvedBackend) ? 'bridge_response' : null);
+                        }
+                    }
+                    if (thinkTags.length) warn('⚠️ Response content contains <think></think> tags');
+                    responseContent = filteredThinkTags.text;
+
                     if (responseToolCalls.length && (
                         !nativeToolExecutionEnabled || !allowToolCalls
                         || responseToolCalls.some(call => !LLMClient.#payloadToolNames(payload).includes(call.function?.name))
@@ -9664,24 +9857,14 @@ class LLMClient {
                         }
                     }
 
+                    LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                     if (typeof onResponse === 'function') {
                         onResponse({
                             ...response,
                             data: normalizedResponseData
                         });
                     }
-                    if (debug) {
-                        log('Raw LLM response content:', responseContent);
-                    }
-                    // Check for presence of <think></think> tags and log a warning to the console with the contents of the tags
-                    let thinkTags = [];
-                    if (/<think>[\s\S]*?<\/think>/i.test(responseContent)) {
-                        thinkTags = responseContent.match(/<think>[\s\S]*?<\/think>/gi);
-                        warn('⚠️ Response content contains <think></think> tags');
-                    }
-                    // Check if <think></think> tags are present and remove them and anything inside
-                    const thinkTagPattern = /<think>[\s\S]*?<\/think>/gi;
-                    responseContent = responseContent.replace(thinkTagPattern, '').trim();
+                    responseContent = responseContent.trim();
 
                     const hasToolCalls = responseToolCalls.length > 0;
                     finalResponseToolCalls = responseToolCalls;
@@ -9853,6 +10036,7 @@ class LLMClient {
                             throw markResponseValidationError(validationError);
                         }
                     }
+                    LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
                     if (LLMClient.#isCliBridgeBackend(resolvedBackend) && streamTrackerId) {
                         LLMClient.#trackStreamEnd(streamTrackerId);
                         streamTrackerId = null;
@@ -9869,6 +10053,44 @@ class LLMClient {
                     }
                     if (!responseContent && typeof error?.partialResponse === 'string') {
                         responseContent = error.partialResponse;
+                    }
+                    const errorStatus = Number(error?.status ?? error?.response?.status);
+                    let responseBody = null;
+                    if (errorStatus === 400 || errorStatus === 413) {
+                        try {
+                            responseBody = await LLMClient.#readHttpErrorBody(error, controller.signal);
+                        } catch (bodyError) {
+                            error.responseBodyReadError = bodyError.message;
+                            error.message = `${error.message}; failed to read HTTP error response: ${bodyError.message}`;
+                        }
+                    }
+                    const abortIntent = LLMClient.#controllerAbortIntents.get(controller);
+                    if (abortIntent === 'cancel') {
+                        if (streamTrackerId) LLMClient.#trackStreamEnd(streamTrackerId);
+                        attemptOutcome = 'cancelled';
+                        warn(`Prompt '${metadataLabel || 'unknown'}' canceled by user.`);
+                        LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
+                        throw LLMClient.#createPromptCancellationError(controller.signal.reason?.message);
+                    }
+                    if (abortIntent === 'retry') {
+                        LLMClient.#throwIfPromptCanceled(null, cancelAllGeneration);
+                        retryingStreamId = streamTrackerId;
+                        streamTrackerId = null;
+                        manualRetries += 1;
+                        if (retryingStreamId) LLMClient.#trackStreamRetry(retryingStreamId, receivedBeforeCompletion);
+                        if (!hasExplicitSeed) resolvedSeed = LLMClient.#generateSeed();
+                        livePrefillOverride = undefined;
+                        liveDisableTools = false;
+                        liveTokenRecords = [];
+                        xmlContinuationPrefix = '';
+                        xmlContinuationMessages = null;
+                        xmlRepetitionContinuations = 0;
+                        xmlRepetitionDetector?.reset();
+                        resetLiveAttemptBudget();
+                        warn(`Prompt '${metadataLabel || 'unknown'}' retry requested by user.`);
+                        retryAttemptAtFront = true;
+                        attemptOutcome = 'retry';
+                        continue;
                     }
                     if (error?.isTinyBrainXmlRepetitionCorrection) {
                         const detection = error.xmlRepetitionDetection;
@@ -9996,16 +10218,7 @@ class LLMClient {
                         );
                         continue;
                     }
-                    const errorStatus = Number(error?.status ?? error?.response?.status);
-                    const abortIntent = LLMClient.#controllerAbortIntents.get(controller);
                     if (errorStatus === 400 || errorStatus === 413) {
-                        let responseBody = null;
-                        try {
-                            responseBody = await LLMClient.#readHttpErrorBody(error);
-                        } catch (bodyError) {
-                            error.responseBodyReadError = bodyError.message;
-                            error.message = `${error.message}; failed to read HTTP error response: ${bodyError.message}`;
-                        }
                         if (LLMClient.#markContextLimitError(error, responseBody, errorStatus)) {
                             PromptAuditLog.recordFailure(error, { phase: 'transport', attempt: attempt + 1, source: 'completion' });
                             error.attemptNumber = attempt + 1;
@@ -10037,7 +10250,7 @@ class LLMClient {
                             throw error;
                         }
                     }
-                    if (abortIntent !== 'cancel' && abortIntent !== 'retry' && !PromptFailureReporter.isCancellation(error)
+                    if (!PromptFailureReporter.isCancellation(error)
                         && !(signal?.aborted && signal.reason?.name !== 'TimeoutError')) {
                         PromptAuditLog.recordFailure(error, {
                             phase: error?.isXmlGuardResponseError ? 'completion_guard'
@@ -10051,8 +10264,6 @@ class LLMClient {
                         && resolvedLiveTokenStreamCapabilityKey !== null
                         && !useLiveTokenStreamFallback
                         && payload?.stream === true
-                        && abortIntent !== 'cancel'
-                        && abortIntent !== 'retry'
                         && !PromptFailureReporter.isCancellation(error)
                         && !signal?.aborted
                         && (error?.isLiveStreamCompatibilityError
@@ -10112,27 +10323,6 @@ class LLMClient {
                         retryAttemptAtFront = true;
                         attemptOutcome = 'retry';
                         continue;
-                    }
-                    if (abortIntent === 'cancel' || abortIntent === 'retry') {
-                        LLMClient.#controllerAbortIntents.delete(controller);
-                        if (streamTrackerId) {
-                            LLMClient.#trackStreamEnd(streamTrackerId);
-                        }
-                        if (startTimer) {
-                            clearTimeout(startTimer);
-                            startTimer = null;
-                        }
-                        if (abortIntent === 'retry') {
-                            resetLiveAttemptBudget();
-                            warn(`Prompt '${metadataLabel || 'unknown'}' retry requested by user.`);
-                            retryAttemptAtFront = true;
-                            attemptOutcome = 'retry';
-                            continue;
-                        }
-                        attemptOutcome = 'cancelled';
-                        warn(`Prompt '${metadataLabel || 'unknown'}' canceled by user.`);
-                        LLMClient.#throwIfPromptCanceled(controller, cancelAllGeneration);
-                        throw LLMClient.#createPromptCancellationError(controller.signal.reason?.message);
                     }
                     if (
                         error?.isPromptLifecycleCallbackError
@@ -10325,13 +10515,6 @@ class LLMClient {
 
                 errorLog(`Retrying chat completion (attempt ${attempt + 2} of ${retryAttempts + 1})...`);
                 attempt++;
-                if ((attemptRuntime?.payload?.stream || LLMClient.#isCliBridgeBackend(attemptRuntime?.backend)) && streamTrackerId) {
-                    // bump retry count on all active streams
-                    const entry = LLMClient.#streamProgress.active.get(streamTrackerId);
-                    if (entry) {
-                        entry.retries = (entry.retries || 0) + 1;
-                    }
-                }
             }
 
             let totalTime = Date.now() - currentTime;
@@ -10351,7 +10534,7 @@ class LLMClient {
             const receivedNote = Number.isFinite(finalReceivedCount) ? ` | ${finalReceivedKey}=${finalReceivedCount}` : '';
             const tokensNote = Number.isFinite(lastTotalTokens) ? ` | tokens=${lastTotalTokens}` : '';
             const label = metadataLabel || 'unknown';
-            log(`Prompt '${label}' completed after ${attempt} retries in ${totalTime / 1000} seconds.${receivedNote}${tokensNote}`);
+            log(`Prompt '${label}' completed after ${attempt + manualRetries} retries in ${totalTime / 1000} seconds.${receivedNote}${tokensNote}`);
             if (!resolvedProgressGroupId) {
                 LLMClient.#recordSuccessfulCompletionOutputCharacters(metadataLabel, responseContent, {
                     toolCalls: finalResponseToolCalls
@@ -10368,6 +10551,7 @@ class LLMClient {
             }
             return responseContent;
         } finally {
+            if (retryingStreamId) LLMClient.#trackStreamEnd(retryingStreamId);
             if (streamTrackerId) {
                 // Every grouped request must release active-stage ownership before a
                 // tool-launched prompt can inherit and resume the same group. Stream

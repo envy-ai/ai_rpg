@@ -2,6 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const nunjucks = require('nunjucks');
+const { loadXmlGenerationSchema } = require('../XmlGenerationSchema.js');
+const { XmlClosingTagGuard } = require('../XmlClosingTagGuard.js');
+const { LiveDeslopController } = require('../LiveDeslop.js');
 
 const {
     TinyBrainPromptExtension,
@@ -46,6 +49,35 @@ function boundaryXml(boundaries) {
         )).join('')
         + '</sceneBoundaries>';
 }
+
+test('scene-summary entry schema accepts parser shapes and catches details opened inside summary', async () => {
+    const schema = loadXmlGenerationSchema('scene-summary-entry.schema.xml');
+    for (const xml of [
+        '<scene><index>1</index><summary>A scene.</summary></scene>',
+        '<scene><summary>A scene.</summary><details/><index>1</index></scene>',
+        '<scene><index>1</index><summary>A scene.</summary><details>- A fact</details>'
+            + '<quote><character>Mira</character><text>First.</text></quote>'
+            + '<quote><text>Second.</text><character>Baato</character></quote></scene>'
+    ]) {
+        const guard = new XmlClosingTagGuard({ schema });
+        for (let end = 1; end <= xml.length; end++) assert.equal(guard.inspect(xml.slice(0, end)), null, `prefix ${end}: ${xml}`);
+        assert.equal(guard.terminalState(xml).incomplete, false);
+        assert.doesNotThrow(() => parseSceneSummaryEntry(xml, 1, 4));
+    }
+    const prefix = '<scene><index>1</index><summary>The party departs.\n  ';
+    const broken = `${prefix}<details>`;
+    const guard = new XmlClosingTagGuard({ schema });
+    assert.equal(guard.inspect(broken.slice(0, -1)), null);
+    const violation = guard.inspect(broken);
+    assert.ok(violation);
+    assert.equal(violation.rewindStart, prefix.length);
+    const correction = await new LiveDeslopController({ detectSlop: async () => null }).inspectXml({
+        responseText: broken, tokenRecords: [], schema, remainingTokens: 30, continuationLimit: 3
+    });
+    assert.equal(correction.rewindOffset, prefix.length);
+    assert.equal(correction.alternative.token, '</summary>');
+    assert.equal(correction.forcedStructure, true);
+});
 
 test('scene-summary TinyBrain parsers enforce boundaries and assigned scene ranges', () => {
     const boundaries = parseSceneSummaryBoundaries(boundaryXml([

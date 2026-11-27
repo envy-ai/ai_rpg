@@ -1745,19 +1745,7 @@ test('runEventChecks defaults to XML events plus dedicated need-bar prompt witho
                 if (!eventCheckResolved) {
                     needBarStartedBeforeEventCheckResolved = true;
                 }
-                return `<characters>
-  <character>
-    <name>Wanderer</name>
-    <affectedNeedBars>
-      <needBar>
-        <id>stamina</id>
-        <changeDirection>decrease</changeDirection>
-        <change>small</change>
-        <reason>counted coins</reason>
-      </needBar>
-    </affectedNeedBars>
-  </character>
-</characters>`;
+                return `<needBarChanges><needBarChange><id>stamina</id><changeDirection>decrease</changeDirection><change>small</change><reason>counted coins</reason><characters><character>Wanderer</character></characters></needBarChange></needBarChanges>`;
             }
             await new Promise(resolve => setImmediate(resolve));
             eventCheckResolved = true;
@@ -2613,4 +2601,125 @@ test('name-validator configuration failure stays fatal and retains its cause', (
         assert.throws(() => Events._parseXmlEventCheckResponse('<events><itemAppear><fullItemName>New Device</fullItemName></itemAppear></events>'),
             error => error.fatalTinyBrainExecution === true && error.cause === cause);
     } finally { Events._deps = prior; }
+});
+
+test('XML event summaries exclude a same-location NPC departure and keep a real departure', async () => {
+    const Player = require('../Player.js');
+    const previous = { config: Globals.config, player: Globals.currentPlayer, processedMove: Globals.processedMove,
+        deps: Events._deps, timeout: Events._baseTimeout, parsers: Events._parsers, aggregators: Events._aggregators,
+        handlers: Events._handlers, complete: LLMClient.chatCompletion, log: LLMClient.logPrompt,
+        capture: Player.captureNpcPlacementBefore, validateDeparture: Events._validateXmlNpcDeparture };
+    const makeLocation = (id, name) => ({
+        id, name, regionId: 'wasteland', npcIds: new Set(),
+        addNpcId(npcId) { this.npcIds.add(npcId); },
+        removeNpcId(npcId) { this.npcIds.delete(npcId); }
+    });
+    const flats = makeLocation('flats', 'Wasteland Flats');
+    const ridge = makeLocation('ridge', 'North Ridge');
+    const region = { id: 'wasteland', name: 'Northern Wastelands', locationIds: [flats.id, ridge.id] };
+    const locations = new Map([[flats.id, flats], [ridge.id, ridge]]);
+    const makeActor = (id, name, isNPC) => ({
+        id, name, isNPC, currentLocation: flats.id,
+        get location() { return locations.get(this.currentLocation); },
+        getPartyMembers() { return []; },
+        setLocation(location) { this.currentLocation = location.id || location; }
+    });
+    const player = makeActor('player', 'Exis', false);
+    const scavenger = makeActor('scavenger', 'Rust-Clad Scavenger 2', true);
+    const courier = makeActor('courier', 'Courier', true);
+    const actors = [player, scavenger, courier];
+    flats.addNpcId(scavenger.id);
+    flats.addNpcId(courier.id);
+    const proposal = `<events>
+        <npcDeparture><npcName>${scavenger.name}</npcName><destinationRegion>${region.name}</destinationRegion><destinationLocation>${flats.name}</destinationLocation></npcDeparture>
+        <npcDeparture><npcName>${courier.name}</npcName><destinationRegion>${region.name}</destinationRegion><destinationLocation>${ridge.name}</destinationLocation></npcDeparture>
+        <inCombat><value>false</value></inCombat>
+        <anyQuestObjectivesCompleted><value>false</value></anyQuestObjectivesCompleted>
+    </events>`;
+    try {
+        Globals.config = { ai: { retryAttempts: 1 }, event_checks: { enabled: true }, quests: { enabled: false } };
+        Globals.currentPlayer = player;
+        Globals.processedMove = false;
+        LLMClient.chatCompletion = async () => proposal;
+        LLMClient.logPrompt = () => {};
+        Player.captureNpcPlacementBefore = () => null;
+        const findActorByName = name => actors.find(actor => actor.name.toLowerCase() === name.toLowerCase());
+        Events.initialize({
+            promptEnv: { render: () => 'Prompt fixture' },
+            parseXMLTemplate: generationPrompt => ({ systemPrompt: 'System fixture', generationPrompt }),
+            prepareBasePromptContext: async () => ({ npcs: [], party: [] }),
+            getConfig: () => Globals.config, getCurrentPlayer: () => player, findActorByName,
+            ensureNpcByName: async name => findActorByName(name),
+            gameLocations: locations, regions: new Map([[region.id, region]]),
+            Location: { get: id => locations.get(id), findByName: name => [...locations.values()].find(location => location.name === name) },
+            findRegionByLocationId: () => region
+        });
+        // Exercise the application boundary independently of the draft
+        // validator, because a destination can become stale after validation.
+        Events._validateXmlNpcDeparture = () => true;
+        const result = await Events.runEventChecks({ textToCheck: 'The scavenger scrambles up a nearby slope. The courier leaves for North Ridge.',
+            locationOverride: flats, suppressNeedBarEventChecks: true, suppressHousekeeping: true });
+        assert.equal(scavenger.currentLocation, flats.id);
+        assert.ok(flats.npcIds.has(scavenger.id));
+        assert.equal(courier.currentLocation, ridge.id);
+        assert.ok(ridge.npcIds.has(courier.id));
+        assert.deepEqual(result.npcUpdates.departed, [courier.name]);
+        assert.deepEqual(result.structured.parsed.npc_arrival_departure.map(entry => entry.name), [courier.name]);
+        assert.doesNotMatch(result.structured.rawEntries.npc_arrival_departure, /Scavenger/);
+        assert.match(result.raw, /Rust-Clad Scavenger 2/, 'the original prompt output remains available for diagnostics');
+
+        Events._validateXmlNpcDeparture = previous.validateDeparture;
+        courier.setLocation(flats);
+        ridge.removeNpcId(courier.id);
+        flats.addNpcId(courier.id);
+        let attempts = 0;
+        LLMClient.chatCompletion = async ({ messages }) => {
+            attempts++;
+            if (attempts === 1) return proposal;
+            assert.match(messages.at(-1).content, /Rust-Clad Scavenger 2.*different concrete location.*leave destinationLocation empty/);
+            return proposal.replace('<destinationLocation>Wasteland Flats</destinationLocation>', '<destinationLocation>North Ridge</destinationLocation>');
+        };
+        const corrected = await Events.runEventChecks({ textToCheck: 'The scavenger flees. The courier leaves for North Ridge.',
+            locationOverride: flats, suppressNeedBarEventChecks: true, suppressHousekeeping: true });
+        assert.equal(attempts, 2);
+        assert.equal(scavenger.currentLocation, ridge.id);
+        assert.equal(courier.currentLocation, ridge.id);
+        assert.deepEqual(corrected.structured.parsed.npc_arrival_departure.map(entry => entry.name), [scavenger.name, courier.name]);
+
+        const aborted = proposal.replace('<destinationLocation>Wasteland Flats</destinationLocation>', '<destinationLocation/>');
+        assert.deepEqual(Events._parseXmlEventCheckResponse(aborted, { location: flats }).structured.parsed.npc_arrival_departure.map(entry => entry.name), [courier.name]);
+    } finally {
+        Globals.config = previous.config;
+        Globals.currentPlayer = previous.player;
+        Globals.processedMove = previous.processedMove;
+        Events._deps = previous.deps;
+        Events._baseTimeout = previous.timeout;
+        Events._parsers = previous.parsers;
+        Events._aggregators = previous.aggregators;
+        Events._handlers = previous.handlers;
+        Events._resetTrackingSets();
+        Player.captureNpcPlacementBefore = previous.capture;
+        Events._validateXmlNpcDeparture = previous.validateDeparture;
+        LLMClient.chatCompletion = previous.complete;
+        LLMClient.logPrompt = previous.log;
+    }
+});
+
+test('TinyBrain character events correct same-location departures and allow aborting with no location', () => {
+    const flats = { id: 'loc_flats', name: 'Wasteland Flats' };
+    const options = { sectionKind: 'current', stageId: 'characters',
+        allowedTags: ['npcDeparture', 'statusEffectChange'], eventLocation: flats };
+    const departure = location => `<npcDeparture><npcName>Scavenger</npcName><destinationRegion/><destinationLocation>${location}</destinationLocation><hideFromPlayer>false</hideFromPlayer></npcDeparture>`;
+    const status = '<statusEffectChange><entityName>Scavenger</entityName><statusEffectName>Burning</statusEffectName><action>gained</action></statusEffectChange>';
+    for (const sameLocation of [flats.id, flats.name]) {
+        assert.throws(() => Events.parseTinyBrainEventXmlStage(`<events>${departure(sameLocation)}${status}</events>`, options),
+            /Scavenger.*must name a different concrete location.*cancel it.*Keep unrelated events/);
+    }
+    const moved = departure('North Ridge').replace('<destinationRegion/>', '<destinationRegion>Northern Wastelands</destinationRegion>');
+    assert.match(Events.parseTinyBrainEventXmlStage(`<events>${moved}${status}</events>`, options).value.xml, /North Ridge/);
+    for (const abort of ['', 'N/A']) {
+        const parsed = Events.parseTinyBrainEventXmlStage(`<events>${departure(abort)}${status}</events>`, options);
+        assert.match(parsed.value.xml, /Burning/);
+        assert.doesNotMatch(parsed.value.xml, /npcDeparture/);
+    }
 });

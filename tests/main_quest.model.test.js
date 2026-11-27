@@ -116,3 +116,59 @@ test('Hero’s Journey choice survives save hydration; legacy omission remains f
     MainQuest.loadAll(old);
     assert.equal(MainQuest.getById(legacy.id).followHeroJourney, false);
 });
+
+test('substage plans preserve IDs, inherited exit, progress and player secrecy across saves and replans', () => {
+    const quest = new MainQuest(record({ stageRange: { min: 2, max: 2 }, substageRange: { min: 3, max: 3 } }));
+    const outlines = [
+        { title: 'Gather clues', outline: 'Speak to witnesses.', exitCondition: 'A clue is found.' },
+        { title: 'Secret middle', outline: 'Follow the clue.', exitCondition: 'The trail is known.' },
+        { title: 'Secret finale', outline: 'Reach the bells.', exitCondition: 'Ignored.' }
+    ];
+    assert.equal(quest.usesSubstages, true);
+    assert.equal(quest.currentQuestStep, null);
+    assert.throws(() => quest.setSubstagePlan(outlines.slice(0, 2)), /3–3 substages/);
+    quest.setSubstagePlan(outlines);
+    const ids = quest.currentStage.substages.map(item => item.id);
+    assert.equal(new Set(ids).size, 3);
+    assert.equal(quest.currentStage.substages[2].exitCondition, quest.currentStage.exitCondition);
+    quest.setSubstageDetail({ objective: 'Ask a witness.', hiddenDirection: 'The witness lies.', hooks: [] });
+    quest.currentSubstage.questId = 'quest_1';
+    quest.recordOutcome('stage_1', 'A clue was found.', 42, ids[0]);
+    const view = JSON.stringify(quest.toPlayerView());
+    assert.match(view, /Ask a witness/);
+    for (const secret of ['Secret middle', 'Secret finale', 'The witness lies', 'Descend']) assert.ok(!view.includes(secret));
+    const saved = JSON.parse(JSON.stringify(MainQuest.serializeAll()));
+    MainQuest.loadAll(saved);
+    const restored = MainQuest.getById(quest.id);
+    assert.deepEqual(restored.currentStage.substages.map(item => item.id), ids);
+    assert.equal(restored.currentQuestStep.questId, 'quest_1');
+    assert.deepEqual(restored.outcomeLog[0], { stageId: 'stage_1', substageId: ids[0], summary: 'A clue was found.', worldMinute: 42 });
+    restored.replanFutureSubstages([
+        { title: 'New trail', outline: 'Follow a new lead.', exitCondition: 'Lead found.' },
+        { title: 'New end', outline: 'Reach the bells.' }
+    ]);
+    assert.deepEqual(restored.currentStage.substages.map(item => item.id), ids);
+    assert.equal(restored.currentSubstage.title, 'Gather clues');
+    assert.equal(restored.currentStage.substages[2].exitCondition, restored.currentStage.exitCondition);
+    assert.throws(() => restored.replanFutureSubstages([]), /exactly 2 replacement/);
+});
+
+test('one-to-one or absent substage ranges retain legacy stage quest behavior', () => {
+    const quest = new MainQuest(record({ substageRange: { min: 1, max: 1 } }));
+    assert.equal(quest.usesSubstages, false);
+    assert.equal(quest.currentQuestStep, quest.currentStage);
+    MainQuest.clear();
+    const legacy = new MainQuest(record());
+    assert.equal(legacy.usesSubstages, false);
+    assert.equal(legacy.currentQuestStep, legacy.currentStage);
+});
+
+test('ordinary quest persists its optional substage link and rejects an orphan link', () => {
+    Quest.clear();
+    const quest = new Quest({ name: 'Child quest', originLocationLevel: 1, relativeLevel: 0, questLineId: 'mquest_x', stageId: 'stage_1', substageId: 'substage_1' });
+    const json = quest.toJSON();
+    Quest.clear();
+    assert.equal(Quest.fromJSON(json).substageId, 'substage_1');
+    assert.throws(() => new Quest({ name: 'Orphan', originLocationLevel: 1, relativeLevel: 0, substageId: 'substage_1' }), /questLineId and stageId/);
+    Quest.clear();
+});

@@ -2,6 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const FormulaEvaluator = require('../public/js/formula-evaluator.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const yaml = require('js-yaml');
+const { loadMergedConfig } = require('../ConfigLoader.js');
 
 test('formula evaluation supports unary plus while preserving ordinary arithmetic', () => {
     assert.equal(FormulaEvaluator.compile('+3')({}), 3);
@@ -37,6 +41,23 @@ test('resolveDifficultyDcFormulas reads all configured difficulty formulas', () 
         very_hard: 'level + 23',
         legendary: 'level + 28'
     });
+});
+
+test('shipped DC formulas produce the intended values across representative levels', () => {
+    const root = path.join(__dirname, '..');
+    const cases = [
+        ['config.default.yaml', yaml.load(fs.readFileSync(path.join(root, 'config.default.yaml'), 'utf8'))],
+        ['merged config', loadMergedConfig(root)]
+    ];
+    for (const [filename, config] of cases) {
+        const formulas = resolveDifficultyDcFormulas(config);
+        for (const level of [1, 10, 20, 30, 40, 50]) {
+            for (const [difficulty, base] of Object.entries({ medium: 19, hard: 21, very_hard: 25, legendary: 33 })) {
+                const actual = FormulaEvaluator.compile(formulas[difficulty])({ level });
+                assert.equal(actual, Math.floor(base + level * 1.3), `${filename} ${difficulty} at level ${level}`);
+            }
+        }
+    }
 });
 
 test('default DC formulas preserve the former hardcoded values', () => {

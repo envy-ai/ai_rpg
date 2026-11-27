@@ -1,11 +1,13 @@
 (() => {
     'use strict';
 
+    const HERO_JOURNEY_STAGE_COUNT = 12;
     const state = {
         data: null,
         starting: false,
         offerDismissedThisPage: false,
-        offerTimer: null
+        offerTimer: null,
+        customStageRange: null
     };
     const dom = {};
 
@@ -44,6 +46,15 @@
         dom.previousTitle = document.getElementById('mainQuestOfferPreviousTitle');
         dom.goal = document.getElementById('mainQuestOfferGoal');
         dom.heroJourney = document.getElementById('mainQuestOfferHeroJourney');
+        dom.stageRangeFields = document.getElementById('mainQuestOfferStageRange');
+        dom.stageRange = {
+            min: document.getElementById('mainQuestOfferStageMin'),
+            max: document.getElementById('mainQuestOfferStageMax')
+        };
+        dom.substageRange = {
+            min: document.getElementById('mainQuestOfferSubstageMin'),
+            max: document.getElementById('mainQuestOfferSubstageMax')
+        };
         dom.later = document.getElementById('mainQuestOfferLaterBtn');
         dom.start = document.getElementById('mainQuestOfferStartBtn');
         dom.close = document.getElementById('mainQuestOfferCloseBtn');
@@ -90,6 +101,32 @@
         window.AIRPG_MODAL_STACK.sync();
     }
 
+    function validateRanges() {
+        for (const { min, max } of [dom.stageRange, dom.substageRange]) {
+            max.setCustomValidity('');
+            if (min.validity.valid && max.validity.valid && min.valueAsNumber > max.valueAsNumber) {
+                max.setCustomValidity('Enter a maximum at least as large as the minimum.');
+            }
+        }
+    }
+
+    function syncHeroJourneyRange() {
+        const locked = dom.heroJourney.checked;
+        if (dom.stageRangeFields.disabled === locked) return;
+        const { min, max } = dom.stageRange;
+        if (locked) {
+            state.customStageRange = { min: min.value, max: max.value };
+            min.valueAsNumber = HERO_JOURNEY_STAGE_COUNT;
+            max.valueAsNumber = HERO_JOURNEY_STAGE_COUNT;
+        } else {
+            min.value = state.customStageRange.min;
+            max.value = state.customStageRange.max;
+            state.customStageRange = null;
+        }
+        dom.stageRangeFields.disabled = locked;
+        validateRanges();
+    }
+
     function openOffer({ manual = false } = {}) {
         const data = state.data;
         if (!data?.enabled || !data.gameLoaded) return;
@@ -104,6 +141,13 @@
         if (sequelOption) sequelOption.disabled = !followUp;
         dom.goal.value = '';
         dom.heroJourney.checked = false;
+        dom.stageRangeFields.disabled = false;
+        state.customStageRange = null;
+        for (const { min, max } of [dom.stageRange, dom.substageRange]) {
+            min.value = min.defaultValue;
+            max.value = max.defaultValue;
+        }
+        validateRanges();
         dom.start.disabled = false;
         dom.later.textContent = manual ? 'Cancel' : 'Not now';
         dom.later.dataset.manual = manual ? 'true' : 'false';
@@ -126,8 +170,14 @@
 
     async function submitOffer(event) {
         event.preventDefault();
+        validateRanges();
+        if (!dom.form.reportValidity()) return;
         const goal = dom.goal.value.trim();
-        const body = { followHeroJourney: dom.heroJourney.checked };
+        const body = {
+            followHeroJourney: dom.heroJourney.checked,
+            stageRange: { min: dom.stageRange.min.valueAsNumber, max: dom.stageRange.max.valueAsNumber },
+            substageRange: { min: dom.substageRange.min.valueAsNumber, max: dom.substageRange.max.valueAsNumber }
+        };
         if (goal) body.goal = goal;
         if (!dom.modes.hidden) {
             body.mode = dom.modes.querySelector('input[name="mainQuestMode"]:checked')?.value || 'auto';
@@ -158,7 +208,14 @@
         card.append(element('p', 'main-quest-card__premise', active.premise));
         if (active.currentStage) {
             const stage = element('div', 'main-quest-card__stage');
-            stage.append(element('strong', '', 'Current goal: '), document.createTextNode(active.currentStage.objective || active.currentStage.title));
+            const { currentSubstage, title } = active.currentStage;
+            if (currentSubstage) {
+                const heading = element('div');
+                heading.append(element('strong', '', 'Current stage: '), document.createTextNode(title));
+                stage.append(heading);
+            }
+            const goal = currentSubstage || active.currentStage;
+            stage.append(element('strong', '', 'Current goal: '), document.createTextNode(goal.objective || goal.title));
             card.append(stage);
         }
         if (active.pressure) {
@@ -286,6 +343,8 @@
             trapFocus: true
         });
         dom.form.addEventListener('submit', submitOffer);
+        dom.form.addEventListener('input', validateRanges);
+        dom.heroJourney.addEventListener('change', syncHeroJourneyRange);
         dom.later.addEventListener('click', () => declineOffer());
         dom.close.addEventListener('click', () => declineOffer());
         refresh();

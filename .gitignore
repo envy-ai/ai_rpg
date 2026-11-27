@@ -1,4 +1,5 @@
 config.yaml*
+/config/adamant-q5-k-m.json
 config-backups/
 runtime-id-leases/
 image-workflow-presets.yaml

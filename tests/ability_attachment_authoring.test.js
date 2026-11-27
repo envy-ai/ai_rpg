@@ -920,6 +920,7 @@ test('attachment lookup indexes a large owned catalogue and supplies only select
             try {
                 const { draft } = await generateAbilityAttachmentDraft({ actor: player, abilityId: 'sturdy', config: { ai: { tinybrain, retryAttempts: 0 } } });
                 assert.equal(mock.calls.length, 2);
+                assert.equal(mock.calls[0].xmlSchema, 'technique-selections.schema.xml');
                 assert.equal(mock.calls[1].xmlSchema, 'ability-attachments-selected.schema.xml');
                 assert.ok(mock.logs.length >= 2);
                 const lookup = mock.calls[0].messages.map(message => message.content).join('\n');
@@ -1117,6 +1118,24 @@ test('requesting catalogue details does not itself grant the selected technique'
     });
 });
 
+
+test('ability lookup schema rejects nested selection and authoring roots at the opening tag', () => {
+    const { loadXmlGenerationSchema } = require('../XmlGenerationSchema.js');
+    const { XmlClosingTagGuard } = require('../XmlClosingTagGuard.js');
+    const schema = loadXmlGenerationSchema('technique-selections.schema.xml');
+    for (const unexpected of ['techniqueSelections', 'abilityAttachments']) {
+        const guard = new XmlClosingTagGuard({ schema });
+        const violation = guard.inspect(`<techniqueSelections><${unexpected}>`);
+        assert.equal(violation?.kind, 'schema-opening');
+        assert.match(violation.message, /Unknown child/);
+    }
+    for (const xml of ['<techniqueSelections/>',
+        '<techniqueSelections><techniqueId>technique_1</techniqueId><techniqueId>technique_2</techniqueId></techniqueSelections>']) {
+        const guard = new XmlClosingTagGuard({ schema });
+        assert.equal(guard.inspect(xml), null);
+        assert.equal(guard.terminalState(xml).incomplete, false);
+    }
+});
 
 test('existing attachment schema stays compatible while selected schema accepts direct references', () => {
     const { loadXmlGenerationSchema } = require('../XmlGenerationSchema.js');

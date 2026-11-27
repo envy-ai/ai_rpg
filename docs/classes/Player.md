@@ -112,6 +112,7 @@ Current-player movement also captures the old vehicle condition and publishes th
   - `getExtensionField(fieldName)`, `setExtensionField(fieldName, value)`, and `getExtensionFields({ includeDefaults })` are for registered first-class Player fields. Registered fields also install direct accessors such as `player.sexualTraits`.
   - `withHealthRatioPreserved(mutator)` delegates to `withNeedBarMutation`; attachment-style source changes settle old time and preserve Health/need fill percentages once.
 - Attributes/skills/abilities:
+  - `getModifiedAttribute(name)` applies the [equipped attribute bonus formula](../config.md#equipped-attribute-bonuses) once to the combined signed bonus for that attribute from equipped items and installed modules. It keeps the fractional result for derived stats and applies percentage effects after flat contributions.
   - `getAttributeNames()`, `getAttributeDefinition(name)`, `getAttributeModifier(name)`, `getAttributeModifiers()`.
   - `setAttribute(name, value)` preserves the exact current Health percentage when the derived maximum changes.
   - `getSkills()`, `getSkillValue(name)`, `setSkillValue(name, value)`.
@@ -145,6 +146,7 @@ Current-player movement also captures the old vehicle condition and publishes th
   - `settleNeedBarTime({ worldMinutes })` applies the coherent elapsed-time rules below.
   - `withNeedBarMutation(mutator, { settle = true, preserveHealth = true })` wraps synchronous logical mutations, rolls back rejected changes and reconciles capacities once. Native mutation methods use this boundary; nested calls share it.
   - `applyNeedBarChange(identifier, options)`.
+  - `normalizeNeedBarChangeDirection(direction)` gives the same canonical direction to need-bar mutations and to the event handler that orders decreases before increases.
   - `getNeedBarsForContext(options)`, `getNeedBarPromptContext(options)`.
   - `getNeedSentencePromptContext({ actorName, onMissingSentence })` resolves active need-bar threshold sentences with `%CHARACTER%` substitution for base-context prompt rendering.
 - Inventory/gear:
@@ -211,7 +213,7 @@ It does not run equip, mod, transfer or stack-merge hooks.
 | `location` | `location-generator-npcs.xml.njk` | Relative level -3 to +3, with lower levels encouraged for quantity groups. |
 | `single` | `_includes/npc-generator-single.njk` | Existing core/extension seed values; otherwise the same fields and guidance as batch generation, with the -3 to +3 relative-level range and quantity compensation. |
 
-All variants include a role field and share unseeded name guidance, three-sentence descriptions covering appearance/personality/role/typical behavior/distinguishing details without current whereabouts/actions, the complete trait examples, up to two paragraphs of personality notes including secrets, and one or two sentences of action-trigger AI notes. Name and description guidance retains singular quantity-group names, existing/deceased-name exclusion, and `%NAME%` substitution.
+All variants include a role field and share unseeded name guidance, three-sentence profile descriptions, the complete trait examples, up to two paragraphs of personality notes including secrets, and one or two sentences of action-trigger AI notes. Profile descriptions cover enduring appearance, personality, role, typical behavior, and distinguishing details. Profile and short descriptions omit current location, actions, and temporary states such as fresh injuries or fatigue. This guidance also applies to hostile-presence generation and NPC short-description backfill. Name and description guidance retains singular quantity-group names, existing/deceased-name exclusion, and `%NAME%` substitution.
 
 The world's optional `npcNamingGuidance` appears inside the unseeded name description only when nonblank after trimming. It applies across all three variants and never overrides an explicit single-NPC name. The shared `xmlComment` filter encodes markup and hyphens so even `--`, `-->`, and trailing hyphens remain inside the XML comment; unseeded `<name>` retains no actual text value. Settings retain the original guidance apart from CRLF normalization.
 
@@ -322,10 +324,12 @@ states rather than recovery deltas.
 
 Health source transitions preserve its unrounded percentage once. Explicit
 damage/healing flushes pending maximum changes before applying the actual
-amount; later source reconciliation does not erase that amount. The existing
-explicit full heal on `levelUp` remains a full heal, while direct `setLevel`
-preserves percentage. Zero HP remains zero unless healed and does not itself
-create a corpse or set `isDead`.
+amount; later source reconciliation does not erase that amount. `levelUp`
+restores Health by default. If the active world profile sets
+`levelUpRestoresHealth` to `false`, leveling updates maximum HP and preserves
+the actor's unrounded HP percentage after settling any earlier changes.
+Direct `setLevel` preserves percentage. Zero HP remains zero unless healed
+and does not itself create a corpse or set `isDead`.
 
 ## Elapsed time, transactions and hydration
 

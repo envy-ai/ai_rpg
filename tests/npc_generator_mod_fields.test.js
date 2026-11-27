@@ -123,7 +123,7 @@ test('unseeded NPC guidance is shared across generation modes', () => {
         assert.ok(match, `missing ${tag}`);
         return match[1].replace(/\s+/g, ' ').trim();
     }
-    for (const tag of ['name', 'description', 'role', 'traits', 'notes', 'aiNotes']) {
+    for (const tag of ['name', 'description', 'shortDescription', 'role', 'traits', 'notes', 'aiNotes']) {
         const expected = field(scaffolds.single, tag);
         assert.equal(field(scaffolds.region, tag), expected, `region ${tag}`);
         assert.equal(field(scaffolds.location, tag), expected, `location ${tag}`);
@@ -134,6 +134,8 @@ test('unseeded NPC guidance is shared across generation modes', () => {
         assert.match(description, concept);
     }
     assert.match(description, /do not describe where they are or what they are currently doing/i);
+    assert.match(description, /omit temporary states/i);
+    assert.match(field(scaffolds.single, 'shortDescription'), /omit their current location, actions, and temporary state/i);
     assert.match(description, /%NAME%/);
     assert.match(field(scaffolds.single, 'name'), /existing or deceased NPC/i);
     assert.match(field(scaffolds.single, 'name'), /singular/i);
@@ -286,8 +288,13 @@ test('world naming guidance appears safely inside the unseeded name comment in e
 
 test('location NPC planning and hostile presence render shared catalogue guidance', () => {
     const plan = renderNpc('location', { locationNpcPlanningOnly: true, numNpcs: 1, numHostiles: 1,
-        techniqueCatalogueForGeneration: npcTechniqueCatalogue });
+        techniqueCatalogueForGeneration: npcTechniqueCatalogue,
+        recentHostiles: [{ name: 'Shard Hound', race: 'Animal', class: 'Beast' }] });
     assert.match(plan, /<npcsPlan>/);
+    assert.match(plan, /^- Shard Hound \(Animal, Beast\)$/m);
+    assert.match(plan, /vary creature types and combat roles/i);
+    assert.match(plan, /attribute strengths and weaknesses/i);
+    assert.match(plan, /omit their current location, actions, and temporary state/i);
     assert.match(plan, /technique_1/);
     assert.match(plan, /<\/context>/);
     assert.doesNotMatch(plan, /<brainstorming>/);
@@ -301,6 +308,7 @@ test('location NPC planning and hostile presence render shared catalogue guidanc
         techniqueCatalogueForGeneration: npcTechniqueCatalogue
     });
     assert.match(hostile, /<response>/);
+    assert.match(hostile, /<description>[^<]*omit their current location, actions, and temporary state/i);
     assert.match(hostile, /technique_1/);
     assert.match(hostile, /parent discipline's <id> must never be copied/);
 });

@@ -114,7 +114,7 @@ function parseChange(value) {
     return command;
 }
 /** Model XML only: existing command DTOs remain the internal application contract. */
-function parseChangeXml(node) {
+function parseChangeXml(node, { disciplinePolicy = null } = {}) {
     const { parseTechniqueXmlValue, techniqueChangeSchema, flattenTechniqueDisciplineGroups } = require('./TechniqueXml.js');
     const authored = parseTechniqueXmlValue(node, techniqueChangeSchema, 'techniqueChange');
     if (authored.provenance?.operationId !== undefined) throw new Error('techniqueChange.provenance.operationId is engine-owned. Omit it; provide actual kind, reason and optional sourceId.');
@@ -129,17 +129,17 @@ function parseChangeXml(node) {
         if (replay.kind !== 'learn' || replay.actorId !== authored.actorId || !replay.techniqueId) throw new Error('Authored technique event receipt differs from its requested actor or learn operation.');
         return parseChange({ ...command, techniqueId: replay.techniqueId, provenance: { ...command.provenance, operationId: fingerprint } });
     }
-    const [entry] = flattenTechniqueDisciplineGroups([discipline], { maxTechniques: 1 });
+    const [entry] = flattenTechniqueDisciplineGroups([discipline], { maxTechniques: 1, disciplinePolicy });
     if (entry.techniqueId) return parseChange({ ...command, ...entry, provenance: { ...command.provenance, operationId: fingerprint } });
     const provenance = { ...command.provenance, operationId: fingerprint };
     const candidate = { ...entry.candidate, id: reserveAuthoredTechnique(fingerprint), disciplineId: entry.candidateDiscipline?.id ?? entry.candidate.disciplineId, provenance };
     return parseChange({ ...command, techniqueId: candidate.id, provenance, candidate, ...(entry.candidateDiscipline ? { candidateDiscipline: entry.candidateDiscipline } : {}) });
 }
-function parseChangesXml(response) {
+function parseChangesXml(response, options = {}) {
     const document = require('./Utils.js').parseXmlDocumentStrict(require('./TinyBrainXmlResponse.js').extractTinyBrainXmlResponse(response, 'techniqueChanges'), 'text/xml');
     const root = document.documentElement;
     if (root.tagName !== 'techniqueChanges' || root.attributes.length || Array.from(root.childNodes || []).some(child => [3, 4].includes(child.nodeType) && child.nodeValue.trim()) || children(root).some(child => child.tagName !== 'techniqueChange')) throw new Error('Technique changes require a child-only techniqueChanges root containing techniqueChange elements.');
-    return children(root).map(parseChangeXml);
+    return children(root).map(node => parseChangeXml(node, options));
 }
 function applyChange(command, context) {
     command = parseChange(command);

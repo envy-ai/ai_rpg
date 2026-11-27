@@ -15,9 +15,14 @@ have a resolved location, which appears at the end of each result heading as
 `(Location: …)`. Local results stay in the shared context without the suffix.
 The XML response is
 `<itemFamilySelection>` with zero to ten distinct `<familyId>` children, all
-drawn from the displayed local and remote summaries. The completion's normal validation retry
-can correct malformed, duplicate, unknown, or excessive selections. The request
-is skipped when there are no eligible local or remote families.
+drawn from the displayed local and remote summaries. The named live schema
+`item-family-selection.schema.xml` rejects unexpected child tags as they are
+generated. The final parser checks the count, uniqueness, and list membership
+through the completion's normal validation retry. The request
+is skipped when there are no eligible local or remote families. Adventure exit
+buttons also skip item-family selection for their automatic movement message.
+Typed player actions and custom actions entered during map fast travel remain
+eligible for selection.
 
 After acceptance the turn owner appends one native `item-details` notification.
 The projection renders an `<expandedItemDetails>` block with the selected

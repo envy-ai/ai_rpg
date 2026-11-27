@@ -12,6 +12,14 @@ Here is a list of all character attributes:
 
 Attributes for an NPC should be rated as one of: poor, below average, average, above average, excellent, legendary.
 
+{% if recentHostiles and recentHostiles | length %}
+### Recently created hostiles (newest first)
+
+{% for hostile in recentHostiles -%}
+- {{ hostile.name | xmlText }} ({{ hostile.race | default('Unknown', true) | xmlText }}, {{ hostile.class | default('Unknown', true) | xmlText }})
+{% endfor %}
+{% endif %}
+
 These NPC names are banned (names should not contain any of these):
 {% for word in bannedWords %}- {{ word }}
 {% endfor %}
@@ -41,8 +49,10 @@ Here's a list of existing NPCs already present in this location:
 <task>
 {# First, make a list of names of existing NPCs from the gameState tag. #}
 
+When generating hostiles, use the recent list to vary creature types and combat roles. A renamed hound still counts as a hound. When a type has appeared repeatedly, favor a different one that fits the local ecology and factions. Give each hostile attribute strengths and weaknesses suited to its role, and vary those profiles across different types.
+
 {% if locationNpcPlanningOnly %}
-Plan approximately {{ numNpcs }} additional NPC profile(s){% if numHostiles > 0 %} and {{ numHostiles }} hostile profile(s){% endif %} for this location, using the characterConcepts and enemyConcepts in the accepted location proposal as guidance. Choose new names that do not match any living or deceased NPC in gameState, the banned words, or the banned concepts. The counts are hints; a quantity group can represent multiple similar individuals. At this checkpoint, provide only kind, name, quantity, and a brief durable character description for each profile. Describe appearance, personality and role, using %NAME% instead of the actual name; do not describe their current place or action. This approved description becomes the NPC's final description. Memories and all remaining fields come later, one NPC at a time.
+Plan approximately {{ numNpcs }} additional NPC profile(s){% if numHostiles > 0 %} and {{ numHostiles }} hostile profile(s){% endif %} for this location, using the characterConcepts and enemyConcepts in the accepted location proposal as guidance. Choose new names that do not match any living or deceased NPC in gameState, the banned words, or the banned concepts. The counts are hints; a quantity group can represent multiple similar individuals. At this checkpoint, provide only kind, name, quantity, and a brief durable character description for each profile. Describe lasting physical features, typical attire, personality, and role using %NAME% instead of the actual name. Omit their current location, actions, and temporary state, such as fresh injuries, fatigue, or momentary expressions. This approved description becomes the NPC's final description. Memories and all remaining fields come later, one NPC at a time.
 {% else %}
 First, generate {{ numNpcs }} additional NPC(s) {% if numHostiles > 0 %}and {{ numHostiles }} new hostile entities (can be NPCs, monsters, or other entities of any type that makes sense) {% endif %}for the location above, chosen from the characterConcepts{% if numHostiles > 0 %} and enemyConcepts lists, respectively{% endif %}. **IMPORTANT: The generated NPC must be entirely new and not match any existing NPC from the gameState, not just those in the current location. Check thoroughly against the entire list of existing NPCs.**
 
@@ -75,7 +85,7 @@ Format your response as follows:
 
 <response><!-- you must wrap everything in the response tag; do not omit it -->
     <brainstorming>
-    <!-- Think about what NPCs you'll generate, with special consideration to making things varied and interesting. For hostiles, make a brief list of hostile foes encountered recently and think about how to change things up. If half of the recent encounters have been centipedes, it's time to come up with something else. -->
+    <!-- Briefly consider how the new NPCs fit the location and how their hostile types, roles, and attribute profiles add variety. -->
     </brainstorming>
     <npcs>
         <npc>

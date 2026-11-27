@@ -572,7 +572,7 @@ test('a malformed inferred technique may correct its existing ID, actor, or enti
         const first = addDefinition('technique_wrong_inference', mechanics({ effects: [{ id: 'ward', kind: 'healing', amount: 1 }] }));
         const second = addDefinition('technique_correct_inference', mechanics({ effects: [{ id: 'mend', kind: 'healing', amount: 1 }] }));
         const resolveActor = name => [player, npc].find(actor => actor.name === name || actor.id === name) || null;
-        const technique = (actor, id, targets = true) => `<technique><actor>${actor.name}</actor><intent>Attempt the planned technique.</intent><techniqueId>${id}</techniqueId>${targets ? `<targets><targetId>${actor.id}</targetId></targets>` : ''}</technique>`;
+        const technique = (actor, id, targets = true) => `<technique><actor>${actor.name}</actor><intent>Attempt the planned technique.</intent><techniqueId>${id}</techniqueId>${targets ? `<targets><targetId>${actor.id}</targetId></targets>` : '<targets/>'}</technique>`;
         for (const corrected of [technique(player, second.id), technique(npc, first.id), '']) {
             const session = createPlayerTechniqueSession({ resolveActor });
             assert.throws(() => session.parsePlan(`<resolutionPlan>${technique(player, first.id, false)}</resolutionPlan>`, { checkpointId: 5, completedCount: 0 }), /targets/i);
@@ -581,7 +581,7 @@ test('a malformed inferred technique may correct its existing ID, actor, or enti
             else assert.deepEqual(parsed.value, []);
         }
         const native = createPlayerTechniqueSession({ resolveActor });
-        assert.throws(() => native.normalizeNative({ actor: player.name, intent: 'Attempt it.', techniqueId: first.id }, 'native:infer'), /targets/i);
+        assert.throws(() => native.normalizeNative({ actor: player.name, intent: 'Attempt it.', techniqueId: first.id, targetIds: [] }, 'native:infer'), /targets/i);
         const correctedNative = native.normalizeNative({ actor: npc.name, intent: 'Attempt it.', techniqueId: second.id, targetIds: [npc.id] }, 'native:infer');
         assert.equal(correctedNative.techniqueId, second.id);
         assert.equal(correctedNative.actor, npc.name);
@@ -745,5 +745,59 @@ test('item-target inferred technique can correct to an ordinary retrieval check 
         assert.doesNotThrow(() => native.assertComplete());
         const valid = native.normalizeNative({ actor: player.name, intent: 'Use the practiced technique.', techniqueId: definition.id, targetIds: [player.id] }, 'native:retrieve');
         assert.equal(valid.techniqueId, definition.id);
+    });
+});
+
+test('a TinyBrain plan keeps an area cast and the weapon attack naming a self-only coating separate', async () => {
+    await withTechniqueWorld(async ({ player, npc, target }) => {
+        const area = addDefinition('checkpoint-area', mechanics({ target: 'area', effects: [{ id: 'aid', kind: 'healing', amount: 1 }] }));
+        const coating = addDefinition('checkpoint-coating', mechanics({ effects: [{ id: 'coat', kind: 'healing', amount: 1 }] }));
+        learn(player, area.id);
+        learn(npc, coating.id);
+        const source = fs.readFileSync(require.resolve('../api.js'), 'utf8');
+        const start = source.indexOf('        const areaAttackPositionAdjustments');
+        const end = source.indexOf('        function techniqueForAttack(', start);
+        assert.ok(start >= 0 && end > start);
+        const resolveActor = name => [player, npc, target].find(actor => [actor.id, actor.name].includes(name));
+        const buildAttack = new Function('TechniqueService', 'resolveTechniqueActor', 'activeTechniqueTurnId', 'currentTurnToken',
+            `${source.slice(start, end)}; return buildTechniqueAttackOperation;`)(TechniqueService, resolveActor, 'turn', null);
+        const session = createPlayerTechniqueSession({ resolveActor, resolveAttackOperation: (name, args) =>
+            buildAttack(args, name === 'resolveAreaAttack')?.operation });
+        const areaUse = `<technique><actor>${player.name}</actor><intent>Use the area technique.</intent><techniqueId>${area.id}</techniqueId><targets><targetId>${target.id}</targetId></targets></technique>`;
+        const selfUse = `<technique><actor>${npc.name}</actor><intent>Coat the weapon.</intent><techniqueId>${coating.id}</techniqueId></technique>`;
+        const weaponAttack = `<attack><type>single</type><attacker>${npc.name}</attacker><intent>Strike with the coated knife.</intent><attackerInfo><attackSkill>Melee Combat</attackSkill><damageAttribute>Strength</damageAttribute></attackerInfo><ability>${coating.name}</ability><weapon>Knife</weapon><targets><target><name>${target.name}</name><damageEffectiveness>3</damageEffectiveness></target></targets></attack>`;
+        const originalPattern = session.parsePlan(`<resolutionPlan>${areaUse}${weaponAttack}</resolutionPlan>`, { checkpointId: 10 });
+        assert.deepEqual(originalPattern.value.map(action => action.functionName), ['useTechnique', 'resolveAttack']);
+        const plan = session.parsePlan(`<resolutionPlan>${areaUse}${selfUse}${weaponAttack}</resolutionPlan>`, { checkpointId: 11 });
+        assert.deepEqual(plan.value.map(action => action.functionName), ['useTechnique', 'useTechnique', 'resolveAttack']);
+        assert.deepEqual(TechniqueService.preview({ ...plan.value[0].argumentsObject, actor: player }).targetIds, [target.id]);
+        assert.deepEqual(TechniqueService.preview({ ...plan.value[1].argumentsObject, actor: npc }).targetIds, [npc.id]);
+        assert.equal(plan.value[2].argumentsObject.defender, target.name);
+        assert.throws(() => buildAttack({ ...plan.value[2].argumentsObject, newTechniqueAttempt: true }),
+            new RegExp(`${coating.id}.*self technique.*${npc.id}.*separate technique action`));
+    });
+});
+
+test('native self-target omission keeps receipt identity, while non-self casts require explicit targets', async () => {
+    await withTechniqueWorld(async ({ player, target }) => {
+        const self = addDefinition('checkpoint-self', mechanics({ effects: [{ id: 'mend', kind: 'healing', amount: 1 }] }));
+        const single = addDefinition('checkpoint-single', mechanics({ target: 'single', effects: [{ id: 'mend', kind: 'healing', amount: 1 }] }));
+        learn(player, self.id);
+        learn(player, single.id);
+        const session = createPlayerTechniqueSession({ resolveActor: () => player });
+        const normalize = (techniqueId, fields = {}) => session.normalizeNative({ actor: player.name, techniqueId, intent: 'Mend.', ...fields }, techniqueId);
+        const { resolveTechniqueAttemptIdentity } = require('../TechniquePrompt.js');
+        const turnId = 'implicit-target-turn';
+        const selfOp = normalize(self.id);
+        assert.equal(selfOp.targetIds, undefined);
+        const receipt = await TechniqueService.execute({ ...selfOp, actor: player, turnId, operationId: 'implicit-target-use' });
+        assert.equal(receipt.request.targetIds, null);
+        assert.equal(receipt.effects[0].targetId, player.id);
+        assert.deepEqual(resolveTechniqueAttemptIdentity({ ...selfOp, actor: player, turnId, operationId: receipt.operationId }), receipt);
+        assert.throws(() => TechniqueService.preview({ ...selfOp, actor: player, targetIds: [target.id] }),
+            new RegExp(`${self.id}.*${player.id}.*${target.id}.*Omit targetIds`));
+        assert.throws(() => TechniqueService.preview({ ...normalize(single.id), actor: player }), new RegExp(`${single.id}.*exactly one targetId`));
+        const singleReceipt = await TechniqueService.execute({ ...normalize(single.id, { targetIds: [player.id] }), actor: player, turnId, operationId: 'explicit-target-use' });
+        assert.throws(() => resolveTechniqueAttemptIdentity({ ...normalize(single.id), actor: player, turnId, operationId: singleReceipt.operationId }), /same actor, technique, source and targets/);
     });
 });

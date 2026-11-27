@@ -309,31 +309,48 @@ function validateManagedRevision(revision, actor, path = 'mechanics') {
 }
 
 const COMPONENT_KINDS = ['healing', 'damage', 'buff', 'debuff'];
-const COMPONENT_FIELDS = ['kind', 'skillName', 'attributeName', 'resourceProfileId', 'effectId', 'damageMode', 'statusStatKind', 'statusStatName', 'statusModifierKind', 'statusName', 'statusDescription'];
+const STATUS_FIELDS = ['statusStatKind', 'statusStatName', 'statusModifierKind', 'statusName', 'statusDescription'];
+const COMPONENT_FIELDS = ['kind', 'skillName', 'attributeName', 'resourceProfileId', 'effectId', 'damageMode', ...STATUS_FIELDS];
 const componentKind = component => component.kind ?? ({ 'standard-healing': 'healing', 'standard-damage': 'damage', 'standard-buff': 'buff', 'standard-debuff': 'debuff' }[component.recipeId]);
 function validateComponentsProposal(proposal, canonical = false) {
-    keys(proposal, Array.isArray(proposal?.components) ? ['components', 'recipeId'] : [...COMPONENT_FIELDS, 'recipeId'], 'recipe');
+    const hasComponents = Array.isArray(proposal?.components);
+    keys(proposal, hasComponents ? ['components', 'recipeId'] : [...COMPONENT_FIELDS, 'recipeId'], 'recipe');
     if (canonical && proposal.recipeId !== 'standard-components') throw new Error('recipe.recipeId must be standard-components for a compiled component recipe.');
-    if (proposal.recipeId !== undefined && proposal.recipeId !== 'standard-components' && !(!Array.isArray(proposal.components) && proposal.recipeId === `standard-${componentKind(proposal)}`)) throw new Error('recipe.recipeId must match standard-components or the selected single kind.');
-    const entries = Array.isArray(proposal.components) ? proposal.components : [proposal];
+    if (proposal.recipeId !== undefined && proposal.recipeId !== 'standard-components' && !(!hasComponents && proposal.recipeId === `standard-${componentKind(proposal)}`)) throw new Error('recipe.recipeId must match standard-components or the selected single kind.');
+    const entries = hasComponents ? proposal.components : [proposal];
     if (!entries.length) throw new Error('recipe.components must contain at least one component. Supply healing, damage, buff or debuff choices.');
     const issues = new ValidationIssueCollector();
     entries.forEach((component, index) => issues.capture(() => {
-        const at = `recipe.components[${index}]`;
-        keys(component, COMPONENT_FIELDS.concat(Array.isArray(proposal.components) ? [] : ['recipeId']), at);
+        const at = hasComponents ? `recipe.components[${index}]` : 'recipe';
+        keys(component, hasComponents ? COMPONENT_FIELDS : [...COMPONENT_FIELDS, 'recipeId'], at);
         const kind = componentKind(component);
         if (!COMPONENT_KINDS.includes(kind)) throw new Error(`${at}.kind must be healing, damage, buff or debuff.`);
-        recipeDamageMode(component.damageMode, kind, `${at}.damageMode`);
-        for (const field of ['skillName', 'resourceProfileId', 'effectId']) if (canonical || component[field] !== undefined) text(component[field], `${at}.${field}`);
+        issues.capture(() => recipeDamageMode(component.damageMode, kind, `${at}.damageMode`));
+        for (const field of ['skillName', 'resourceProfileId', 'effectId']) {
+            if (canonical || component[field] !== undefined) issues.capture(() => text(component[field], `${at}.${field}`));
+        }
         if (['healing', 'damage'].includes(kind)) {
-            if (canonical || component.attributeName !== undefined) text(component.attributeName, `${at}.attributeName`);
-            for (const field of ['statusStatKind', 'statusStatName', 'statusModifierKind', 'statusName', 'statusDescription']) if (component[field] !== undefined) throw new Error(`${at}.${field} belongs only to a buff/debuff component. Remove it.`);
+            if (canonical || component.attributeName !== undefined) issues.capture(() => text(component.attributeName, `${at}.attributeName`));
+            for (const field of STATUS_FIELDS) {
+                if (component[field] !== undefined) issues.add(new Error(`${at}.${field} belongs only to a buff/debuff component. Remove it.`));
+            }
         } else {
-            if (component.attributeName !== undefined) throw new Error(`${at}.attributeName is not used by status potency. Remove it and select statusStatName for the affected stat.`);
-            for (const field of ['statusStatKind', 'statusStatName', 'statusModifierKind', 'statusName', 'statusDescription']) if (canonical || component[field] !== undefined) text(component[field], `${at}.${field}`);
-            if (component.statusStatKind !== undefined && !['skill', 'attribute'].includes(component.statusStatKind)) throw new Error(`${at}.statusStatKind must be skill or attribute.`);
-            if (component.statusModifierKind !== undefined && !['fixed', 'percent'].includes(component.statusModifierKind)) throw new Error(`${at}.statusModifierKind must be fixed or percent.`);
-            for (const field of ['statusModifierKind', 'statusName', 'statusDescription']) if (component[field] === undefined) throw new Error(`${at}.${field} is required for a status recipe. Choose fixed or percent and give the status a name and description.`);
+            if (component.attributeName !== undefined) issues.add(new Error(`${at}.attributeName is not used by status potency. Remove it and select <statusStatName> for the affected stat.`));
+            if ((canonical || component.statusStatKind !== undefined) && !['skill', 'attribute'].includes(component.statusStatKind)) {
+                issues.add(new Error(`${at}.statusStatKind must be skill or attribute. Set <statusStatKind> to the kind of stat affected.`));
+            }
+            if (canonical || component.statusStatName !== undefined) issues.capture(() => text(component.statusStatName, `${at}.statusStatName`));
+            const position = hasComponents ? `recipe/components/component[${index + 1}]` : 'recipe';
+            const modifier = component.statusModifierKind;
+            if (!['fixed', 'percent'].includes(modifier)) {
+                const problem = modifier === undefined ? 'is required' : 'must be fixed or percent';
+                issues.add(new Error(`${at}.statusModifierKind ${problem} for a ${kind} recipe. Set ${position}/statusModifierKind to <statusModifierKind>fixed</statusModifierKind> for a flat modifier or <statusModifierKind>percent</statusModifierKind> for a percentage modifier.`));
+            }
+            for (const [field, meaning] of [['statusName', 'the status name'], ['statusDescription', 'a description of its actual effect']]) {
+                if (typeof component[field] !== 'string' || !component[field].trim()) {
+                    issues.add(new Error(`${at}.${field} requires nonempty text for a ${kind} recipe. Set <${field}> at ${position}/${field} to ${meaning}.`));
+                }
+            }
         }
     }));
     issues.throwIfAny();

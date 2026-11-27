@@ -326,11 +326,11 @@ class ModLoader {
                 return modExtensionRegistry.registerActorStatusContributor({ modName, contributor });
             },
 
-            registerAttributeModifierContributor: (contributor) => {
+            registerAttributeModifierContributor: (contributor, { equipment = false } = {}) => {
                 if (!modExtensionRegistry || typeof modExtensionRegistry.registerAttributeModifierContributor !== 'function') {
                     throw new Error(`Mod "${modName}" cannot register attribute modifier contributors because no ModExtensionRegistry is available.`);
                 }
-                return modExtensionRegistry.registerAttributeModifierContributor({ modName, contributor });
+                return modExtensionRegistry.registerAttributeModifierContributor({ modName, contributor, equipment });
             },
 
             registerStatusEffectContributor: (contributor) => {

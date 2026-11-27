@@ -203,6 +203,73 @@ function createManualQuestCheckHarness({ noChange = false, partialError = false 
     return { run: context.run, history, calls };
 }
 
+test('arrival quest handler consumes a true signal once and preserves follow-up errors', async () => {
+    const source = fs.readFileSync(path.join(rootDir, 'api.js'), 'utf8');
+    const start = source.indexOf('        async function processArrivalQuestCheck(');
+    const end = source.indexOf('        async function reprocessLatestTurnEvents(', start);
+    assert.ok(start >= 0 && end > start);
+    const player = { currentLocation: 'bridge' };
+    const location = { id: 'bridge' };
+    const calls = [];
+    const failure = new Error('quest reward failed');
+    let reject = false;
+    const context = {
+        currentPlayer: player,
+        rewardGameplayRuntime: { assertCurrent() {} },
+        Events: {
+            eventResultIndicatesAnyQuestObjectivesCompleted: result => result?.signal === true,
+            resolveEventSignaledQuestCheck: async options => { calls.push(options); if (reject) throw failure; return '<quests/>'; }
+        },
+        applyStandaloneQuestCheckResponse: async (response, options) => {
+            assert.equal(response, '<quests/>');
+            assert.equal(options.player, player);
+            assert.equal(options.location, location);
+            return { errors: [failure], completedObjectives: [{ objectiveNumber: 2 }] };
+        },
+        console: { error() {} }
+    };
+    vm.createContext(context);
+    vm.runInContext(`${source.slice(start, end)}\nthis.run = processArrivalQuestCheck; this.merge = mergeArrivalQuestCheckErrors;`, context);
+    const input = { player, location, originLocation: { id: 'north', name: 'North Gate' }, method: 'connected exit (south)', movementSummary: { description: 'Bart moves to South Bridge.' }, eventResult: { signal: false }, clientId: 'c1' };
+    assert.equal((await context.run(input)).result, null);
+    assert.equal((await context.run({ ...input, player: { currentLocation: 'bridge' }, eventResult: { signal: true } })).result, null);
+    assert.equal((await context.run({ ...input, originLocation: location, eventResult: { signal: true } })).result, null);
+    assert.equal(calls.length, 0);
+    const accepted = await context.run({ ...input, eventResult: { signal: true } });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].committedMovement, 'Bart moves to South Bridge. The origin was North Gate. The movement method was connected exit (south).');
+    assert.equal(accepted.result.completedObjectives[0].objectiveNumber, 2);
+    assert.equal(accepted.errors[0], failure);
+    const merged = context.merge(null, accepted.errors);
+    assert.match(merged.message, /quest reward failed/);
+    assert.match(merged.stack, /quest reward failed/);
+    reject = true;
+    const rejected = await context.run({ ...input, eventResult: { signal: true } });
+    assert.equal(rejected.result, null);
+    assert.equal(rejected.errors[0], failure);
+    assert.equal(player.currentLocation, 'bridge', 'the committed movement survives follow-up failure');
+});
+
+test('direct movement and player teleport consume their arrival event after storing movement', () => {
+    const source = fs.readFileSync(path.join(rootDir, 'api.js'), 'utf8');
+    for (const [startMarker, endMarker, summary, method] of [
+        ["app.post('/api/player/move'", 'function resolveVehicleIconFromInfoForMap', 'directTravelSummaryItem', 'connected exit'],
+        ["app.post('/api/npcs/:id/teleport'", '// Delete an NPC entirely', 'fastTravelSummaryItem', 'fast travel']
+    ]) {
+        const start = source.indexOf(startMarker), end = source.indexOf(endMarker, start);
+        assert.ok(start >= 0 && end > start);
+        const route = source.slice(start, end);
+        const stored = route.indexOf(`events: [${summary}]`);
+        const check = route.indexOf('await processArrivalQuestCheck(', stored);
+        const merged = route.indexOf('mergeArrivalQuestCheckErrors(', check);
+        assert.ok(stored >= 0 && check > stored && merged > check);
+        const call = route.slice(check, merged);
+        assert.match(call, /eventResult: whileYouWereAwayResult\?\.eventResult/);
+        assert.ok(call.includes(`movementSummary: ${summary}`));
+        assert.ok(call.includes(method));
+    }
+});
+
 test('manual quest check stores native objective and typed rewards plus reward prose once', async () => {
     const { run, history, calls } = createManualQuestCheckHarness();
     const result = await run({ clientId: 'client-1' });

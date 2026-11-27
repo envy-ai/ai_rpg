@@ -4,9 +4,11 @@ const LogViewer = require('./LogViewer.js');
 const SkillCheckValue = require('./SkillCheckValue.js');
 const axios = require('axios');
 const LLMClient = require('./LLMClient.js');
+const { filterModelThinkTags } = require('./ModelThinkTags.js');
 const PromptAuditLog = require('./PromptAuditLog.js');
 const PromptFailureReporter = require('./PromptFailureReporter.js');
 const { createBaseContextProjection } = require('./BaseContextProjection.js');
+const { isNarrativeFactionPlan } = require('./FactionHousekeepingState.js');
 const { withResponseRetryFeedback } = require('./XmlRetryFeedback.js');
 const { getWorldGenerationTokenBudgetConfigurationErrors } = require('./WorldGenerationTokenBudget.js');
 const {
@@ -109,6 +111,7 @@ const {
 const FormulaEvaluator = require('./public/js/formula-evaluator.js');
 const { validateBarterCurrencyFormula } = require('./utils/barter-currency-formula.js');
 const { validateItemValueFormula } = require('./utils/item-value-formula.js');
+const { validateEquipmentAttributeBonusFormula } = require('./utils/equipment-attribute-bonus.js');
 const { applyMinimumNewRegionLevel, validateMinimumNewRegionLevelFormula } = require('./utils/minimum-new-region-level.js');
 const Globals = require('./Globals.js');
 const IdGenerator = require('./IdGenerator.js');
@@ -144,6 +147,8 @@ const {
     getCurrentWorldTimeSnapshotForHistoryEntry
 } = require('./history_time_labels.js');
 const {
+    findStoryProseTailStartIndex,
+    isPublishedStoryProseEntry,
     partitionBaseContextHistoryBySceneCoverage,
     resolveBatchedRecentHistoryTurnCount,
     resolveRecentHistoryBatchInterval,
@@ -166,11 +171,13 @@ const {
 } = require('./LocationCreationNameGuard.js');
 const StatusEffect = require('./StatusEffect.js');
 const {
+    buildRecentHostilePromptEntries,
     findSameLocationNpcByName,
     filterGeneratedNpcsAgainstSameLocationDuplicates
 } = require('./NpcGenerationNameUtils.js');
 
 const HIDDEN_CHAT_ENTRY_TYPES = new Set([
+    'npc-thoughts',
     'supplemental-story-info',
     'offscreen-npc-activity-daily',
     'offscreen-npc-activity-weekly',
@@ -896,6 +903,7 @@ function reloadConfigAndDefs({
     validateCriticalThresholdFormulas(merged, { formulaEvaluator: FormulaEvaluator });
     validateBarterCurrencyFormula(merged, { formulaEvaluator: FormulaEvaluator });
     validateItemValueFormula(merged);
+    validateEquipmentAttributeBonusFormula(merged);
     validateMinimumNewRegionLevelFormula(merged, { formulaEvaluator: FormulaEvaluator });
     const itemValueUpdates = ItemCatalogue.prepareValueAnchors(Thing.getAll(), { config: merged });
     TechniqueBalancePolicy.resolvePolicy(merged);
@@ -1022,6 +1030,7 @@ async function persistSystemConfig(nextConfig) {
     validateAdamantModelLifecycleConfiguration(persistedConfig);
     PromptAuditLog.resolveHighLatencySeconds(persistedConfig);
     TechniqueBalancePolicy.resolvePolicy(persistedConfig);
+    validateEquipmentAttributeBonusFormula(persistedConfig);
 
     const configPath = getSystemConfigSaveTarget();
     const yamlString = yaml.dump(persistedConfig, {
@@ -5109,6 +5118,11 @@ async function validateConfiguration() {
         validationErrors.push(`Item value formula: ${error.message}`);
     }
     try {
+        validateEquipmentAttributeBonusFormula(config);
+    } catch (error) {
+        validationErrors.push(`Equipment attribute bonus formula: ${error.message}`);
+    }
+    try {
         validateMinimumNewRegionLevelFormula(config, { formulaEvaluator: FormulaEvaluator });
     } catch (error) {
         validationErrors.push(`Minimum new region level formula: ${error.message}`);
@@ -5226,6 +5240,7 @@ let currentPlayer = null;
 let currentSetting = null; // Current game setting
 
 Player.setCurrentPlayerResolver(() => currentPlayer);
+Globals.getCurrentSetting = () => currentSetting;
 
 function getActiveSettingSnapshot() {
     if (currentSetting && typeof currentSetting.toJSON === 'function') {
@@ -5918,12 +5933,11 @@ function scrubGeneratedBrackets(text, options = null) {
             scrubEvents = options.scrub_events !== false;
         }
     }
-    // Remove leftover bracketed metadata and any trailing "Events" summaries or leading think blocks
-    let cleaned = text
+    // Remove model wrappers without treating an orphan closing tag as a reasoning prefix.
+    let cleaned = filterModelThinkTags(text).text
         .replace(/^\s*(?:\[[^\]]*]\s*)+/g, '')
         .replace(/\s*\[location:[^\]]*]/gi, '')
-        .replace(/\s*\[seen by[^\]]*]/gi, '')
-        .replace(/^[\s\S]*?<\/think>\s*/i, '');
+        .replace(/\s*\[seen by[^\]]*]/gi, '');
     if (scrubEvents) {
         cleaned = cleaned.replace(/\s*📋\s*Events[\s\S]*$/i, '');
     }
@@ -6149,7 +6163,7 @@ function filterHiddenNotesFromChatEntryForClient(entry, sourceConfig = config) {
         return entry;
     }
     const entryType = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
-    if (entryType === 'player-prompt-guidance') {
+    if (entryType === 'player-prompt-guidance' || entryType === 'llm-reasoning-debug') {
         return entry;
     }
     const filtered = { ...entry };
@@ -6174,7 +6188,9 @@ function filterHiddenNotesFromChatEntriesForClient(entries, sourceConfig = confi
     if (!Array.isArray(entries)) {
         return entries;
     }
-    return entries.map(entry => filterHiddenNotesFromChatEntryForClient(entry, sourceConfig));
+    return entries
+        .filter(entry => entry?.type !== 'npc-thoughts')
+        .map(entry => filterHiddenNotesFromChatEntryForClient(entry, sourceConfig));
 }
 
 function filterHiddenNotesFromClientPayload(payload, sourceConfig = config) {
@@ -6182,7 +6198,9 @@ function filterHiddenNotesFromClientPayload(payload, sourceConfig = config) {
         return payload;
     }
     if (Array.isArray(payload)) {
-        return payload.map(item => filterHiddenNotesFromClientPayload(item, sourceConfig));
+        return payload
+            .filter(item => item?.type !== 'npc-thoughts')
+            .map(item => filterHiddenNotesFromClientPayload(item, sourceConfig));
     }
     const filtered = { ...stripServerOnlyChatMetadata(payload) };
     for (const key of ['content', 'response', 'summary', 'text']) {
@@ -6200,7 +6218,7 @@ function filterHiddenNotesFromClientPayload(payload, sourceConfig = config) {
     }
     for (const key of ['messages', 'history', 'npcTurns', 'summaryItems']) {
         if (Array.isArray(filtered[key])) {
-            filtered[key] = filtered[key].map(item => filterHiddenNotesFromClientPayload(item, sourceConfig));
+            filtered[key] = filterHiddenNotesFromClientPayload(filtered[key], sourceConfig);
         }
     }
     if (filtered.entry && typeof filtered.entry === 'object') {
@@ -6288,7 +6306,11 @@ function collectNpcNamesForContext(entry = null) {
     return Array.from(names).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
 }
 
-function pushChatEntry(entry, collector = null, locationId = null, { completesUserInput = false } = {}) {
+function pushChatEntry(entry, collector = null, locationId = null, { completesUserInput = false, beforeEntry = null } = {}) {
+    const insertIndex = beforeEntry === null ? chatHistory.length : chatHistory.indexOf(beforeEntry);
+    if (insertIndex < 0) {
+        throw new Error('Cannot insert chat entry before an entry that is no longer in history.');
+    }
     const normalized = normalizeChatEntry(entry);
     if (!normalized) {
         return null;
@@ -6304,6 +6326,8 @@ function pushChatEntry(entry, collector = null, locationId = null, { completesUs
         const entryType = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
         const shouldScrub = entryRole !== 'user'
             && entryType !== 'tool-call-debug'
+            && entryType !== 'llm-reasoning-debug'
+            && entryType !== 'npc-thoughts'
             && entryType !== 'player-prompt-guidance';
         const scrubOptions = entryType === 'event-summary'
             ? { scrub_events: false }
@@ -6361,12 +6385,13 @@ function pushChatEntry(entry, collector = null, locationId = null, { completesUs
         }
     }
 
-    chatHistory.push(normalized);
+    chatHistory.splice(insertIndex, 0, normalized);
     if (normalized.role === 'user' && Globals.contextPublicationReady) deferredContextUserEntry = normalized;
     publishFinalContextHistoryEntry(normalized, { completesUserInput });
     Globals.notifySlopHistoryChanged?.(normalized);
     if (Array.isArray(collector)) {
-        collector.push(normalized);
+        const collectorIndex = beforeEntry === null ? -1 : collector.indexOf(beforeEntry);
+        collector.splice(collectorIndex === -1 ? collector.length : collectorIndex, 0, normalized);
     }
     return normalized;
 }
@@ -6748,12 +6773,14 @@ async function analyzeSlopRegexesForText(text, {
     includePositivePpm = true,
     names = null,
     currentText = null,
+    separateCurrentText = false,
     session = null
 } = {}) {
     const regexText = stripAsterisksForSlopRegexText(text);
     const prepared = currentText !== null && session?.preparedHistory ? session.preparedHistory : null;
+    const currentRegexText = prepared ? stripAsterisksForSlopRegexText(currentText) : null;
     const totalWords = prepared
-        ? prepared.regexWordTotal + tokenizeSlopText(stripAsterisksForSlopRegexText(currentText)).length
+        ? prepared.regexWordTotal + tokenizeSlopText(currentRegexText).length
         : tokenizeSlopText(regexText).length;
     if (!totalWords) {
         throw new Error('Slop regex analysis requires a non-empty string.');
@@ -6765,7 +6792,8 @@ async function analyzeSlopRegexesForText(text, {
     );
     const flagged = [];
     for (const definition of definitions) {
-        const count = countRegexMatches(regexText, definition.regex);
+        const count = countRegexMatches(regexText, definition.regex)
+            + (prepared && separateCurrentText ? countRegexMatches(currentRegexText, definition.regex) : 0);
         const ppm = (count / totalWords) * 1000000;
         if (ppm > definition.ppm) {
             flagged.push(definition.name);
@@ -6946,12 +6974,14 @@ async function analyzeChatSlopwords({ defaultPpmOverride = null } = {}) {
     return analyzeSlopwordsForText(combinedText, { defaultPpmOverride });
 }
 
-async function createSlopAnalysisSession() {
+async function createSlopAnalysisSession({ includeNgrams = true } = {}) {
     const slopwordConfig = await loadSlopwordConfig();
     const customEntries = collectActiveSettingCustomSlopEntries();
     const regexDefinitions = await loadSlopRegexDefinitions({ slopwordConfig });
     const wordThresholds = buildSlopwordThresholds(slopwordConfig, customEntries.customWords, slopwordConfig.defaultPpm);
-    const ngramEntries = buildConfiguredNgramEntries(slopwordConfig, customEntries.customNgrams);
+    const ngramEntries = includeNgrams
+        ? buildConfiguredNgramEntries(slopwordConfig, customEntries.customNgrams)
+        : [];
     return Object.freeze({
         slopwordConfig: Object.freeze({ ...slopwordConfig }),
         customEntries: Object.freeze({
@@ -10024,21 +10054,19 @@ function buildBasePromptContext(options = {}) {
                 maxSummarizedEntries
             });
         }
-        const totalHistoryLimit = maxUnsummarizedEntries + maxSummarizedEntries;
-        const limitedHistory = totalHistoryLimit > 0
-            ? relevantHistory.slice(-totalHistoryLimit)
-            : [];
-        const tailCount = maxUnsummarizedEntries > 0
-            ? Math.min(maxUnsummarizedEntries, limitedHistory.length)
-            : 0;
+        const tailStartIndex = findStoryProseTailStartIndex(relevantHistory, maxUnsummarizedEntries);
         return {
-            tailEntries: tailCount > 0 ? limitedHistory.slice(-tailCount) : [],
-            summaryCandidates: tailCount > 0 ? limitedHistory.slice(0, -tailCount) : limitedHistory
+            tailEntries: relevantHistory.slice(tailStartIndex),
+            summaryCandidates: relevantHistory.slice(
+                Math.max(0, tailStartIndex - maxSummarizedEntries),
+                tailStartIndex
+            )
         };
     };
     const relevantHistory = effectiveHistoryEntries.filter(shouldIncludeEntryInHistory);
     const { summaryCandidates, tailEntries } = partitionPromptHistory(relevantHistory);
 
+    // These reply types are used for turn labels independently of prose budgets.
     const isProseTurnEntry = (entry) => {
         if (!entry || typeof entry !== 'object') {
             return false;
@@ -10085,10 +10113,10 @@ function buildBasePromptContext(options = {}) {
         if (!entry || typeof entry !== 'object') {
             return false;
         }
-        if (isHiddenChatEntry(entry)) {
+        const entryType = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
+        if (isHiddenChatEntry(entry) && entryType !== 'npc-thoughts') {
             return true;
         }
-        const entryType = typeof entry.type === 'string' ? entry.type.trim().toLowerCase() : '';
         if (entryType === 'event-summary' || entryType === 'status-summary') {
             return true;
         }
@@ -10225,7 +10253,7 @@ function buildBasePromptContext(options = {}) {
                 idx += 1;
                 continue;
             }
-            if (isHiddenChatEntry(entry)) {
+            if (isHiddenChatEntry(entry) && entry.type !== 'npc-thoughts') {
                 idx += 1;
                 continue;
             }
@@ -10482,34 +10510,24 @@ function buildBasePromptContext(options = {}) {
     } else if (recentHistoryTurns <= 0) {
         gameHistory = fullGameHistory;
     } else {
-        const totalProseTurns = historySegments.reduce(
-            (count, segment) => count + (isProseTurnEntry(segment?.entry) ? 1 : 0),
+        const getRawEntry = segment => segment.uncompressed ? segment.entry : null;
+        const totalProseEntries = historySegments.reduce(
+            (count, segment) => count + (isPublishedStoryProseEntry(getRawEntry(segment)) ? 1 : 0),
             0
         );
-        const effectiveRecentHistoryTurns = resolveBatchedRecentHistoryTurnCount({
-            totalTurns: totalProseTurns,
+        const effectiveRecentProseEntries = resolveBatchedRecentHistoryTurnCount({
+            totalTurns: totalProseEntries,
             minimumRecentTurns: recentHistoryTurns,
             batchInterval: recentHistoryBatchInterval
         });
-        let turnCount = 0;
-        let startIndex = historySegments.length;
-        for (let idx = historySegments.length - 1; idx >= 0; idx -= 1) {
-            const entry = historySegments[idx]?.entry;
-            if (isProseTurnEntry(entry)) {
-                turnCount += 1;
-            }
-            if (turnCount >= effectiveRecentHistoryTurns) {
-                startIndex = idx;
-                break;
-            }
-        }
 
-        if (turnCount === 0) {
+        if (effectiveRecentProseEntries === 0) {
             gameHistory = fullGameHistory;
         } else {
-            if (turnCount < effectiveRecentHistoryTurns) {
-                startIndex = 0;
-            }
+            const startIndex = Math.max(
+                historySegments.findIndex(segment => segment.uncompressed),
+                findStoryProseTailStartIndex(historySegments, effectiveRecentProseEntries, getRawEntry)
+            );
             const recentSegments = historySegments.slice(startIndex);
             const olderSegments = historySegments.slice(0, startIndex);
             recentCoreSegments = recentSegments;
@@ -10648,7 +10666,7 @@ function buildBasePromptContext(options = {}) {
         plotSummary: latestPlotSummary,
         plotExpander: latestPlotExpander,
         plotAnalysis: typeof Globals.getPlotAnalysis === 'function' ? Globals.getPlotAnalysis() : null,
-        factionHousekeepingPlans: Globals.getFactionHousekeepingState().factionPlans,
+        factionHousekeepingPlans: Globals.getFactionHousekeepingState().factionPlans.filter(isNarrativeFactionPlan),
         tonalScaleEvaluation,
         tonalScaleEvaluationTurnsAgo,
         mysteryThreadMaxActive: resolveMysteryThreadMaxActive(config),
@@ -11616,19 +11634,22 @@ function getBaseContextMaterializer() {
     Globals.retryPendingContextStages();
     Globals.retryPendingTonalScaleContextNotification?.();
     Globals.retryPendingMainQuestContextNotifications?.();
+    Globals.retryPendingFactionHousekeepingContext();
     contextEntityReadiness?.retryPending();
     flushPendingContextMemoryPublications();
     flushPendingContextHistoryPublications();
     return baseContextMaterializer;
 }
 
-function beginTurnPromptContext(turnToken, options) {
+function beginTurnPromptContext(turnToken, { skipMemorySelectionPrompt = false, ...options } = {}) {
     const materializer = getBaseContextMaterializer();
     const context = materializer.beginTurn(turnToken, options);
     deferredContextUserEntry = null;
     Globals.contextPublicationReady = true;
     const selection = materializer.snapshot.selection;
-    if (selection) scheduleChooseImportantMemoriesJob({ ...selection, baseContext: materializer.snapshot.context });
+    if (selection && !skipMemorySelectionPrompt) {
+        scheduleChooseImportantMemoriesJob({ ...selection, baseContext: materializer.snapshot.context });
+    }
     return context;
 }
 
@@ -11663,20 +11684,37 @@ Globals.resolveContextEntityScope = (kind, id) => getNativeBaseContextProjection
 Globals.prepareFactionHousekeepingContext = (previous, next) => {
     const beforePlans = new Map(previous.factionPlans.map(plan => [plan.factionRef, plan]));
     const afterPlans = new Map(next.factionPlans.map(plan => [plan.factionRef, plan]));
-    const changed = [...new Set([...beforePlans.keys(), ...afterPlans.keys()])]
-        .filter(id => JSON.stringify(beforePlans.get(id)) !== JSON.stringify(afterPlans.get(id)));
+    const candidates = [...new Set([...beforePlans.keys(), ...afterPlans.keys()])].filter(id => {
+        const before = beforePlans.get(id);
+        const after = afterPlans.get(id);
+        return (isNarrativeFactionPlan(before) || isNarrativeFactionPlan(after)) && JSON.stringify(before) !== JSON.stringify(after);
+    });
+    if (!candidates.length) return null;
+    const projection = getNativeBaseContextProjection();
+    const changed = candidates.filter(id => projection.renderFactionPlan(id, [beforePlans.get(id)].filter(Boolean))
+        !== projection.renderFactionPlan(id, [afterPlans.get(id)].filter(Boolean)));
     if (!changed.length) return null;
     const identity = { runtimeGeneration: runtimeGenerationId,
         operationId: IdGenerator.nextSequential('faction_plan_update'), operationVersion: 'committed' };
     const removed = id => ({ type: 'entity', projection: 'continuity', id, set: [], remove: ['factionPlan'] });
     const capture = Globals.captureContextBeforeChange({ ...identity, changes: changed.map(removed) });
+    let published = false;
     return () => {
-        const projection = getNativeBaseContextProjection();
-        Globals.queueContextUpdate({ ...identity, changes: changed.map(id => afterPlans.has(id)
-            ? { type: 'guidance', guidanceKind: 'faction-plan', sourceId: id, text: projection.renderFactionPlan(id) }
-            : removed(id)) });
-        Globals.releaseContextBeforeChange(capture);
-        Globals.releaseSettledContextOperationReceipt(identity);
+        try {
+            if (!published) {
+                Globals.queueContextUpdate({ ...identity, changes: changed.map(id => {
+                    const text = projection.renderFactionPlan(id);
+                    return text === null ? removed(id) : { type: 'guidance', guidanceKind: 'faction-plan', sourceId: id, text };
+                }) });
+                published = true;
+            }
+            Globals.releaseContextBeforeChange(capture);
+            Globals.releaseSettledContextOperationReceipt(identity);
+        } catch (cause) {
+            const error = new Error(`Faction plan context notification ${identity.operationId} failed: ${cause.message}`, { cause });
+            error.committedOperationId = identity.operationId;
+            throw error;
+        }
     };
 };
 Globals.isContextEntityInstalled = (kind, id, entity) => {
@@ -12063,6 +12101,9 @@ async function summarizeScenesForHistoryRange({ chatHistory, startIndex, endInde
                                 messages: stage.messages,
                                 queueReservation: stage.queueReservation,
                                 metadataLabel: 'scene_summarize',
+                                xmlSchema: stage.checkpoint.parserName === 'scene_summary_entry'
+                                    ? 'scene-summary-entry.schema.xml'
+                                    : undefined,
                                 runInBackground: true,
                                 validateXML: false
                             });
@@ -17163,6 +17204,10 @@ promptEnv.render = function renderPromptTemplate(name, data, callback) {
             const source = data[require('./BaseContextMaterializer.js').SOURCE];
             if (!source?.context) throw new Error('A standalone base policy variant needs its native context source.');
             const fresh = buildBasePromptContext({ ...source.options, [NATIVE_BASE_CONTEXT_BUILD]: true });
+            if (data.promptType.startsWith('main-quest-')) {
+                // Prepared task DTOs use exact items independently of the turn's base format.
+                fresh.itemFamilySummaryOnly = source.itemFamilySummaryOnly;
+            }
             populateNpcSelectedMemoriesSync(fresh);
             const taskValues = Object.fromEntries(Object.entries(data).filter(([key, value]) => (
                 key !== 'frozenBaseContext'
@@ -20778,6 +20823,7 @@ function renderLocationNpcPrompt(location, options = {}) {
             numNpcs: resolvedNumNpcs,
             config: Globals.config || {},
             numHostiles: resolvedNumHostiles,
+            recentHostiles: buildRecentHostilePromptEntries(players.values()),
             existingNpcsInThisLocation: options.existingNpcsInThisLocation || [],
             existingNpcsInOtherLocations: options.existingNpcsInOtherLocations || [],
             existingNpcsInOtherRegions: options.existingNpcsInOtherRegions || [],
@@ -39910,6 +39956,9 @@ const apiScope = {
     stripHiddenNotesFromText,
     generateInitialFactionStandings,
     generateThingImage,
+    assignThingFamilyImage,
+    assertPlacedThingImageTarget,
+    getCanonicalFamilyForThing,
     generateItemsByNames,
     prepareNamedSceneryDefinition,
     characterOwnershipService,

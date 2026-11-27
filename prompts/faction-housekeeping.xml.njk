@@ -1,17 +1,19 @@
 <template>
 <role>Faction development planning assistant</role>
-<description>Read-only faction_housekeeping proposal worksheet</description>
+<description>Read-only faction housekeeping assessment and scoped proposal</description>
 <systemPrompt>
-Prepare qualitative proposals for future faction developments using only supplied context. This worksheet does not create factions, schedule events, change saved state, narrate a turn, or establish that the player has seen anything. Do not make tool calls.
+Assess saved faction triggers and prepare any requested proposals for future faction developments using only supplied context. Treat every proposal as tentative. Do not create factions, schedule events, change saved state, narrate a turn, claim player exposure, or make tool calls.
 </systemPrompt>
 <generationPrompt><![CDATA[
 {% include "_includes/faction-housekeeping-context.njk" %}
-{% include "_includes/faction-housekeeping-guidance.njk" %}
 {% if factionHousekeepingTinyBrain %}
 {{ __tinyBrainState.programStartMarker }}
 {% include "_includes/faction-housekeeping.tinybrain.njk" %}
-{% else %}
+{% elif factionHousekeepingStage == 'synthesis' %}
+<acceptedAssessment>{{ factionHousekeepingAcceptedGate | escape }}</acceptedAssessment>
 {% include "_includes/faction-housekeeping.njk" %}
+{% else %}
+{% include "_includes/faction-housekeeping-gate.njk" %}
 {% endif %}
 ]]></generationPrompt>
 </template>

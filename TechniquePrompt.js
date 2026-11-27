@@ -90,7 +90,7 @@ function parseAutomaticTechniqueCandidate(raw) {
         issues.throwIfAny();
     }
     if (['costs', 'effects', 'failureCosts', 'balance'].some(field => Object.hasOwn(revision, field))) {
-        issues.add(new Error('candidate.revisions[0]: recipe proposals must omit costs, effects, failureCosts and balance. Remove these fields; the engine compiles canonical mechanics from recipe selectors.'));
+        issues.add(new Error('candidate.revisions[0]: recipe proposals must omit costs, effects, failureCosts and balance. Put all standard component selectors inside one recipe.components list; the engine compiles the mechanics. For custom nonhealing mechanics, omit recipe and supply costs and the complete effects list.'));
     }
     // The incompatible recipe fields above are already one rule error; do not
     // report each of them again as an unsupported key.
@@ -112,7 +112,7 @@ function parseAutomaticTechniqueCandidate(raw) {
     return raw;
 }
 
-function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechnique = null, candidateDefaults = null } = {}) {
+function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechnique = null, candidateDefaults = null, disciplinePolicy = null } = {}) {
     const allowed = new Set(['actor', 'intent', 'techniqueId', 'sourceId', 'weaponItemId', 'utilitySelections', 'targets', 'discipline', 'discoveryIntent', 'operationId', 'newAttempt', ...(includeKind ? ['kind'] : [])]);
     const authoredParent = children(node).find(child => child.tagName === 'discipline');
     const authoredChild = children(children(authoredParent || {}).find(child => child.tagName === 'techniques') || {}).find(child => child.tagName === 'technique');
@@ -133,7 +133,7 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
         if (candidateDefaults.techniqueId) {
             if (onIdentifiedTechnique) onIdentifiedTechnique(candidateDefaults.techniqueId);
             const titleNodes = children(authoredParent).filter(child => child.tagName === 'name');
-            if (titleNodes.length === 1 && !children(titleNodes[0]).length && content(titleNodes[0])) reserveTechniqueDisciplineIdentity(content(titleNodes[0]), candidateDefaults);
+            if (!disciplinePolicy && titleNodes.length === 1 && !children(titleNodes[0]).length && content(titleNodes[0])) reserveTechniqueDisciplineIdentity(content(titleNodes[0]), candidateDefaults);
         }
     }
     const visit = current => {
@@ -176,10 +176,10 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
     const newAttemptText = scalar(node, 'newAttempt');
     if (operationId && newAttemptText !== undefined) throw new Error('operationId and newAttempt are mutually exclusive.');
     if (newAttemptText !== undefined && newAttemptText !== 'true') throw new Error('<newAttempt> must contain true when declaring a deliberate new attempt.');
-    const targets = field(node, 'targets', true);
-    if (content(targets) || children(targets).some(child => child.tagName !== 'targetId' || children(child).length || !content(child))) throw new Error('<targets> requires text-only <targetId> children.');
-    const targetIds = children(targets).map(content);
-    if (!targetIds.length || new Set(targetIds).size !== targetIds.length) throw new Error('Technique targets must contain one or more distinct actor IDs.');
+    const targets = field(node, 'targets');
+    if (targets && (content(targets) || children(targets).some(child => child.tagName !== 'targetId' || children(child).length || !content(child)))) throw new Error('<targets> requires text-only <targetId> children.');
+    const targetIds = targets ? children(targets).map(content) : undefined;
+    if (targetIds && (!targetIds.length || new Set(targetIds).size !== targetIds.length)) throw new Error('Technique targets must contain one or more distinct actor IDs. Omit the targets element for a self technique.');
     let candidate;
     let candidateDiscipline;
     let chosenDisciplineId;
@@ -187,8 +187,8 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
     if (disciplineNode) {
         if (techniqueId) throw new Error('discipline and outer techniqueId are alternatives. Put exactly one child technique in the discipline group, or reference the known techniqueId alone.');
         const group = parseTechniqueDisciplineGroupXml(disciplineNode, {
-            maxTechniques: 1,
-            ...(candidateDefaults?.techniqueId ? { resolveParent: raw => reserveAutomaticTechniqueDiscipline(raw, candidateDefaults) } : {})
+            maxTechniques: 1, disciplinePolicy,
+            ...(!disciplinePolicy && candidateDefaults?.techniqueId ? { resolveParent: raw => reserveAutomaticTechniqueDiscipline(raw, candidateDefaults) } : {})
         });
         if (candidateDefaults?.disciplineId && group.disciplineId !== candidateDefaults.disciplineId) throw new Error(`The intended discipline ${candidateDefaults.disciplineId} cannot be replaced during correction. Retain its original parent name or canonical disciplineId.`);
         const entry = group.techniques[0];
@@ -210,7 +210,7 @@ function parseTechniqueOperation(node, { includeKind = false, onIdentifiedTechni
     if (candidate && techniqueId && candidate.id !== techniqueId) throw new Error('candidate.id must match techniqueId.');
     if (operationId && (candidate || candidateDiscipline || discoveryIntent || kind === 'discover')) throw new Error('A committed operation reference cannot contain discovery or candidate mechanics.');
 
-    return { actor, intent, ...(operationId ? { operationId } : {}), ...(newAttemptText ? { newAttempt: true } : {}), techniqueId: techniqueId || candidate.id, ...(chosenDisciplineId ? { disciplineId: chosenDisciplineId } : {}), ...(sourceId ? { sourceId } : {}), ...(weaponItemId ? { weaponItemId } : {}), ...(utilitySelectionsNode ? { utilitySelections } : {}), targetIds, ...(kind === 'discover' || discoveryIntent || candidate ? { acquisition: { provenance: { kind: 'discovery', reason: discoveryIntent || intent }, establishDisciplineAccess: true } } : {}), ...(candidate ? { candidate } : {}), ...(candidateDiscipline ? { candidateDiscipline } : {}) };
+    return { actor, intent, ...(operationId ? { operationId } : {}), ...(newAttemptText ? { newAttempt: true } : {}), techniqueId: techniqueId || candidate.id, ...(chosenDisciplineId ? { disciplineId: chosenDisciplineId } : {}), ...(sourceId ? { sourceId } : {}), ...(weaponItemId ? { weaponItemId } : {}), ...(utilitySelectionsNode ? { utilitySelections } : {}), ...(targetIds ? { targetIds } : {}), ...(kind === 'discover' || discoveryIntent || candidate ? { acquisition: { provenance: { kind: 'discovery', reason: discoveryIntent || intent }, establishDisciplineAccess: true } } : {}), ...(candidate ? { candidate } : {}), ...(candidateDiscipline ? { candidateDiscipline } : {}) };
 }
 function parseTechniqueIntent(response, options = {}) {
     const xml = extractTinyBrainXmlResponse(response, 'techniqueIntent');
@@ -232,7 +232,7 @@ function receiptInvocation(receipt, intent = '') {
     const reported = projectTechniqueReceiptReport(receipt);
     const failedCast = receipt.failure?.kind === 'insufficient_resources'
         ? 'The attempted technique failed because its resource costs could not be paid. No checks, effects, payments or learning occurred. This attempt is resolved; continue narration and other actions without repairing or repeating it.\n' : '';
-    return { id: receipt.operationId, name: 'useTechnique', intent, argumentsObject: { actorId: receipt.actorId, techniqueId: receipt.techniqueId, sourceId: receipt.source?.sourceId, targetIds: receipt.request?.targetIds, ...(receipt.request?.weaponItemId ? { weaponItemId: receipt.request.weaponItemId } : {}), ...(receipt.request?.utilitySelections ? { utilitySelections: receipt.request.utilitySelections } : {}) }, content: `${failedCast}Authoritative committed technique receipt (damage/healing reports rounded to the nearest integer; formula inputs, costs and health values remain exact):\n${JSON.stringify(reported)}`, metadata: { kind: 'technique', techniqueReceipt: receipt, locationRefreshRequested: true } };
+    return { id: receipt.operationId, name: 'useTechnique', intent, argumentsObject: { actorId: receipt.actorId, techniqueId: receipt.techniqueId, sourceId: receipt.source?.sourceId, targetIds: receipt.request?.targetIds ?? [receipt.actorId], ...(receipt.request?.weaponItemId ? { weaponItemId: receipt.request.weaponItemId } : {}), ...(receipt.request?.utilitySelections ? { utilitySelections: receipt.request.utilitySelections } : {}) }, content: `${failedCast}Authoritative committed technique receipt (damage/healing reports rounded to the nearest integer; formula inputs, costs and health values remain exact):\n${JSON.stringify(reported)}`, metadata: { kind: 'technique', techniqueReceipt: receipt, locationRefreshRequested: true } };
 }
 
 function ignoredTechniqueInvocation({ actor, techniqueId = null, operationId, intent = '', reason = TechniqueService.getStartBlocker(actor) }) {
@@ -251,13 +251,19 @@ function rejectedTechniqueInvocation({ actor, operation, operationId, cause }) {
         metadata: { kind: 'technique', ignored: true, rejected: true, actorId: actor.id, techniqueId, reason } };
 }
 
+function matchesTechniqueReceiptTargets(receipt, actor, targetIds) {
+    if (targetIds === undefined && !TechniqueService.isSelfTargetReceipt(receipt, actor)) return false;
+    const expected = receipt.request?.targetIds ?? [actor.id];
+    const supplied = targetIds === undefined ? [actor.id] : targetIds;
+    return Array.isArray(supplied) && JSON.stringify([...expected].sort()) === JSON.stringify([...supplied].sort());
+}
+
 /** Resolve a model-selected reference; execution IDs for new attempts remain server-owned. */
 function resolveTechniqueAttemptIdentity({ actor, techniqueId, sourceId, targetIds, weaponItemId, utilitySelections, operationId, newAttempt, turnId }) {
     if (operationId !== undefined && newAttempt !== undefined) throw new Error('operationId and newAttempt are mutually exclusive.');
     if (newAttempt !== undefined && typeof newAttempt !== 'boolean') throw new Error('newAttempt must be boolean.');
-    const targetKey = ids => JSON.stringify([...ids].sort());
     const selectionKey = value => JSON.stringify(Object.entries(value ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, selection]) => [key, Object.entries(selection).sort(([a], [b]) => a.localeCompare(b))]));
-    const matches = receipt => receipt?.kind === 'use' && receipt.committed === true && receipt.turnId === turnId && receipt.actorId === actor.id && receipt.techniqueId === techniqueId && (sourceId === undefined || receipt.source?.sourceId === sourceId) && (weaponItemId === undefined || receipt.request?.weaponItemId === weaponItemId) && (utilitySelections === undefined || selectionKey(receipt.request?.utilitySelections) === selectionKey(utilitySelections)) && targetKey(receipt.request?.targetIds || (receipt.failure ? [receipt.actorId] : receipt.effects.map(effect => effect.targetId).filter((id, index, all) => all.indexOf(id) === index))) === targetKey(targetIds);
+    const matches = receipt => receipt?.kind === 'use' && receipt.committed === true && receipt.turnId === turnId && receipt.actorId === actor.id && receipt.techniqueId === techniqueId && (sourceId === undefined || receipt.source?.sourceId === sourceId) && (weaponItemId === undefined || receipt.request?.weaponItemId === weaponItemId) && (utilitySelections === undefined || selectionKey(receipt.request?.utilitySelections) === selectionKey(utilitySelections)) && matchesTechniqueReceiptTargets(receipt, actor, targetIds);
     if (operationId !== undefined) {
         const receipt = TechniqueService.getReceipt(Technique.text(operationId, 'operationId reference'));
         if (!matches(receipt)) throw new Error('Technique operationId must reference a committed use in this turn with the same actor, technique, source and targets.');
@@ -277,12 +283,13 @@ function collectCommittedTechniqueReceipts(invocations) {
     return [...receipts.values()];
 }
 
-function getTechniqueCreationInstructions({ includeIntentEnvelope = false } = {}) {
-    return `For a qualified novel attempt use one enclosing XML discipline group with its parent ID or new parent metadata outside the child technique mechanics. Omit IDs/provenance for new definitions.\n${getTechniqueXmlInstructions()}\n${includeIntentEnvelope ? 'Novel operation: <techniqueIntent><kind>discover</kind><actor>exact acting name</actor><intent>practical attempt</intent><targets><targetId>exact intended actor ID</targetId></targets><discipline>parent fields followed by techniques/technique/candidate as described above</discipline></techniqueIntent>. Self targets use the acting actor ID.' : ''}`;
+function getTechniqueCreationInstructions({ includeIntentEnvelope = false, disciplinePolicy = null } = {}) {
+    const parent = disciplinePolicy ? 'its exact profile disciplineId' : 'its parent ID or new parent metadata';
+    return `For a qualified novel attempt use one enclosing XML discipline group with ${parent} outside the child technique mechanics. Omit IDs/provenance for new definitions.\n${getTechniqueXmlInstructions({ disciplinePolicy })}\n${includeIntentEnvelope ? 'Novel operation: <techniqueIntent><kind>discover</kind><actor>exact acting name</actor><intent>practical attempt</intent><targets><targetId>exact intended actor ID</targetId></targets><discipline>parent fields followed by techniques/technique/candidate as described above</discipline></techniqueIntent>. Omit the targets element for a self technique. Supply canonical target IDs for single and area techniques.' : ''}`;
 }
 
 /** One preparation boundary shared by standard actions and TinyBrain actions. */
-async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, explicitUse = null, baseContext, prepareCheck, assessDamageEffectiveness, prepareDestination = null, resolveActor, assertTarget, validatePreview = null, config, clientId = null }) {
+async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, explicitUse = null, baseContext, prepareCheck, assessDamageEffectiveness, assessCircumstanceModifiers, prepareDestination = null, resolveActor, assertTarget, validatePreview = null, config, clientId = null }) {
     if (!actor || typeof resolveActor !== 'function' || typeof assertTarget !== 'function') throw new Error('Technique intent requires actor and actor/target validators.');
     let identifiedTechnique = null;
     let originalPreparationError = null;
@@ -314,8 +321,8 @@ async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, 
         const blocker = TechniqueService.getStartBlocker(actor);
         if (blocker) return { ignored: ignoredTechniqueInvocation({ actor, techniqueId: operation.techniqueId, operationId, intent: operation.intent, reason: blocker }) };
         try {
-            operation.targetIds.forEach(id => assertTarget(id, actor));
-            const options = { ...operation, intent: actionText, actor, turnId, operationId, prepareCheck, assessDamageEffectiveness, ...(operation.acquisition ? { acquisition: operation.acquisition } : operation.candidate ? { acquisition: { provenance: { kind: 'discovery', reason: operation.intent } } } : {}) };
+            operation.targetIds?.forEach(id => assertTarget(id, actor));
+            const options = { ...operation, intent: actionText, actor, turnId, operationId, prepareCheck, assessDamageEffectiveness, assessCircumstanceModifiers, ...(operation.acquisition ? { acquisition: operation.acquisition } : operation.candidate ? { acquisition: { provenance: { kind: 'discovery', reason: operation.intent } } } : {}) };
             const preview = TechniqueService.preview(options);
             if (validatePreview) validatePreview(preview, actor);
             return { options, intent: operation.intent };
@@ -334,7 +341,7 @@ async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, 
         Technique.text(explicitUse.sourceId, 'techniqueUse.sourceId');
         const replay = TechniqueService.getReceipt(operationId);
         if (replay) {
-            if (replay.actorId !== actor.id || replay.techniqueId !== explicitUse.techniqueId || replay.source?.sourceId !== explicitUse.sourceId || JSON.stringify(replay.request?.targetIds) !== JSON.stringify(explicitUse.targetIds) || replay.request?.weaponItemId !== explicitUse.weaponItemId || JSON.stringify(replay.request?.utilitySelections ?? {}) !== JSON.stringify(explicitUse.utilitySelections ?? {})) throw new Error('The retried technique operation differs from its committed receipt.');
+            if (replay.actorId !== actor.id || replay.techniqueId !== explicitUse.techniqueId || replay.source?.sourceId !== explicitUse.sourceId || !matchesTechniqueReceiptTargets(replay, actor, explicitUse.targetIds) || replay.request?.weaponItemId !== explicitUse.weaponItemId || JSON.stringify(replay.request?.utilitySelections ?? {}) !== JSON.stringify(explicitUse.utilitySelections ?? {})) throw new Error('The retried technique operation differs from its committed receipt.');
             return receiptInvocation(replay, actionText);
         }
         const blocker = TechniqueService.getStartBlocker(actor);
@@ -352,7 +359,8 @@ async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, 
         return receiptInvocation(previous, actionText);
     }
     const facts = TechniqueService.getPromptContext([actor]);
-    const systemPrompt = `Identify whether the acting character is attempting an executable technique: a concrete practiced spell, maneuver, or other discipline action. Ordinary speech, basic movement, passive equipment, and ordinary weapon attacks are not techniques. A reasonable first technique can be discovered from existing meaningful skills, abilities, training, equipment or story facts; baseline initialized skills alone do not qualify. Never invent qualification. Reuse a semantically equivalent known catalogue definition, regardless of wording. The catalogue lookup gives IDs, names and stored short descriptions only; an exact ID resolves full canonical mechanics on the server. Do not invent omitted catalogue mechanics. Generate new mechanics only when qualified and no equivalent exists. Do not narrate outcomes, roll, charge costs or mutate state. An attempted technique remains a technique when the actor is dead or disabled; authoritative execution will report that blocker. Do not substitute none or ordinary prose to bypass it. For a relevant public catalogue definition the actor has not learned, use kind discover with that exact techniqueId and no candidate or repeated mechanics; it will be learned only with the accepted first attempt. Return strictly valid XML using child elements only and no attributes.\nReturn <techniqueIntent><kind>none</kind></techniqueIntent> when there is no technique. For a known available technique use <techniqueIntent><kind>use</kind><actor>exact acting name</actor><intent>practical attempt</intent><techniqueId>canonical ID</techniqueId><sourceId>exact selected source when needed</sourceId><targets><targetId>exact actor ID</targetId></targets></techniqueIntent>. To discover an existing catalogue self technique use <techniqueIntent><kind>discover</kind><actor>exact acting name</actor><intent>practical self attempt</intent><techniqueId>existing catalogue ID</techniqueId><targets><targetId>exact acting actor ID</targetId></targets></techniqueIntent>. Every use and discover requires actor, intent and targets, including self actions; use exactly the acting actor ID as the sole self target. Target IDs come from authoritative facts. Do not repeat known mechanics in use intents. For weapon-based damage include <weaponItemId>exact equipped ID</weaponItemId> when more than one eligible weapon is equipped. For a utility effect needing an unstored selector use <utilitySelections><selection><effectId>the effect ID</effectId><destinationId>existing location ID</destinationId></selection></utilitySelections>, or actorId/templateId for a summon. Select only IDs present in the supplied facts.\n${getTechniqueCreationInstructions({ includeIntentEnvelope: true })}`;
+    const disciplinePolicy = TechniqueService.getAutomaticTechniqueDisciplines();
+    const systemPrompt = `Identify whether the acting character is attempting an executable technique: a concrete practiced spell, maneuver, or other discipline action. Ordinary speech, basic movement, passive equipment, and ordinary weapon attacks are not techniques. A reasonable first technique can be discovered from existing meaningful skills, abilities, training, equipment or story facts; baseline initialized skills alone do not qualify. Never invent qualification. Reuse a semantically equivalent known catalogue definition, regardless of wording. The catalogue lookup gives IDs, names and stored short descriptions only; an exact ID resolves full canonical mechanics on the server. Do not invent omitted catalogue mechanics. Generate new mechanics only when qualified and no equivalent exists. Do not narrate outcomes, roll, charge costs or mutate state. An attempted technique remains a technique when the actor is dead or disabled; authoritative execution will report that blocker. Do not substitute none or ordinary prose to bypass it. For a relevant public catalogue definition the actor has not learned, use kind discover with that exact techniqueId and no candidate or repeated mechanics; it will be learned only with the accepted first attempt. Return strictly valid XML using child elements only and no attributes.\nReturn <techniqueIntent><kind>none</kind></techniqueIntent> when there is no technique. For a known available technique use <techniqueIntent><kind>use</kind><actor>exact acting name</actor><intent>practical attempt</intent><techniqueId>canonical ID</techniqueId><sourceId>exact selected source when needed</sourceId></techniqueIntent>. That example is a self technique. To discover an existing catalogue self technique use <techniqueIntent><kind>discover</kind><actor>exact acting name</actor><intent>practical self attempt</intent><techniqueId>existing catalogue ID</techniqueId></techniqueIntent>. Every use and discover requires actor and intent. Omit targets for a self technique. For a single or area technique, add <targets><targetId>canonical character ID</targetId></targets> using the actual intended target IDs. Do not repeat known mechanics in use intents. For weapon-based damage include <weaponItemId>exact equipped ID</weaponItemId> when more than one eligible weapon is equipped. For a utility effect needing an unstored selector use <utilitySelections><selection><effectId>the effect ID</effectId><destinationId>existing location ID</destinationId></selection></utilitySelections>, or actorId/templateId for a summon. Select only IDs present in the supplied facts.\n${getTechniqueCreationInstructions({ includeIntentEnvelope: true, disciplinePolicy })}`;
     const publicContext = {
         actor: { id: actor.id, name: actor.name, class: actor.class, race: actor.race, level: actor.level, description: actor.description, health: actor.health, isDead: actor.isDead, isDisabled: actor.isDisabled, skills: Object.fromEntries(actor.getSkills()), attributes: Object.fromEntries(actor.getAttributeNames().map(name => [name, actor.getAttributeModifier(name)])), abilities: actor.getAbilities(), needBars: actor.getNeedBars({ scope: 'active' }) },
         location: baseContext.currentLocation ? { id: baseContext.currentLocation.id, name: baseContext.currentLocation.name, description: baseContext.currentLocation.description } : null,
@@ -382,7 +390,7 @@ async function prepareTechniqueIntent({ actor, actionText, turnId, operationId, 
         },
         parse: response => {
                 reserved.provenance = { kind: 'discovery', reason: actionText };
-            return validateOperation(parseTechniqueIntent(response, { candidateDefaults: reserved, onIdentifiedTechnique: techniqueId => {
+            return validateOperation(parseTechniqueIntent(response, { candidateDefaults: reserved, disciplinePolicy, onIdentifiedTechnique: techniqueId => {
                 assertIdentity(techniqueId);
                 // A readable novel name owns its reserved identity even while
                 // mechanics are corrected. Existing inferred references wait for

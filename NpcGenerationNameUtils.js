@@ -4,6 +4,41 @@ function normalizeNpcNameForDuplicateCheck(value) {
   return normalizePersonNameForDuplicateCheck(value);
 }
 
+function buildRecentHostilePromptEntries(npcs) {
+  const profiles = Array.from(npcs)
+    .filter(npc => npc?.isNPC === true && npc.isHostile === true
+      && typeof npc.name === 'string' && npc.name.trim())
+    .reverse()
+    .map(npc => {
+      const name = npc.name.trim().replace(/\s+/g, ' ');
+      const baseName = name.replace(/ [1-9]\d*$/, '');
+      const baseKey = baseName.normalize('NFC').toLowerCase().replace(/[\p{P}\s]+/gu, ' ').trim();
+      const timestamp = Date.parse(npc.createdAt);
+      const createdAt = Number.isFinite(timestamp) ? timestamp : Number.MIN_SAFE_INTEGER;
+      return { npc, name, baseName, baseKey: baseKey || baseName, createdAt };
+    })
+    .sort((a, b) => b.createdAt - a.createdAt);
+
+  const nameCounts = new Map();
+  for (const { baseKey } of profiles) {
+    nameCounts.set(baseKey, (nameCounts.get(baseKey) || 0) + 1);
+  }
+
+  const entries = [];
+  const seen = new Set();
+  for (const { npc, name, baseName, baseKey } of profiles) {
+    if (seen.has(baseKey)) continue;
+    seen.add(baseKey);
+    entries.push({
+      name: nameCounts.get(baseKey) > 1 ? baseName : name,
+      race: npc.race,
+      class: npc.class
+    });
+    if (entries.length === 30) break;
+  }
+  return entries;
+}
+
 function getLocationNpcIds(location) {
   if (!location || typeof location !== 'object') {
     return [];
@@ -130,6 +165,7 @@ function filterGeneratedNpcsAgainstSameLocationDuplicates({
 }
 
 module.exports = {
+  buildRecentHostilePromptEntries,
   normalizeNpcNameForDuplicateCheck,
   findSameLocationNpcByName,
   filterGeneratedNpcsAgainstSameLocationDuplicates

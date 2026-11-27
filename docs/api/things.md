@@ -158,10 +158,13 @@ Response:
 - 400/404 with `{ success: false, error }`
 
 Notes:
-- When `name`, `description`, `thingType`, `rarity`, `itemTypeDetail`, or `metadata` changes and the request does not supply `imageId`, the route clears the stored `imageId` and returns `imageNeedsUpdate: true`.
+- For family-bound items, an edit that omits `imageId` or echoes the item's current image preserves the artwork. Changing rarity selects that tier's saved artwork. Replacing or clearing an existing image updates the shared artwork for the edited tier and its live copies.
+- For items without a family binding, an image-affecting change to the name, description, rarity or item type detail can clear the previous image and return `imageNeedsUpdate: true`.
 - `causeStatusEffect` is treated as a compatibility payload and mapped internally when provided.
 - All edits, including metadata, charge, status and registered fields, are applied to a detached native Thing first. The mutation service and canonical family gate validate the complete candidate before one registered-object commit; a late rejection leaves every original field unchanged.
-- Same-name intrinsic edits must match the canonical level/rarity design; use a distinct family name for a different permanent design. Instance state retains its native compatibility rules. Family errors include the offending field and corrective guidance.
+- The edit form sends fields or control groups that changed. Optional `metadata.weight` and `metadata.value` can be empty, including in requests from older forms. A populated amount must be numeric. Zero is valid. A singular target or equipper effect edit updates that role's primary effect and preserves additional effects.
+- **Count** appears beside **Level** when editing an existing Thing. An edited quantity is sent as top-level `count`. The field accepts nonnegative whole numbers, and a charged item requires a count of one.
+- The editor omits an unchanged rarity and submits the selected key, such as `uncommon`, when switching tiers. Family-bound edits resolve a recognized display label to its key before checking membership. A permanent edit to the family's sole live unit can revise its current tier. A different permanent design for one member of a shared family requires a distinct family name. See [ThingMutationService](../classes/ThingMutationService.md).
 - Changing scenery to an item automatically registers its current design as a canonical family at that rarity, or binds it to a compatible existing tier. The conversion keeps the same Thing and placement. See [ThingMutationService](../classes/ThingMutationService.md).
 - Registered Thing fields are written through the detached candidate's `setExtensionField(...)` when available.
 - Registered Thing fields with `clearThingSlotWhenPresent` clear `slot` when they are provided with a meaningful value.

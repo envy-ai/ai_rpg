@@ -1,0 +1,3 @@
+<techniqueSelections>
+  <techniqueId optional="true" multiple="true">Exact technique ID from the current catalogue outline</techniqueId>
+</techniqueSelections>

@@ -55,9 +55,9 @@ function loadSummarizer({
             getSceneSummaries: () => sceneSummaries
         },
         LLMClient: {
-            async chatCompletion() {
+            async chatCompletion(options) {
                 if (onRequest) {
-                    onRequest();
+                    onRequest(options);
                 }
                 return '<scenes></scenes>';
             },
@@ -81,7 +81,7 @@ function loadSummarizer({
         }),
         runTinyBrainPromptProgram: async options => {
             if (onTinyBrainRun) {
-                onTinyBrainRun(options);
+                await onTinyBrainRun(options);
             }
             return { aiResponse: '<scenes></scenes>' };
         },
@@ -148,12 +148,19 @@ test('scene summarization anchors a model scene starting at local entry two to t
 test('scene summarization uses the staged TinyBrain family when its root family flag is enabled', async () => {
     const sceneSummaries = new SceneSummaries();
     let tinyBrainRun = null;
+    const requests = [];
     const summarizeScenesForHistoryRange = loadSummarizer({
         sceneSummaries,
         localSceneStarts: [1, 5],
         useTinyBrain: true,
-        onTinyBrainRun(options) {
+        onRequest(options) {
+            requests.push(options);
+        },
+        async onTinyBrainRun(options) {
             tinyBrainRun = options;
+            for (const parserName of ['scene_summary_boundaries', 'scene_summary_boundaries', 'scene_summary_entry', 'scene_summary_entry']) {
+                await options.runnerOptions.complete({ messages: [], checkpoint: { parserName } });
+            }
         }
     });
 
@@ -167,6 +174,9 @@ test('scene summarization uses the staged TinyBrain family when its root family 
     assert.equal(tinyBrainRun.tinyBrain.family, 'scene_summarize');
     assert.equal(tinyBrainRun.runnerOptions.metadataLabel, 'scene_summarize');
     assert.equal(typeof tinyBrainRun.runnerOptions.resultBuilders.scene_summary_result, 'function');
+    assert.deepEqual(requests.map(request => request.xmlSchema ?? null), [
+        null, null, 'scene-summary-entry.schema.xml', 'scene-summary-entry.schema.xml'
+    ]);
     assert.deepEqual({ ...result.summarizedRange }, { start: 1, end: 4 });
 });
 

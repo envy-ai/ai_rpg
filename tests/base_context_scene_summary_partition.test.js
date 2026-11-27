@@ -175,7 +175,7 @@ test('compressed scene stays unchanged while each uncovered same-location turn g
         saveMetadata: { summaryStyle: 'scene' }, sandbox: { gameLocations } })();
     assert.match(result.gameHistory, /The stable summarized scene\./);
     assert.doesNotMatch(result.gameHistory, /First old prose|Second old prose/);
-    assert.match(result.gameHistory, /\[location: Workshop\][\s\S]*Inspect the table\./);
-    assert.match(result.recentGameHistory, /^\[location: Workshop\][\s\S]*A key rests there\./);
+    assert.doesNotMatch(result.gameHistory, /Inspect the table\./);
+    assert.match(result.recentGameHistory, /^\[location: Workshop\][\s\S]*Inspect the table\.[\s\S]*A key rests there\./);
     assert.match(result.fullGameHistory, /Inspect the table\.[\s\S]*A key rests there\./);
 });

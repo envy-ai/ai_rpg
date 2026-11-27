@@ -214,7 +214,8 @@ function loadWhileYouWereAwayHelpers({
     notifyVisibleProseEntryStored = () => {},
     globalsElapsedTime = typeof currentPlayer?.elapsedTime === 'number' ? currentPlayer.elapsedTime : 0,
     globalsTotalWorldMinutes = globalsElapsedTime,
-    useTinyBrainWhileAway = false
+    useTinyBrainWhileAway = false,
+    npcThoughts = []
 } = {}) {
     // Fixture actors implement the same batched percentage boundary as Player.
     for (const npc of players.values()) {
@@ -237,6 +238,10 @@ function loadWhileYouWereAwayHelpers({
     }
 
     const functionSource = source.slice(start, end);
+    const thoughtsStart = source.indexOf('        function recordNpcThoughts(');
+    const thoughtsEnd = source.indexOf('\n        const pendingPlayerInputRequests', thoughtsStart);
+    assert.ok(thoughtsStart >= 0 && thoughtsEnd > thoughtsStart);
+    const thoughtsSource = source.slice(thoughtsStart, thoughtsEnd);
     const pushedEntries = [];
 
     const resolveRegionByLocationId = (locationId) => {
@@ -393,8 +398,11 @@ function loadWhileYouWereAwayHelpers({
         }),
         runTinyBrainNarrativePrompt: async () => ({
             result: { aiResponse: llmResponse },
-            liveDeslopController: null
+            liveDeslopController: null,
+            npcThoughts
         }),
+        IdGenerator: { nextSequential: () => 'away-entry' },
+        summarizeChatEntry: async () => null,
         recordSlopRemovalEntry: recordSlopRemovalEntry || defaultRecordSlopRemovalEntry,
         requireLocationId: (value, label) => {
             if (typeof value !== 'string' || !value.trim()) {
@@ -407,7 +415,8 @@ function loadWhileYouWereAwayHelpers({
 
     vm.createContext(context);
     vm.runInContext(
-        `${functionSource}
+        `${thoughtsSource}
+${functionSource}
 this.parseWhileYouWereAwayResponse = parseWhileYouWereAwayResponse;
 this.resolveWhileYouWereAwayDestination = resolveWhileYouWereAwayDestination;
 this.runWhileYouWereAwayPrompt = runWhileYouWereAwayPrompt;`,
@@ -937,6 +946,39 @@ test('optional TinyBrain no-prose arrival remains hidden without a fabricated vi
     assert.equal(result.visibleEntry, null);
     assert.equal(pushedEntries.filter(entry => entry.type === 'while-you-were-away-player').length, 0);
     assert.equal(notifications.length, 0);
+});
+
+test('TinyBrain away saves model-visible thoughts before the arrival without republishing the debug bubble', async () => {
+    const square = createLocation({ id: 'square', name: 'Town Square', regionId: 'alpha' });
+    const regions = new Map([['alpha', { id: 'alpha', name: 'Alpha', locationIds: ['square'], entranceLocationId: 'square' }]]);
+    const llmResponse = '<response><proseForPlayer>Mira waves.</proseForPlayer><characterUpdates/><itemSceneryMoves/></response>';
+    const { runWhileYouWereAwayPrompt, pushedEntries } = loadWhileYouWereAwayHelpers({
+        config: { ai: { tinybrain: true } },
+        currentPlayer: { id: 'player', name: 'Baato', currentLocation: 'square' },
+        gameLocations: new Map([[square.id, square]]),
+        regions,
+        useTinyBrainWhileAway: true,
+        npcThoughts: [{ name: 'Mira', thoughts: 'She wants to see Baato.' }],
+        llmResponse
+    });
+    const collector = [];
+    const result = await runWhileYouWereAwayPrompt({
+        locationOverride: square,
+        locationId: square.id,
+        locationWasVisitedBeforeArrival: true,
+        arrivalProseAlreadyProvided: true,
+        returnEntries: true,
+        parentEntryId: 'arrival',
+        entryCollector: collector
+    });
+    const [thoughts, hidden, visible] = pushedEntries;
+    assert.equal(thoughts.type, 'npc-thoughts');
+    assert.equal(thoughts.content, '# Character thoughts as of this moment:\n- Mira: She wants to see Baato.');
+    assert.equal(thoughts.metadata.hiddenFromClient, true);
+    assert.equal(thoughts.parentId, hidden.id);
+    assert.equal(visible, result.visibleEntry);
+    assert.equal(pushedEntries.some(entry => entry.type === 'llm-reasoning-debug'), false);
+    assert.deepEqual(collector, pushedEntries);
 });
 
 test('runWhileYouWereAwayPrompt skips unvisited arrival locations before rendering prompt', async () => {

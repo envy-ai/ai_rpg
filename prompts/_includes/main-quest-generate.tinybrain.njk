@@ -9,7 +9,7 @@
 {% if mainQuestGeneration.previous %}{% set mainQuestFull = mainQuestGeneration.previous %}{% include "_includes/main-quest-state.njk" %}{% endif %}
 {% if mainQuestGeneration.followHeroJourney %}{% set heroJourneyBeats = mainQuestGeneration.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
 
-Step 1. The core idea: title, a premise the player is told (no spoilers), the GM-private hidden truth, and the antagonist. The antagonist may be an existing faction or NPC (exact name) or something new (leave the names empty).
+Step 1. The core idea: title, a premise the player is told (no spoilers), the GM-private hidden truth, and the antagonist. The antagonist may be an existing faction or NPC (exact name) or something new (leave the names empty).{% if mainQuestGeneration.usesSubstages %} Make the conflict epic enough to sustain roughly {{ mainQuestGeneration.scopeEstimate }} playable quests, one per substage, without padding it with busywork. Give it room to escalate and reach a concrete resolution. This step develops the premise only.{% endif %}
 Return XML only:
 <mainQuestConcept>
   <modeChosen>{% if mainQuestGeneration.mode == 'auto' %}new|sequel{% else %}{{ mainQuestGeneration.mode }}{% endif %}</modeChosen>
@@ -21,7 +21,9 @@ Return XML only:
 
 {% llmparse('main_quest_section', 'concept') as concept %}
 
-Step 2. The roles and exactly {{ mainQuestGeneration.stageCount }} stages for that idea{% if mainQuestGeneration.followHeroJourney %}, one for each reference beat in its numbered order{% endif %}. Each stage's exitCondition says what must become true in the world, never the route. Roles are story functions such as "the informant"; bind one to an existing NPC or faction (exact name) only when it clearly fits, otherwise leave boundTo empty. Stages should generally increase in challenge and narrative significance as the story progresses. Unless incompatible with the game’s established tone, include combat encounters in some stages and journeys into previously unexplored, dangerous regions in others. These should be distinct regions, not merely new locations within an already explored region. A stage may span multiple regions when appropriate. Combat encounters may admit stealth, negotiation, or other resolutions; exit conditions should describe the required outcome without prescribing how it is achieved.
+Step 2. Define the roles for the accepted premise and plan {% include "_includes/main-quest-stage-count.njk" %}. Each stage's exitCondition says what must become true in the world, never the route. Roles are story functions such as "the informant"; bind one to an existing NPC or faction (exact name) only when it clearly fits, otherwise leave boundTo empty. Stages should generally increase in challenge and narrative significance as the story progresses. Unless incompatible with the game’s established tone, include combat encounters in some stages and journeys into previously unexplored, dangerous regions in others. These should be distinct regions, not merely new locations within an already explored region. A stage may span multiple regions when appropriate. Combat encounters may admit stealth, negotiation, or other resolutions; exit conditions should describe the required outcome without prescribing how it is achieved.
+{% if mainQuestGeneration.usesSubstages %}Write broad outlines. Each stage should support {% if mainQuestGeneration.substageRange.min == mainQuestGeneration.substageRange.max %}{{ mainQuestGeneration.substageRange.min }}{% else %}{{ mainQuestGeneration.substageRange.min }} to {{ mainQuestGeneration.substageRange.max }}{% endif %} meaningful quests, one per substage. Each substage will contribute to its parent stage's exit condition. The substages will be outlined when their stage begins.
+{% endif %}
 Return XML only:
 <mainQuestPlan>
   <roles>
@@ -34,7 +36,7 @@ Return XML only:
 
 {% llmparse('main_quest_section', 'plan') as plan %}
 
-Step 3. Two or three possible endings (they end this storyline, not the game) and the opposition's starting pressure.
+Step 3. Two or three possible endings (they end this storyline, not the game) and the opposition's starting pressure.{% if mainQuestGeneration.usesSubstages %} Give each ending a concrete resolution of the main conflict and leave the world playable afterward.{% endif %}
 Return XML only:
 <mainQuestClosure>
   <endings><ending><description>One way the main quest can end.</description></ending></endings>

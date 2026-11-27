@@ -1,4 +1,5 @@
 const { QName, S_OPT } = require('@xmldom/xmldom/lib/grammar');
+const { XML_ENTITIES } = require('@xmldom/xmldom/lib/entities');
 
 const NAME = QName.source;
 const SPACE = S_OPT.source;
@@ -6,6 +7,63 @@ const OPEN_NAME = new RegExp(`^(${NAME})(?=[\\x20\\t\\r\\n/>])`, 'u');
 const CLOSE = new RegExp(`^<\\/(${NAME})${SPACE}>$`, 'u');
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const CDATA_FRAME = '![CDATA[';
+const ENTITY_PREFIXES = Object.entries(XML_ENTITIES).map(([name, value]) => [`&${name};`, value]);
+
+function readXmlReference(text, start, end) {
+    if (text[start + 1] !== '#') {
+        const entity = ENTITY_PREFIXES.find(([reference]) => text.startsWith(reference, start));
+        return entity ? { value: entity[1], end: start + entity[0].length } : null;
+    }
+    const hexadecimal = text[start + 2] === 'x';
+    const radix = hexadecimal ? 16 : 10;
+    const firstDigit = start + (hexadecimal ? 3 : 2);
+    let codePoint = 0;
+    for (let index = firstDigit; index < end; index += 1) {
+        if (text[index] === ';') return index > firstDigit ? { value: String.fromCodePoint(codePoint), end: index + 1 } : null;
+        const digit = Number.parseInt(text[index], radix);
+        if (Number.isNaN(digit)) return null;
+        codePoint = codePoint * radix + digit;
+        if (codePoint > 0x10ffff) return null;
+    }
+    return null;
+}
+
+// Read only completed discriminator leaves, with storage bounded by the longest schema choice.
+function readDiscriminator(text, start, end, maxLength) {
+    let value = '', trailingWhitespace = false, cdataEnd = -1;
+    for (let index = start; index < end;) {
+        if (index === cdataEnd) { index += 3; cdataEnd = -1; continue; }
+        let char = text[index];
+        if (cdataEnd < 0 && char === '<') {
+            if (text.startsWith('<![CDATA[', index)) {
+                index += 9;
+                cdataEnd = text.indexOf(']]>', index);
+                if (cdataEnd < 0 || cdataEnd >= end) return null;
+                continue;
+            }
+            const delimiter = text.startsWith('<!--', index) ? '-->' : text.startsWith('<?', index) ? '?>' : null;
+            if (!delimiter) return null;
+            const markupEnd = text.indexOf(delimiter, index + 2);
+            if (markupEnd < 0 || markupEnd >= end) return null;
+            index = markupEnd + delimiter.length;
+            continue;
+        }
+        if (cdataEnd < 0 && char === '&') {
+            const reference = readXmlReference(text, index, end);
+            if (!reference || reference.end > end) return null;
+            char = reference.value;
+            index = reference.end;
+        } else {
+            // The XML parser normalizes raw NEL to a line break, unlike a character reference for NEL.
+            if (char === '\u0085') char = '\n';
+            index += 1;
+        }
+        if (!char.trim()) { trailingWhitespace = value.length > 0; continue; }
+        if (trailingWhitespace || value.length + char.length > maxLength) return null;
+        value += char;
+    }
+    return value;
+}
 
 class XmlClosingTagGuard {
     constructor({ mode = true, schema = null, expectedRootTags = null, stopAtDocumentEnd = false, allowToolCalls = true, checkStructure = true } = {}) {
@@ -43,7 +101,21 @@ class XmlClosingTagGuard {
     }
     currentFrame() { return this.frames.at(-1) || this.documentFrame; }
     missing(frame = this.currentFrame()) {
-        return frame?.node?.children.filter(child => (frame.counts.get(child.name) || 0) < child.min) || [];
+        return frame?.node?.children.filter(child => {
+            const count = frame.counts.get(child.name) || 0;
+            return count < child.min || (count === 0 && frame.requiredChildren?.has(child.name));
+        }) || [];
+    }
+    recordDiscriminator(frame, end) {
+        const parent = this.currentFrame();
+        const selector = parent.node.conditionalRequirements[frame.name];
+        const value = readDiscriminator(this.text, frame.discriminatorStart, end, selector.maxLength);
+        if (value === null) return;
+        for (const condition of selector.conditions) {
+            if (!condition.equals.includes(value)) continue;
+            parent.requiredChildren ??= new Set();
+            for (const name of condition.children) parent.requiredChildren.add(name);
+        }
     }
     push(frame) { this.frames.push(frame); this.stack.push(frame.name); }
     pop() { this.stack.pop(); return this.frames.pop(); }
@@ -98,7 +170,7 @@ class XmlClosingTagGuard {
             return true;
         }
         const expected = this.stack.at(-1);
-        if (!expected || expected === CDATA_FRAME) return false;
+        if (!expected || expected === CDATA_FRAME || this.missing().length) return false;
         const name = pending.slice(2);
         if (expected.startsWith(name)) return true;
         return new RegExp(`^${escapeRegex(expected)}${SPACE}$`, 'u').test(name);
@@ -238,9 +310,15 @@ class XmlClosingTagGuard {
                         const error = this.violation(start, end + 1, close[1], `Closing ${close[1]} does not match ${expected || 'an open element'}.`);
                         error.pattern = pattern.source; return error;
                     }
-                    const required = this.missing()[0];
-                    if (required) return this.violation(start, end + 1, close[1], `Missing required <${required.name}> before closing ${close[1]}.`, 'schema-close');
+                    const frame = this.currentFrame();
+                    const required = this.missing(frame)[0];
+                    if (required) {
+                        let message = `Missing required <${required.name}> before closing ${close[1]}.`;
+                        if (frame.requiredChildren?.has(required.name)) message += ` Add this field at /${[...this.stack, required.name].join('/')} for the selected branch.`;
+                        return this.violation(start, end + 1, close[1], message, 'schema-close');
+                    }
                     this.pop();
+                    if (frame.discriminatorStart !== undefined) this.recordDiscriminator(frame, start);
                     if ((this.schema || this.expectedRootTags.length) && this.frames.length === 0 && this.missing(this.documentFrame).length === 0) {
                         this.completedAt = end + 1;
                         if (this.stopAtDocumentEnd || this.expectedRootTags.length) { this.offset = this.completedAt; return null; }
@@ -262,7 +340,10 @@ class XmlClosingTagGuard {
                     if (this.rootName === name[1] && !selfClosing) this.rootDepth += 1;
                     if (selfClosing && this.missing(opened).length) return this.violation(start, end + 1, name[1], `Self-closing ${name[1]} omits required children.`, 'schema-opening');
                     if (childSchema) parent.counts.set(name[1], (parent.counts.get(name[1]) || 0) + 1);
-                    if (!selfClosing) this.push(opened);
+                    if (!selfClosing) {
+                        if (childSchema && parent.node.conditionalRequirements?.[name[1]]) opened.discriminatorStart = end + 1;
+                        this.push(opened);
+                    }
                     else if ((this.schema || this.expectedRootTags.length) && this.frames.length === 0 && this.missing(this.documentFrame).length === 0) {
                         this.completedAt = end + 1;
                         if (this.stopAtDocumentEnd || this.expectedRootTags.length) { this.offset = this.completedAt; return null; }

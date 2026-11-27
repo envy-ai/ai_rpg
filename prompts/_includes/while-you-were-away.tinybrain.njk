@@ -32,23 +32,29 @@ Identify only existing items/scenery that moved with the player or party from th
 
 {% llmparse('exact_xml_root', 'itemSceneryMoves', { allowEmptyRoot: true }) %}
 
-Plan what the player can directly see, learn, or experience on return. Do not expose the hidden character updates as omniscient narration.
+Plan what the player can directly see, learn, or experience on return. Do not expose the hidden character updates as omniscient narration. Finish with a short Markdown list of the NPCs who will act or speak in the return scene. If none will, finish with N/A.
 
 {% llm_dummy_action %}
 
+{% include "_includes/tinybrain-npc-thoughts-audit.njk" %}
+
 {% if whileAwayVisibleProseRequired %}
-Draft Response: This arrival has no other narration. Write a few non-empty return-scene paragraphs from the player's perspective. Do not treat the movement notice as prior arrival prose. Output prose only.
+Draft Response: This arrival has no other narration. Write a few non-empty return-scene paragraphs from the player's perspective. Do not treat the movement notice as prior arrival prose. Keep the NPC thoughts private. Output prose only.
 
 {% llmparse('player_action_required_prose') as whileAwayPlayerProse %}
 {% else %}
-Draft Response: Write only new player-facing return information. Compare against the immediately preceding player-action response in THIS turn; omit its arrival descriptions, dialogue, actions, and reveals even if you could paraphrase them. If everything useful was already covered, return exactly N/A. Do not invent filler or a new event merely to avoid duplication. Otherwise output prose only.
+Draft Response: Write only new player-facing return information. Compare against the immediately preceding player-action response in THIS turn; omit its arrival descriptions, dialogue, actions, and reveals even if you could paraphrase them. Keep the NPC thoughts private. If everything useful was already covered, return exactly N/A. Do not invent filler or a new event merely to avoid duplication. Otherwise output prose only.
 
 {% llmparse('player_action_optional_prose') as whileAwayPlayerProse %}
 {% endif %}
 
 {% if whileAwayPlayerProse %}
+{% include "_includes/tinybrain-dialogue-audit.njk" %}
+
+{% set tinyBrainRequireSecondDraft = true %}
+{% set tinyBrainRevisionInstructions = "Apply the dialogue audit's corrections and keep the NPC thoughts private." %}
 {% set tinyBrainOptionalProseRevision = not whileAwayVisibleProseRequired %}
-{% set tinyBrainAuditFocus = 'Player-facing prose must not expose hidden/offscreen knowledge; exact-location arrivals must not include nearby or party characters; structured changes must not contradict the staged update blocks. Compare the draft with the immediately preceding player-facing player-action response in THIS turn in the supplied story history. Repeated arrival descriptions, dialogue, actions, and reveals must be omitted even when paraphrased: semantic repetition is a problem, not only verbatim duplication. Keep only new observable changes, discoverable offscreen consequences, or new reunion information; do not invent filler or new events merely to avoid duplication. A bare arrival with no other narration still requires non-empty arrival prose.' %}
+{% set tinyBrainAuditFocus = 'Review the first player-facing prose draft. Keep NPC thoughts private and remove any other exposure of hidden or offscreen knowledge. Exact-location arrivals must not include nearby or party characters. Structured changes must agree with the staged update blocks. Compare the draft with the immediately preceding player-facing player-action response in THIS turn in the supplied story history. Repeated arrival descriptions, dialogue, actions, and reveals must be omitted even when paraphrased: semantic repetition is a problem, not only verbatim duplication. Keep only new observable changes, discoverable offscreen consequences, or new reunion information; do not invent filler or new events merely to avoid duplication. A bare arrival with no other narration still requires non-empty arrival prose.' %}
 {% include "_includes/tinybrain-prose-audit.njk" %}
 {% endif %}
 

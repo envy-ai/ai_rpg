@@ -138,6 +138,12 @@ test('base-context history all-entry mode includes status and level-up entries w
 test('base-context history all-entry mode excludes system and diagnostic entries', () => {
     const entries = [
         {
+            type: 'llm-reasoning-debug',
+            role: 'assistant',
+            summaryTitle: 'Dialogue audit',
+            content: 'Debug-only dialogue notes.'
+        },
+        {
             type: 'tool-call-debug',
             role: 'system',
             content: 'Tool calls for player_action\n\n1. resolveSkillCheck\nStatus: completed',
@@ -337,6 +343,11 @@ test('generic prompt route requests full-entry-type base context while no-contex
         source,
         /includeAllHistoryEntryTypes:\s*isGenericPromptAction\s*&&\s*!isNoContextPromptAction/
     );
+    const admission = source.match(/const skipMemorySelectionPrompt = (.*);\n\s*scope\.beginTurnPromptContext\(newTurnToken, \{ itemFamilySummaryOnly, skipMemorySelectionPrompt \}\);/);
+    assert.ok(admission, 'turn admission should receive the memory prompt policy');
+    const shouldSkip = new Function('actionIntent', `return ${admission[1]}`);
+    for (const prefix of ['@', '@@', '@@@', '\\']) assert.equal(shouldSkip(`${prefix} Test`), true);
+    for (const action of ['Test', '? Test', '# Test', '! Test', '!! Test']) assert.equal(shouldSkip(action), false);
 });
 
 test('no-log generic prompts suppress user, response, and diagnostic history rows', () => {

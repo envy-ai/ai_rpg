@@ -1,0 +1,6 @@
+<npcThoughts>
+  <npc optional="true" multiple="true">
+    <name>NPC name</name>
+    <thoughts>What this NPC is thinking</thoughts>
+  </npc>
+</npcThoughts>

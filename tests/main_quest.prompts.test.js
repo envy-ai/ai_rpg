@@ -114,9 +114,9 @@ test('check parser enforces the final-stage rule, replan counts and ending ids',
     assert.throws(() => Service.parseCheckResponse(`<mainQuestCheck><progress>none</progress><replan><stages>${stageXml(1)}</stages></replan></mainQuestCheck>`, ctx), /exactly 2 stages/);
     const replanned = Service.parseCheckResponse(`<mainQuestCheck><progress>none</progress><replan><stages>${stageXml(2)}</stages></replan></mainQuestCheck>`, ctx);
     assert.equal(replanned.replan.stages.length, 2);
-    assert.throws(() => Service.parseCheckResponse('<mainQuestCheck><progress>ending-reached</progress><stageOutcome>Done.</stageOutcome><ending><endingId>ending_9</endingId><description>x</description></ending></mainQuestCheck>', ctx), /not a planned ending/);
-    const unplanned = Service.parseCheckResponse('<mainQuestCheck><progress>ending-reached</progress><stageOutcome>Done.</stageOutcome><ending><endingId></endingId><description>The choir was bargained with.</description></ending></mainQuestCheck>', ctx);
-    assert.deepEqual(unplanned.ending, { endingId: null, description: 'The choir was bargained with.' });
+    assert.throws(() => Service.parseCheckResponse('<mainQuestCheck><progress>ending-reached</progress><stageOutcome>Done.</stageOutcome><ending><endingId>ending_9</endingId><description>x</description><outcome>failure</outcome></ending></mainQuestCheck>', ctx), /not a planned ending/);
+    const unplanned = Service.parseCheckResponse('<mainQuestCheck><progress>ending-reached</progress><stageOutcome>Done.</stageOutcome><ending><endingId></endingId><description>The choir was bargained with.</description><outcome>failure</outcome></ending></mainQuestCheck>', ctx);
+    assert.deepEqual(unplanned.ending, { endingId: null, description: 'The choir was bargained with.', outcome: 'failure' });
     mainQuest.currentStageIndex = 2;
     assert.throws(() => Service.parseCheckResponse('<mainQuestCheck><progress>stage-complete</progress><stageOutcome>x</stageOutcome></mainQuestCheck>', ctx), /use ending-reached/);
 });
@@ -135,7 +135,7 @@ test('TinyBrain sections validate independently and assemble into parseable docu
     const progress = Service.parseTinyBrainSection('<mainQuestProgress><progress>ending-reached</progress><stageOutcome>Over.</stageOutcome></mainQuestProgress>', 'progress', checkCtx);
     assert.equal(progress.progress, 'ending-reached');
     const updates = Service.parseTinyBrainSection('<mainQuestUpdates><newLockedFacts><fact>Bells are real.</fact></newLockedFacts></mainQuestUpdates>', 'updates', checkCtx);
-    const ending = Service.parseTinyBrainSection('<mainQuestEnding><endingId>ending_1</endingId><description>Silenced.</description></mainQuestEnding>', 'ending', checkCtx);
+    const ending = Service.parseTinyBrainSection('<mainQuestEnding><endingId>ending_1</endingId><description>Silenced.</description><outcome>success</outcome></mainQuestEnding>', 'ending', checkCtx);
     const checked = Service.parseCheckResponse(Service.buildTinyBrainCheckResult({ assignments: { progress, updates, ending } }), { ...checkCtx, mainQuest: Object.assign(activeQuestView(mainQuest)) });
     assert.equal(checked.ending.endingId, 'ending_1');
     assert.deepEqual(checked.newLockedFacts, ['Bells are real.']);
@@ -243,11 +243,10 @@ test('TinyBrain check program branches on progress and replan answers', async ()
     const ended = await runTinyBrainProgram('_includes/main-quest-check.tinybrain.njk', variables, [
         '<mainQuestProgress><progress>ending-reached</progress><stageOutcome>It ended early.</stageOutcome></mainQuestProgress>',
         '<mainQuestUpdates><newLockedFacts></newLockedFacts><recast></recast></mainQuestUpdates>',
-        '<mainQuestEnding><endingId></endingId><description>A truce.</description></mainQuestEnding>',
-        '<mainQuestPressure><playerFacingText></playerFacingText></mainQuestPressure>'
+        '<mainQuestEnding><endingId></endingId><description>A truce.</description><outcome>failure</outcome></mainQuestEnding>'
     ], ctx);
-    assert.deepEqual(ended.seen, ['main_quest_section:progress', 'main_quest_section:updates', 'main_quest_section:ending', 'main_quest_section:pressure']);
-    assert.deepEqual(Service.parseCheckResponse(ended.result.aiResponse, ctx).ending, { endingId: null, description: 'A truce.' });
+    assert.deepEqual(ended.seen, ['main_quest_section:progress', 'main_quest_section:updates', 'main_quest_section:ending']);
+    assert.deepEqual(Service.parseCheckResponse(ended.result.aiResponse, ctx).ending, { endingId: null, description: 'A truce.', outcome: 'failure' });
 });
 
 test('TinyBrain check retries only the pressure checkpoint when a region is given as the deadline location', async () => {
@@ -387,4 +386,19 @@ test('Hero’s Journey check and stage context preserve remaining beat positions
     const response = n => `<mainQuestCheck><progress>none</progress><replan><stages>${stageXml(n)}</stages></replan></mainQuestCheck>`;
     assert.equal(Service.parseCheckResponse(response(8), context).replan.stages.length, 8);
     assert.throws(() => Service.parseCheckResponse(response(7), context), /exactly 8/);
+});
+
+test('standard and TinyBrain ending parsers require a success or failure outcome', () => {
+    const mainQuest = activeQuest();
+    const ctx = { mainQuest, resolvers, pressureEnabled: false };
+    for (const value of ['', '<outcome>uncertain</outcome>']) {
+        const ending = `<description>Concluded.</description>${value}`;
+        assert.throws(() => Service.parseCheckResponse(`<mainQuestCheck><progress>ending-reached</progress><stageOutcome>Done.</stageOutcome><ending>${ending}</ending></mainQuestCheck>`, ctx), /outcome/i);
+        assert.throws(() => Service.parseTinyBrainSection(`<mainQuestEnding>${ending}</mainQuestEnding>`, 'ending', ctx), /outcome/i);
+    }
+    for (const outcome of ['success', 'failure']) {
+        const ending = `<description>Concluded.</description><outcome>${outcome}</outcome>`;
+        assert.equal(Service.parseCheckResponse(`<mainQuestCheck><progress>ending-reached</progress><stageOutcome>Done.</stageOutcome><ending>${ending}</ending></mainQuestCheck>`, ctx).ending.outcome, outcome);
+        assert.match(Service.parseTinyBrainSection(`<mainQuestEnding>${ending}</mainQuestEnding>`, 'ending', ctx).xml, new RegExp(`<outcome>${outcome}</outcome>`));
+    }
 });

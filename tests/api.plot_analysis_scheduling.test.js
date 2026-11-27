@@ -176,7 +176,7 @@ test('improvement prompt defaults disabled, local config uses a boolean, and con
     assert.match(serverSource, /improvement_prompt\.interval must be an integer greater than or equal to 1 when provided/);
 });
 
-test('player-action scheduling starts improvement prompt before awaiting event checks', () => {
+test('player-cycle scheduling starts improvement prompt after NPC responses', () => {
     const responseEntryIndex = apiSource.indexOf('const aiResponseEntryType = isQuestionAction');
     const scheduleIndex = apiSource.indexOf('scheduleImprovementPrompt({', responseEntryIndex);
     const eventChecksIndex = apiSource.indexOf("stream.status('player_action:event_checks'", responseEntryIndex);
@@ -184,7 +184,9 @@ test('player-action scheduling starts improvement prompt before awaiting event c
     assert.notEqual(responseEntryIndex, -1, 'Unable to locate player-action response entry block.');
     assert.notEqual(scheduleIndex, -1, 'Unable to locate improvement prompt scheduling call.');
     assert.notEqual(eventChecksIndex, -1, 'Unable to locate player-action event-check await block.');
-    assert.ok(scheduleIndex < eventChecksIndex, 'improvement prompt must be scheduled before event checks are awaited.');
+    const npcIndex = apiSource.indexOf('npcTurns = await executeNpcTurnsAfterPlayer({', eventChecksIndex);
+    assert.notEqual(npcIndex, -1, 'Unable to locate NPC responses.');
+    assert.ok(eventChecksIndex < npcIndex && npcIndex < scheduleIndex, 'improvement prompt must follow the completed player cycle.');
 });
 
 test('improvement prompt scheduler uses interval gate and visible prompt-excluded entry type', () => {

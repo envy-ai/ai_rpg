@@ -1017,7 +1017,7 @@ test('staged tiny-brain run retries one malformed checkpoint and assembles valid
     LLMClient.logPrompt = () => '/tmp/tinybrain-events-test.log';
     LLMClient.withPromptProgressGroup = async (options, callback) => {
         progressGroups.push(options);
-        return await callback();
+        return await previousWithPromptProgressGroup.call(LLMClient, options, callback);
     };
     LLMClient.clearPromptProgressGroup = (progressGroupId, options) => {
         clearedProgressGroups.push({ progressGroupId, options });
@@ -1284,8 +1284,8 @@ test('runEventChecks uses category stages and applies accepted events when tinyb
                 ? options.messages[options.messages.length - 1]?.content || ''
                 : '';
             if ((options.messages?.at(-1)?.content || '').includes('Identify only techniques whose completed learning')) return '<techniqueSelections/>';
-            if (lastMessage.includes('affectedNeedBars')) {
-                return '<characters></characters>';
+            if (lastMessage.includes('needBarChanges')) {
+                return '<needBarChanges/>';
             }
             const response = script[Math.min(eventStageCalls, script.length - 1)];
             eventStageCalls += 1;
@@ -1367,7 +1367,7 @@ test('tracker and transit event results may omit final-state flags while ordinar
         LLMClient.chatCompletion = async options => {
             const content = options.messages?.at(-1)?.content || '';
             if ((options.messages?.at(-1)?.content || '').includes('Identify only techniques whose completed learning')) return '<techniqueSelections/>';
-            if (content.includes('affectedNeedBars')) return '<characters></characters>';
+            if (content.includes('needBarChanges')) return '<needBarChanges/>';
             return responses[responseIndex++] || '<events><done/></events>';
         };
         LLMClient.logPrompt = () => '/tmp/tinybrain-event-aggregate-contract.log';
@@ -1447,7 +1447,7 @@ test('tiny-brain event stage retry exhaustion fails explicitly without assemblin
             return '<events><pickUpItem><fullItemName>Lantern</fullItemName><quantity>1</quantity></pickUpItem></events>';
         };
         LLMClient.logPrompt = () => '/tmp/tinybrain-events-exhaustion.log';
-        LLMClient.withPromptProgressGroup = async (_options, callback) => await callback();
+        LLMClient.withPromptProgressGroup = async (options, callback) => await previousWithPromptProgressGroup.call(LLMClient, options, callback);
         LLMClient.clearPromptProgressGroup = () => {};
 
         await assert.rejects(
@@ -1650,7 +1650,7 @@ test('combined TinyBrain events retain one transcript through need-bar correctio
             if (options.metadataLabel === 'need_bar_event_checks') {
                 if (fatal) return require('../PromptFailureReporter.js').run({ metadataLabel: 'need_bar_event_checks' }, async () => { throw new Error('need transport failed'); });
                 if (last.includes('Planning phase:')) return answers[0];
-                if (noChange) { charactersCalls++; return '<characters/>'; }
+                if (noChange) { charactersCalls++; return '<needBarChanges/>'; }
                 return charactersCalls++ === 0 ? answers[1] : answers.at(-1);
             }
             eventCalls++;
@@ -1667,7 +1667,7 @@ test('combined TinyBrain events retain one transcript through need-bar correctio
         const planningPrompt = needRequests[0].messages.at(-1).content;
         assert.match(planningPrompt, /Markdown outline[\s\S]*\* Character name[\s\S]*\* Need bar:/);
         assert.match(planningPrompt, /If no need bars change, write exactly N\/A/);
-        assert.match(needRequests[1].messages.at(-1).content, /Output only one `<characters>/);
+        assert.match(needRequests[1].messages.at(-1).content, /Output only one `<needBarChanges>/);
         const conversation = needRequests[1].messages;
         assert.ok(conversation.some(message => /<currency><amount>7<\/amount><\/currency>/.test(message.content)), 'accepted event is retained in the need-bar conversation');
         assert.ok(conversation.some(message => message.content === answers[0]), 'accepted need-bar planning is retained');
@@ -1719,9 +1719,9 @@ test('combined need-bar stages are enabled only for both TinyBrain families with
         LLMClient.logPrompt = () => path.join(process.cwd(), 'tmp', 'combined-events-gating.log');
         Events._runTinyBrainEventXmlPrompt = async ({ templateContext }) => {
             include = Boolean(templateContext.tinyBrainAppendNeedBarChecks);
-            return { responseText: '<events><inCombat><value>false</value></inCombat><anyQuestObjectivesCompleted><value>false</value></anyQuestObjectivesCompleted></events>', needBarEventCheck: include ? { responseText: '<characters/>', entries: [] } : null };
+            return { responseText: '<events><inCombat><value>false</value></inCombat><anyQuestObjectivesCompleted><value>false</value></anyQuestObjectivesCompleted></events>', needBarEventCheck: include ? { responseText: '<needBarChanges/>', entries: [] } : null };
         };
-        Events._runNeedBarEventChecks = async () => { separate++; return { responseText: '<characters/>', entries: [] }; };
+        Events._runNeedBarEventChecks = async () => { separate++; return { responseText: '<needBarChanges/>', entries: [] }; };
         let definitions;
         Events.initialize({ promptEnv: createEventsPromptEnv(), parseXMLTemplate,
             prepareBasePromptContext: async () => ({ ...buildBaseRenderContext({}), needBarDefinitions: definitions, npcs: [], party: [], currentLocation: { name: 'Room' }, regionContext: { name: 'Region' }, characterName: 'Wanderer', experiencePointValues: [], config: Globals.config }),
@@ -1784,7 +1784,7 @@ test('banned new appearance retries only its TinyBrain checkpoint and retains ea
         calls.push(structuredClone(options.messages)); return script[calls.length - 1];
     };
     LLMClient.logPrompt = () => '/tmp/tinybrain-item-name-test.log';
-    LLMClient.withPromptProgressGroup = async (_options, callback) => callback(); LLMClient.clearPromptProgressGroup = () => {};
+    LLMClient.withPromptProgressGroup = async (options, callback) => prior.progress.call(LLMClient, options, callback); LLMClient.clearPromptProgressGroup = () => {};
     try {
         const { responseText } = await Events._runTinyBrainEventXmlPrompt({ initialRenderedTemplate: initial, templateContext, tinyBrain, promptEnv: env, parseXMLTemplate });
         assert.equal(calls.length, 8); assert.equal(generated, 0);

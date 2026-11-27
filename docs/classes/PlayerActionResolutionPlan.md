@@ -39,7 +39,7 @@ weapon/ability choices, attack skill and damage attribute, and explicit targets
 with their applicable defense and effectiveness details. The server supplies
 the area resolver's fixed shared-roll mode rather than asking the model to
 repeat it. Techniques reference engine-provided canonical IDs. No invented execution IDs, numeric character stats, rolls, or damage
-results are required.
+results are required. A self technique keeps the acting character and can omit targets. Single and area techniques require the actual target IDs. A self buff activation and a subsequent attack are separate entries when both are intended.
 
 Integer fields accept one optional leading `+` or `-`, so `<amount>+3</amount>`
 is the same numeric modifier as `<amount>3</amount>`. Safe-integer validation
@@ -126,6 +126,14 @@ drafts. Every planning checkpoint offers all four variants together. Final
 prose must honor completed results and must not invent new unresolved actions.
 Standard player actions, other prompt families, and legacy checks retain their
 existing resolution paths.
+
+The shared player-action guidance routes direct damage to a tracked character
+or creature through an attack or a damaging technique, including spells and
+attacks against swarms. On both tool and plan paths, a standalone skill check
+can resolve a distinct setup action. Hit, damage, and defeat require a matching
+combat result for that target. Supplemental plans also recover an original
+attack that the initial plan omitted, reusing completed results without rolling
+them again.
 
 ## Verification
 

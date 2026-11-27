@@ -9,6 +9,7 @@ const {
 } = require('./base_context_history.js');
 
 const HIDDEN_SCENE_SUMMARY_ENTRY_TYPES = new Set([
+    'npc-thoughts',
     'supplemental-story-info',
     'offscreen-npc-activity-daily',
     'offscreen-npc-activity-weekly',

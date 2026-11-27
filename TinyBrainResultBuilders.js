@@ -48,23 +48,26 @@ function findApprovedProse(checkpointValues, { allowEmpty = false } = {}) {
         values[revisionIndex].value,
         'Tiny-brain revision decision'
     );
+    if (typeof revisionDecision.revise !== 'boolean') {
+        throw new Error('Tiny-brain revision decision is missing its boolean revise value.');
+    }
+    const isParsedProse = entry => entry?.checkpoint?.parserName === 'player_action_required_prose'
+        || entry?.checkpoint?.parserName === 'player_action_optional_prose';
     const searchIndexes = [];
-    if (revisionDecision.revise === true) {
-        for (let index = revisionIndex + 1; index < values.length; index += 1) {
+    for (let index = revisionIndex + 1; index < values.length; index += 1) {
+        if (revisionDecision.revise || isParsedProse(values[index])) {
             searchIndexes.push(index);
         }
-    } else if (revisionDecision.revise === false) {
+    }
+    if (revisionDecision.revise === false && searchIndexes.length === 0) {
         for (let index = revisionIndex - 1; index >= 0; index -= 1) {
             searchIndexes.push(index);
         }
-    } else {
-        throw new Error('Tiny-brain revision decision is missing its boolean revise value.');
     }
     for (const index of searchIndexes) {
         const entry = values[index];
-        const isApprovedProseCheckpoint = entry?.checkpoint?.parserName === 'player_action_required_prose'
-            || entry?.checkpoint?.parserName === 'player_action_optional_prose'
-            || entry?.checkpoint?.kind === 'dummy';
+        const isApprovedProseCheckpoint = isParsedProse(entry)
+            || (entry?.checkpoint?.kind === 'dummy' && !entry.checkpoint.debugTitle);
         if (allowEmpty
             && entry?.checkpoint?.parserName === 'player_action_optional_prose'
             && entry.value === null) {
@@ -150,16 +153,14 @@ function buildWhileYouWereAwayResult({ checkpointValues, templateContext }) {
     const moveChildren = Array.from(movesDoc.documentElement?.childNodes || [])
         .filter(node => node?.nodeType === 1)
         .map(node => node.toString());
-    const optionalProseEntry = values.find(
-        entry => entry?.checkpoint?.parserName === 'player_action_optional_prose'
-    );
-    const prose = optionalProseEntry
-        ? (
-            typeof optionalProseEntry.value === 'string' && optionalProseEntry.value.trim()
-                ? findApprovedProse(values, { allowEmpty: true })
-                : ''
-        )
-        : findApprovedProse(values);
+    const finalProseEntry = values.findLast(entry => (
+        entry?.checkpoint?.parserName === 'player_action_required_prose'
+        || entry?.checkpoint?.parserName === 'player_action_optional_prose'
+    ));
+    const prose = finalProseEntry?.checkpoint.parserName === 'player_action_optional_prose'
+        && finalProseEntry.value === null
+        ? ''
+        : requireText(finalProseEntry?.value, 'While-you-were-away final prose');
     return [
         '<response>',
         ...(prose ? [`  <proseForPlayer>${wrapCdata(prose)}</proseForPlayer>`] : []),

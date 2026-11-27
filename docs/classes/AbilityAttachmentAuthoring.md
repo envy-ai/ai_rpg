@@ -1,5 +1,7 @@
 # AbilityAttachmentAuthoring
 
+Standard and TinyBrain catalogue lookup use `technique-selections.schema.xml`. The streaming guard rejects nested lookup roots and attachment drafts at the offending opening tag. The checkpoint asks for one XML document containing the selected IDs or an empty result. The attachment mechanics instructions apply when the authoring checkpoint begins.
+
 `generateAbilityAttachmentDraft({ actor, abilityId, config, setting, clientId })` authors mechanics for one **owned** ability. The model returns a fully nested XML `<abilityAttachments>` response. `buildAbilityAttachmentPrompt` supplies the inline XML instructions for both standard and TinyBrain configuration; it shares nested technique XML guidance with first-use and starting-technique families. The parser validates XML structure and scalar types, permanent duration, unsupported ability need-bar deltas, shared automatic technique candidate/discipline rules, and the entire detached proposal through `TechniqueService.previewAbilityAttachmentBatch`. Every attempt, including corrections and transport failures, is logged through `LLMClient.logPrompt`; transport/cancellation errors propagate. XML and domain errors share the existing configured correction budget and exact-error feedback; changing response syntax does not add a retry boundary.
 
 Standard generation uses one queue reservation for two phases per ability. A catalogue lookup first receives actor facts, the ability description and the complete lightweight discipline outline below. It returns strict XML `<techniqueSelections><techniqueId>EXACT_LISTED_ID</techniqueId></techniqueSelections>`; an empty root means no existing detail is needed. Unknown IDs, duplicates, attributes and extra fields reject. A genuinely empty catalogue skips this known-empty lookup. The lookup uses `ability_attachments` model/profile routing with `metadata.phase: catalogue_selection`, and logs attempts/transport failures through `LLMClient.logPrompt` with prefix `ability_attachments_selection`.
@@ -39,6 +41,11 @@ case-insensitively. The field selects the defender's evade skill. The separate
 `toughnessAttribute` field identifies an attribute used for weapon damage
 defense. An unknown skill fails detached preview and prompts the model to omit
 `defense` or choose a configured skill before any attachment is installed.
+
+Authored technique checks also validate their skill and attribute references,
+including checks on individual effects. This catches an attribute used in a
+skill field during attachment preview with the offending field and valid
+choices, before it can become part of a reusable catalogue definition.
 
 Validation feedback pairs the actual rule with a brief correction at its source. Complex branches explain catalogue references versus new candidates, existing parent `disciplineId` versus new parent metadata, reserved identity fields, permanent owner statuses versus activated technique effect statuses, kind-specific mechanics, formula syntax/variables, and actor-eligible recipe/resource choices. XML schema guards explain misplaced fields before domain parsing; domain wrappers retain the attachment status/entry path, original message and error cause. Diagnostics do not classify error text, guess repairs, relax validation, or change correction retries. See the [validation audit](../superpowers/plans/2026-10-31-ability-attachment-validation-guidance.md) for coverage and preserved behavior.
 

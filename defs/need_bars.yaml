@@ -389,12 +389,6 @@ need_bars:
       - used a powerful mana potion
       - restful night's sleep
       - resting, sleeping, or meditating until fully recovered
-    small_decrease:
-      - cast minor spell
-      - used a minor ability that would require some kind of magical energy (like alchemy, mana, psi powers, etc)
-    large_decrease:
-      - cast major spell
-      - used a major ability that would require some kind of magical energy (like alchemy, mana, psi powers, etc)
     while_you_were_away_prompt_notes: This need bar should be between 90% and 100% unless the character is actively engaged in magic use or magical combat when the player arrives, in which case it should be between 10% and 50% depending on how long the activity or combat has been going on for.
     effect_thresholds:
       0:

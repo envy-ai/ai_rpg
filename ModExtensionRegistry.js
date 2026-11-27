@@ -962,8 +962,12 @@ class ModExtensionRegistry {
         this.#registerContributor(this.#actorStatusContributors, 'actor status', { modName, contributor });
     }
 
-    registerAttributeModifierContributor({ modName, contributor } = {}) {
+    registerAttributeModifierContributor({ modName, contributor, equipment = false } = {}) {
+        if (typeof equipment !== 'boolean') {
+            throw new TypeError('Attribute modifier contributor equipment must be a boolean.');
+        }
         this.#registerContributor(this.#attributeModifierContributors, 'attribute modifier', { modName, contributor });
+        this.#attributeModifierContributors[this.#attributeModifierContributors.length - 1].equipment = equipment;
     }
 
     registerStatusEffectContributor({ modName, contributor } = {}) {
@@ -1213,17 +1217,24 @@ class ModExtensionRegistry {
     }
 
     collectAttributeModifierContributions(actor, attributeName, context = {}) {
-        return this.#attributeModifierContributors.reduce((total, record) => {
+        const totals = this.collectAttributeModifierContributionTotals(actor, attributeName, context);
+        return totals.equipment + totals.other;
+    }
+
+    collectAttributeModifierContributionTotals(actor, attributeName, context = {}) {
+        const totals = { equipment: 0, other: 0 };
+        for (const record of this.#attributeModifierContributors) {
             const value = record.contributor(actor, attributeName, context);
             if (value === null || value === undefined || value === '') {
-                return total;
+                continue;
             }
             const numeric = Number(value);
             if (!Number.isFinite(numeric)) {
                 throw new Error(`Attribute modifier contributor from mod "${record.modName}" returned a non-finite value.`);
             }
-            return total + numeric;
-        }, 0);
+            totals[record.equipment ? 'equipment' : 'other'] += numeric;
+        }
+        return totals;
     }
 
     collectStatusEffectContributions(actor, context = {}) {

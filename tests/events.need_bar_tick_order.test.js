@@ -205,3 +205,19 @@ test('event movement travel time ticks need bars before event-based need bar cha
         fixture.cleanup();
     }
 });
+
+test('need-bar changes apply decreases first with stable order so recovery is not lost at the cap', async () => {
+    const fixture = createEventNeedTickFixture();
+    try {
+        const entries = [
+            { character: 'Wanderer', bar: 'stamina', direction: 'increase', magnitude: 'small', reason: 'rested' },
+            { character: 'Wanderer', bar: 'stamina', direction: 'lower', magnitude: 'small', reason: 'first effort' },
+            { character: 'Wanderer', bar: 'stamina', direction: 'decrease', magnitude: 'small', reason: 'second effort' }
+        ];
+        const result = await Events.applyEventOutcomes({ parsed: { needbar_change: entries }, rawEntries: {} }, { player: fixture.player, needBarChanges: [] });
+        assert.deepEqual(result.needBarChanges.map(change => change.reason), ['first effort', 'second effort', 'rested']);
+        assert.deepEqual(result.needBarChanges.map(change => change.newValue), [90, 80, 90]);
+        assert.equal(fixture.player.getNeedBarValue('stamina'), 90);
+        assert.equal(entries[0].reason, 'rested', 'caller source order remains unchanged');
+    } finally { fixture.cleanup(); }
+});

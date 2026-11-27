@@ -183,9 +183,9 @@ for (const correction of ['different-id', 'requested-actor', 'none']) {
             learn(player, first.id); learn(player, second.id);
             const initiallyWrong = correction === 'requested-actor'
                 ? techniqueIntent('use', first.id, npc, npc)
-                : techniqueIntent('use', first.id, player, player).replace(/<targets>[\s\S]*?<\/targets>/, '');
+                : techniqueIntent('use', first.id, player, player).replace(/<targets>[\s\S]*?<\/targets>/, '<targets/>');
             const corrected = correction === 'none' ? '<techniqueIntent><kind>none</kind></techniqueIntent>'
-                : techniqueIntent('use', second.id, player, player);
+                : techniqueIntent('use', second.id, player, player).replace(/<targets>[\s\S]*?<\/targets>/, '');
             await withMockedPrompt({
                 async complete(_options, attempt) { return attempt === 1 ? initiallyWrong : corrected; },
                 async execute({ completions }) {
@@ -811,7 +811,7 @@ test('explicit player UI use reports an ineligible target immediately without pr
                 baseContext.frozenBaseContext = { systemPrompt: 'Frozen system.', generationPrefix: `Frozen player base.\n${marker}` };
                 const scope = { baseContext, stream: {}, isCreativeModeAction: false, actionText: 'Use selected technique.',
                     getPlayerTechniqueAuthoringInstructions: () => '', TechniqueSelectionContext: { getTechniqueSelectionInstructions: () => '' },
-                    TechniqueService, techniqueTurnId: 'ui-dead', projectTechniqueReceiptReport: value => value,
+                    TechniqueService, disciplinePolicy: TechniqueService.getAutomaticTechniqueDisciplines(), techniqueTurnId: 'ui-dead', projectTechniqueReceiptReport: value => value,
                     playerTechniqueInvocations: [result], additionalLore: '', itemContextXml: '', abilityContextXml: '',
                     promptTravelContext: null, playerActionTravelDestination: null, playerActionTravelMovementKind: null,
                     playerActionAccompanyingCharacters: [], playerActionHiddenContestContext: null, location, currentPlayer: player,

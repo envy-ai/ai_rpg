@@ -14,7 +14,7 @@ const categories = [
     'story_request', 'story_step', 'story_preview', 'world_lineage', 'story_binding',
     'story_materialization', 'story_packet', 'story_receipt', 'story_scene',
     'story_run', 'story_decision', 'story_bible', 'story_generation', 'story_dialog',
-    'faction_seed', 'codex_call', 'kimi_call', 'cline_call', 'followup_request'
+    'faction_seed', 'faction_trigger', 'codex_call', 'kimi_call', 'cline_call', 'followup_request'
 ];
 const sequential = new RegExp(`^(?:${categories.join('|')})_[1-9]\\d*$`);
 const fields = new Set(['id', 'imageId', 'sourceImageId', 'operationId', 'turnId', 'requestId', 'parentId',
@@ -36,6 +36,13 @@ function registerOperationalIds(snapshot) {
         }
     };
     visit(snapshot);
+    for (const receipts of Object.values(snapshot?.metadata?.factionHousekeepingState?.consumedStandingEvidence || {})) {
+        if (!Array.isArray(receipts)) continue;
+        for (const receipt of receipts) {
+            const reference = typeof receipt?.reference === 'string' ? receipt.reference.trim() : '';
+            if (sequential.test(reference)) IdGenerator.registerSequential(reference);
+        }
+    }
 }
 
 module.exports = { registerOperationalIds };

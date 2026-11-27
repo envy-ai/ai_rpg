@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '../..');
 const origin = 'http://0.0.0.0:4173';
 const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(root, 'views')), { autoescape: true });
 
-test('world editor saves, reloads, and clears NPC naming guidance', async ({ page }) => {
+test('world editor persists level-up healing and saves, reloads, and clears NPC naming guidance', async ({ page }) => {
     let profile = { id: 'isolated-world', name: 'Isolated World', theme: 'Fantasy', genre: 'Adventure', hidingAttribute: 'dexterity', perceptionAttribute: 'wisdom', npcNamingGuidance: 'Existing moon names', locationItemGenerationNotes: 'Existing old tools', modSettings: { modules: { slotTypes: [{ id: 'scope', label: 'Scope', description: 'Optics' }] } }, calendarDefinition: { yearName: 'Fixture Era', months: [{ name: 'Dawn', lengthDays: 30 }], weekdays: ['Firstday'], seasons: [], holidays: [] } };
     const saves = [];
     const itemNotesSaves = [];
@@ -52,6 +52,12 @@ test('world editor saves, reloads, and clears NPC naming guidance', async ({ pag
     await expect(page.getByText(/Could not load current setting:/)).toHaveCount(0);
     await expect(page.locator('#selectedEditBtn')).toBeEnabled();
     await page.locator('#selectedEditBtn').click();
+    const healOnLevelUp = page.getByRole('checkbox', { name: 'Level up restores health' });
+    await page.locator('[data-editor-tab="basics"]').click();
+    await expect(healOnLevelUp).toBeChecked();
+    await healOnLevelUp.focus();
+    await page.keyboard.press('Space');
+    await expect(healOnLevelUp).not.toBeChecked();
     await page.locator('[data-editor-tab="prompts"]').click();
     const moduleRow = page.locator('.modules-slot-types-editor__row');
     await expect(moduleRow.locator('[data-module-slot-type-id]')).toHaveValue('scope');
@@ -92,9 +98,12 @@ test('world editor saves, reloads, and clears NPC naming guidance', async ({ pag
     await expect.poll(() => saves.length).toBe(1);
     expect(saves[0]).toBe('Names from the stars\nNo titles');
     expect(itemNotesSaves[0]).toBe('Prefer old tools\nAvoid glass');
+    expect(profile.levelUpRestoresHealth).toBe(false);
     await page.reload();
     await expect(page.locator('#selectedEditBtn')).toBeEnabled();
     await page.locator('#selectedEditBtn').click();
+    await page.locator('[data-editor-tab="basics"]').click();
+    await expect(healOnLevelUp).not.toBeChecked();
     await page.locator('[data-editor-tab="prompts"]').click();
     await expect(field).toHaveValue('Names from the stars\nNo titles');
     await expect(itemNotes).toHaveValue('Prefer old tools\nAvoid glass');

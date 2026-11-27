@@ -67,6 +67,12 @@ regexes:
   - pattern: "/you're either very [\\w\\s]+ or very/i"
     name: '"You''re either very X or very Y." - Overused. Replace with completely different phrasing.'
     ppm: 0
+  - pattern: "/less like [a-zA-Z ]+ and more like/"
+    name: "Less like X and more like y"
+    ppm: 0
+  - pattern: "/\\p{Script=Han}/u"
+    name: "Write in English. No Chinese/Japanese/Korean characters."
+    ppm: 0
 slopwords:
   # Custom ones first:
   singing: default
@@ -80,6 +86,7 @@ slopwords:
   anchoring: default
   amber: default
   mischief: default
+  unadulterated: 0
   ledger: 0
   ozone: 0
   Elara: 0

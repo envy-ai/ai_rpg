@@ -6,12 +6,21 @@ function describe(mainQuest) {
     if (mainQuest.playerGoal) lines.push(`**Player goal:** ${mainQuest.playerGoal}`);
     lines.push(`**Hidden truth:** ${mainQuest.hiddenTruth}`, `**Antagonist:** ${mainQuest.antagonist.description}`,
         `**Turns since progress:** ${mainQuest.turnsSinceProgress}`);
+    if (mainQuest.pendingEnding) lines.push('Ending recorded. Use `/mainquest action=resume` to finish it.');
     if (mainQuest.pressure.playerFacingText) lines.push(`**Pressure:** ${mainQuest.pressure.playerFacingText}`);
     lines.push('', '### Stages');
     mainQuest.stages.forEach((stage, index) => {
         const marker = index === mainQuest.currentStageIndex && mainQuest.status === 'active' ? ' ← current' : '';
         lines.push(`${index + 1}. **${stage.title}** [${stage.status}]${marker} — ${stage.outline} _(exit: ${stage.exitCondition})_`);
         if (stage.outcome) lines.push(`   - Outcome: ${stage.outcome}`);
+        if (mainQuest.usesSubstages && marker && !stage.substages) lines.push('   - Substage plan pending. Use `/mainquest action=resume`.');
+        stage.substages?.forEach((substage, offset) => {
+            const current = marker && offset === stage.currentSubstageIndex ? ' ← current' : '';
+            lines.push(`   - ${offset + 1}. **${substage.title}** [${substage.status}]${current} — ${substage.outline} _(exit: ${substage.exitCondition})_`);
+            if (substage.outcome) lines.push(`     - Outcome: ${substage.outcome}`);
+            if (current && !substage.questId) lines.push('     - Quest pending. Use `/mainquest action=resume`.');
+            if (current && substage.questId && substage.detail?.introProse) lines.push('     - Introduction pending. Use `/mainquest action=resume`.');
+        });
     });
     if (mainQuest.roles.length) {
         lines.push('', '### Roles');
@@ -33,7 +42,7 @@ class MainQuestCommand extends SlashCommandBase {
     }
 
     static get description() {
-        return 'Start, inspect, check, generate its current stage quest or abandon the main quest.';
+        return 'Start, inspect, check, resume, generate its current quest or abandon the main quest.';
     }
 
     static get args() {
@@ -45,7 +54,7 @@ class MainQuestCommand extends SlashCommandBase {
     }
 
     static get usage() {
-        return '/mainquest action=start|status|check|stage|abandon [goal="What my character wants"] [mode=new|sequel|auto]';
+        return '/mainquest action=start|status|check|stage|resume|abandon [goal="What my character wants"] [mode=new|sequel|auto]';
     }
 
     static async execute(interaction, args = {}) {
@@ -75,12 +84,23 @@ class MainQuestCommand extends SlashCommandBase {
         }
         if (action === 'check') {
             const result = await runtime.runCheck({ reason: 'manual' });
-            await reply(result ? `Main quest check: progress **${result.progress}**${result.stageOutcome ? ` — ${result.stageOutcome}` : ''}.` : 'There is no active main quest to check.');
+            const outcome = result?.stageOutcome || result?.substageOutcome;
+            await reply(result ? `Main quest check: progress **${result.progress}**${outcome ? ` — ${outcome}` : ''}.` : 'There is no active main quest to check.');
             return;
         }
         if (action === 'stage') {
-            const { mainQuest, stage, quest } = await runtime.generateCurrentStageQuest();
-            await reply(`Generated quest for current stage ${mainQuest.currentStageIndex + 1}, **${stage.title}**: **${quest.name}**. The stage definition and earlier progress are preserved.`);
+            const { mainQuest, stage, substage, quest } = await runtime.generateCurrentStageQuest();
+            const step = substage ? `, substage **${substage.title}**` : '';
+            await reply(`Generated quest for current stage ${mainQuest.currentStageIndex + 1}, **${stage.title}**${step}: **${quest.name}**. The stage definition and earlier progress are preserved.`);
+            return;
+        }
+        if (action === 'resume') {
+            const { mainQuest, ending, stage, substage, quest } = await runtime.resumeCurrentStage();
+            if (ending) {
+                await reply(`Finished **${mainQuest.title}**. ${ending.description}`);
+                return;
+            }
+            await reply(`Resumed **${stage.title}** / **${substage.title}** with quest **${quest.name}**.`);
             return;
         }
         if (action === 'abandon') {

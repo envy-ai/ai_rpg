@@ -28,6 +28,8 @@ The index excludes:
 
 Hidden story-note entries remain eligible when they carry narrative content. This includes `supplemental-story-info`, `offscreen-npc-activity-daily`, `offscreen-npc-activity-weekly`, and `while-you-were-away`.
 
+The automatic trigger counts published narration inside the uncovered index range. Player action inputs, NPC plans, travel notices, and hidden notes count as zero. Indexed supporting rows still go into the summary prompt and keep their positions in the stored coverage map.
+
 Indexed text comes from `content` or, if content is empty, `summary`. Normalization strips scene-illustration markdown lines, removes leading `!`, `!!`, or `#` markers from lines, compacts blank lines, and requires every indexed entry to have a non-empty persisted id.
 
 `findDeletedCoveredSceneSummaryEntryIds(...)` compares the contiguous stored entry mapping with live chat IDs. Manual deletion of a covered source entry invalidates the scene containing the earliest deletion plus every later scene and logs the preserved coverage boundary; the next automatic threshold run rebuilds only that suffix from the remaining history. Directly edited or legacy saves are reconciled during hydration and checked again before scheduled summarization. Until invalidation, base-context rendering refuses stale coverage so deleted text cannot survive through a derived summary and the missing chat item is not treated as corruption.
@@ -44,6 +46,7 @@ Indexed text comes from `content` or, if content is empty, `summary`. Normalizat
 - Each chunk renders `prompts/scene-summarize.xml.njk`. With `ai.tinybrain_prompts.scene_summarize` enabled under the master TinyBrain switch, the wrapper runs the staged `prompts/_includes/scene-summarize.tinybrain.njk` program; otherwise it makes the existing one-shot `LLMClient.chatCompletion(...)` call with `metadataLabel: 'scene_summarize'`, `runInBackground: true`, and whole-response XML validation disabled.
 - Before each render, enabled mods may add chunk-specific guidance through `scope.registerSceneSummarizeContributor(fn)`. Contributors receive `{ fullHistoryLines }`, omit themselves with an empty/null result, and render in both the one-shot detail guidance and each TinyBrain scene-detail checkpoint; non-string results fail the render explicitly.
 - The staged program first proposes and then verifies strictly ascending scene-start boundaries. It requests one parser-validated summary for each completed boundary interval, then a local result builder assembles the ordinary `<scenes>` response and adds the final following-scene marker expected by the existing downstream parser. No extra formatting completion is required.
+- Each TinyBrain `scene_summary_entry` request uses the [scene entry schema](../../schemas/xml/scene-summary-entry.schema.xml). With the live XML guard enabled, opening `<details>` or another `<summary>` inside the summary text triggers correction during generation. The entry parser also checks the assigned start index and the limit of two quotes.
 - One-shot prompt and response data are logged under the `scene_summarize` prefix. TinyBrain checkpoints, retries, and the locally assembled result share one incremental `scene_summarize_tinybrain` log.
 - Parsing extracts the final `<scenes>...</scenes>` block, so Step 1 and Step 2 prose in the prompt response does not have to be valid XML.
 - Parsed `<details>` text is split into trimmed bullet lines. `<quote>` nodes require non-empty `character` and `text`.
@@ -74,7 +77,7 @@ Range errors use `scene_summary_diagnostics.js` and include scalar call context:
 Required scene fields are validated with explicit errors: positive `startIndex`, valid `endIndex`, non-empty `startEntryId`, non-empty `endEntryId`, and non-empty `summary`. `details` defaults to `[]` when omitted and must be an array when provided. `quotes` defaults to `[]`; quote objects require non-empty `character` and `text`.
 
 ## Prompt Context Rendering
-Base-context rendering uses the stored contiguous scene coverage for older history. `max_summarized_log_entries` caps the covered records considered for rendering; `max_unsummarized_log_entries` triggers automatic scene summarization but does not truncate uncovered prompt history.
+Base-context rendering uses the stored contiguous scene coverage for older history. `max_summarized_log_entries` caps the covered records considered for rendering. `max_unsummarized_log_entries` counts full narration entries to trigger automatic scene summarization.
 
 Until a new summary block succeeds, all prompt-visible records after the contiguous coverage frontier remain raw, even when their count temporarily exceeds the configured trigger. This keeps the already summarized prompt prefix stable and prevents unsummarized records from disappearing. Non-indexed records such as event summaries follow the chronological position of the same frontier.
 

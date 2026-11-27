@@ -41,8 +41,10 @@ the aggregate; extremely short bottom-edge space permits the approved vertical
 repositioning and internal scrolling. Parent toggle, Escape, another parent,
 owner rerender/detachment, game change or unload retire listeners and portals.
 Native child context menus use their ordinary lifetime and can coexist with the
-expansion through a separate `AnchoredPopup.exclusiveGroup`; menu actions run
-before expansion closes. Last-open popup Escape priority closes that menu first.
+expansion through a separate `AnchoredPopup.exclusiveGroup`. The expansion
+recognizes the portaled child menu before outside-click dismissal. A menu
+action starts before the expansion closes, so **Edit** can open the editor for
+the selected stack. Escape closes the most recently opened popup first.
 Child click/lightbox actions run before close. Drag cancellation/failure retains
 the expansion; native successful transfer acknowledgment closes it.
 

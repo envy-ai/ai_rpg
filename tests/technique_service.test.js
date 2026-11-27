@@ -1667,14 +1667,17 @@ test('weapon technique consumes native attack calculation and scales before miti
         actor.equipItemInSlot(weapon, 'Right hand');
         const id = 'technique-native-math';
         learn(actor, id, mechanics({ target: 'single', check: { kind: 'attack', skill: 'Strength', attribute: 'Strength', toughnessAttribute: 'Strength', damageEffectiveness: 3 }, effects: [{ id: 'strike', kind: 'damage', damageMode: 'weapon', multiplier: 2, bonus: 1 }] }));
-        const ordinary = compute({ attackEntry: { attackerInfo: { attackSkill: 'Strength', damageAttribute: 'Strength' }, defenderInfo: { toughnessAttribute: 'Toughness' }, damageEffectiveness: 3 }, attacker: actor, defender: target1, weaponName: weapon.name, exactWeapon: weapon, dieRollOverride: 20 });
+        const circumstances = [{ amount: 3, reason: 'higher ground' }, { amount: -2, reason: 'target has cover' }];
+        const ordinary = compute({ attackEntry: { circumstanceModifiers: circumstances, attackerInfo: { attackSkill: 'Strength', damageAttribute: 'Strength' }, defenderInfo: { toughnessAttribute: 'Toughness' }, damageEffectiveness: 3 }, attacker: actor, defender: target1, weaponName: weapon.name, exactWeapon: weapon, dieRollOverride: 20 });
         assert.equal(ordinary.hit, true);
         assert.equal(ordinary.damage.calculation.toughnessReduction, 2);
         const adapterStart = source.indexOf('        async function prepareTechniqueCheck(');
         const adapterEnd = source.indexOf('        async function executeTechniqueOperation(', adapterStart);
         assert.ok(adapterStart >= 0 && adapterEnd > adapterStart);
         const adapter = new Function('resolveSkillDefinition', 'resolveActorAttributeKey', 'assertActorCanInitiateAttack', 'Thing', 'computeAttackOutcome', `${source.slice(adapterStart, adapterEnd)}; return prepareTechniqueCheck;`)(() => ({ attribute: 'Strength' }), () => 'Strength', () => {}, Thing, compute);
-        const checked = await adapter({ actor, target: target1, technique: { name: 'Native Form' }, weaponItemId: weapon.id, check: { kind: 'attack', skill: 'Strength', attribute: 'Strength', toughnessAttribute: 'Toughness', damageEffectiveness: 2 } }, { dieRollOverride: 20 });
+        const checked = await adapter({ actor, target: target1, technique: { name: 'Native Form' }, weaponItemId: weapon.id, circumstanceModifiers: circumstances, check: { kind: 'attack', skill: 'Strength', attribute: 'Strength', toughnessAttribute: 'Toughness', damageEffectiveness: 2 } }, { dieRollOverride: 20 });
+        assert.deepEqual(checked.hitRoll, ordinary.hitRoll);
+        assert.equal(checked.hitRoll.circumstanceModifier, 1);
         assert.deepEqual(checked.damage, ordinary.damage, 'native damage calculation stays neutral until target assessment');
         const expected = Math.ceil((ordinary.damage.calculation.unmitigatedDamage * 2 + 1 - 2) * 0.5);
         target1.setHealth(target1.maxHealth);
@@ -2139,4 +2142,70 @@ test('native equipped weapon eligibility agrees across prompt, availability and 
         assert.equal(autoSelected, blade.id);
         assert.equal(blade.chargePool.amount, 6);
     }, { gearSlotsYaml: 'gear_slots:\n  hands:\n    - Right hand\n    - Left hand\n  gloves:\n    - Right glove\n  accessory:\n    - Accessory\n  body:\n    - Body\n' });
+});
+
+test('technique circumstances are assessed once before rolling unique checks and replayed from receipts', async () => {
+    await withWorld(async ({ actor, target1, target2 }) => {
+        const id = 'technique-circumstance-mixed';
+        const attack = { kind: 'attack', skill: 'Strength' };
+        const skill = { kind: 'skill', skill: 'Strength', difficulty: 'Easy' };
+        const opposed = { kind: 'opposed', skill: 'Strength', opposedSkill: 'Strength' };
+        learn(actor, id, mechanics({ target: 'area', check: attack, effects: [
+            { id: 'attack-a', kind: 'healing', amount: 1 },
+            { id: 'skill', kind: 'healing', amount: 1, check: skill },
+            { id: 'attack-b', kind: 'healing', amount: 1, check: attack },
+            { id: 'opposed', kind: 'healing', amount: 1, check: opposed },
+            { id: 'automatic', kind: 'healing', amount: 1, check: { kind: 'automatic' } }
+        ] }));
+        let assessments = 0;
+        let rolls = 0;
+        let shared;
+        const modifiers = Array.from({ length: 6 }, (_, index) => [{ amount: index, reason: `Circumstance ${index}` }]);
+        const options = {
+            actor, techniqueId: id, operationId: 'circumstance-mixed-use', turnId: 'circumstance-mixed-turn',
+            targetIds: [target1.id, target2.id],
+            assessCircumstanceModifiers: async ({ checks }) => {
+                assessments++;
+                assert.equal(rolls, 0);
+                assert.deepEqual(checks.map(row => [row.target.id, row.check.kind]), [target1, target2]
+                    .flatMap(target => ['attack', 'skill', 'opposed'].map(kind => [target.id, kind])));
+                return modifiers;
+            },
+            prepareCheck: async ({ check, sharedAttackRoll, circumstanceModifiers }) => {
+                assert.equal(assessments, 1);
+                assert.deepEqual(circumstanceModifiers, modifiers[rolls++]);
+                if (check.kind === 'attack') {
+                    shared ??= sharedAttackRoll;
+                    assert.ok(sharedAttackRoll);
+                    assert.equal(sharedAttackRoll, shared);
+                } else {
+                    assert.equal(sharedAttackRoll, undefined);
+                }
+                return { success: true, circumstanceModifiers };
+            }
+        };
+        const receipt = await TechniqueService.execute(options);
+        assert.equal(rolls, 6);
+        assert.deepEqual(receipt.checks.filter(row => row.check.kind !== 'automatic').map(row => row.outcome.circumstanceModifiers), modifiers);
+        assert.deepEqual(await TechniqueService.execute(options), receipt);
+        assert.equal(assessments, 1);
+        assert.equal(rolls, 6);
+    });
+});
+
+test('a changed technique target during circumstance assessment cannot roll, charge, or commit', async () => {
+    await withWorld(async ({ actor, target1 }) => {
+        const id = 'technique-circumstance-stale';
+        learn(actor, id, mechanics({ target: 'single', check: { kind: 'skill', skill: 'Strength', difficulty: 'Easy' },
+            costs: [{ resource: 'health', amount: 1 }], effects: [{ id: 'heal', kind: 'healing', amount: 2 }] }));
+        const health = actor.health;
+        const operationId = 'circumstance-stale-use';
+        await assert.rejects(TechniqueService.execute({
+            actor, techniqueId: id, operationId, turnId: 'circumstance-stale-turn', targetIds: [target1.id],
+            assessCircumstanceModifiers: async () => { target1.setHealth(target1.health - 1); return [[]]; },
+            prepareCheck: async () => assert.fail('stale assessment reached a roll')
+        }), /changed during circumstance assessment/);
+        assert.equal(actor.health, health);
+        assert.equal(TechniqueService.getReceipt(operationId), null);
+    });
 });

@@ -84,6 +84,7 @@ test('native TinyBrain NPC program retries only invalid checkpoints and assemble
     const { TinyBrainPromptExtension } = require('../TinyBrainPromptRunner.js');
     const { configureTinyBrainPromptContext, runTinyBrainPromptProgram } = require('../TinyBrainPromptFamilies.js');
     const { runLocationNpcGenerationProgram } = require('../LocationNpcGenerationProgram.js');
+    const TechniqueService = require('../TechniqueService.js');
     const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '..', 'prompts')), { autoescape: false });
     addXmlTextFilter(env);
     env.addExtension('TinyBrainPromptExtension', new TinyBrainPromptExtension());
@@ -98,15 +99,30 @@ test('native TinyBrain NPC program retries only invalid checkpoints and assemble
         '<response><npcs><npc><shortDescription>Worker.</shortDescription></npc></npcs></response>',
         '<response><hostiles><hostile><unexpected>bad</unexpected></hostile></hostiles></response>',
         '<response><hostiles><hostile><startingNeeds><needBar><startingLevel>50</startingLevel></needBar></startingNeeds></hostile></hostiles></response>',
-        '<response><hostiles><hostile><startingTechniques><techniqueId>discipline_fake</techniqueId></startingTechniques></hostile></hostiles></response>',
+        '<response><hostiles><hostile><startingTechniques><techniqueId>technique_webbed_strike</techniqueId></startingTechniques></hostile></hostiles></response>',
         '<response><hostiles><hostile><shortDescription>Moth.</shortDescription></hostile></hostiles></response>'];
     const calls = [], prepared = [];
     const Player = require('../Player.js');
     const IdGenerator = require('../IdGenerator.js');
     const initialCount = Player.getAll().length, initialCharCounter = IdGenerator.snapshotCounters().char || 0;
     const oldLog = LLMClient.logPrompt;
+    const savedTechniques = TechniqueService.toJSON();
+    const savedSkills = Player.getAvailableSkills();
     LLMClient.logPrompt = () => path.join(__dirname, '..', 'tmp', 'location-npc-runner-test.log');
     try {
+        Player.setAvailableSkills([{ name: 'Melee Combat' }]);
+        TechniqueService.addDiscipline({ id: 'discipline_clawing', name: 'Clawing', description: 'Claw techniques.', publicAccess: true });
+        TechniqueService.addDefinition({
+            id: 'technique_webbed_strike', disciplineId: 'discipline_clawing', name: 'Webbed Strike',
+            description: 'Pull the target closer.', semanticKey: 'webbed_strike_pull',
+            provenance: { kind: 'editor', reason: 'Saved catalogue regression fixture.' },
+            revisions: [{
+                revision: 1, target: { kind: 'single' }, check: { kind: 'automatic' }, costs: [],
+                effects: [{ id: 'pull', kind: 'debuff', check: { kind: 'opposed', skill: 'Athletics', opposedSkill: 'Athletics' },
+                    status: { name: 'Dragged', description: 'Pulled off balance.', duration: 1,
+                        attributes: [{ attribute: 'Dexterity', modifier: -1 }] } }]
+            }]
+        }, { origin: 'editor' });
         const result = await runLocationNpcGenerationProgram({ promptEnv: env,
             parseXMLTemplate: renderedText => ({ systemPrompt: 'fixture', generationPrompt: renderedText }),
             initialRenderedTemplate: rendered, templateContext: context, tinyBrain,
@@ -146,11 +162,16 @@ test('native TinyBrain NPC program retries only invalid checkpoints and assemble
         }
         assert.match(calls[4].messages.at(-1).content, /unexpected|schema/i);
         assert.match(calls[5].messages.at(-1).content, /needBar|schema|id/i);
-        assert.match(calls[6].messages.at(-1).content, /discipline_fake/);
-        assert.match(calls[6].messages.at(-1).content, /techniqueId/i);
+        assert.match(calls[6].messages.at(-1).content, /technique_webbed_strike/);
+        assert.match(calls[6].messages.at(-1).content, /revisions\[0\]\.effects\[0\]\.check\.skill references unknown skill "Athletics"/);
+        assert.match(calls[6].messages.at(-1).content, /Remove this optional reference/);
         assert.equal(Player.getAll().length, initialCount);
         assert.equal(IdGenerator.snapshotCounters().char || 0, initialCharCounter);
-    } finally { LLMClient.logPrompt = oldLog; }
+    } finally {
+        LLMClient.logPrompt = oldLog;
+        Player.setAvailableSkills(savedSkills);
+        TechniqueService.hydrate(savedTechniques);
+    }
 });
 
 test('zero total location NPC hints skip the generation pipeline', async () => {

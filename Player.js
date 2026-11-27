@@ -11,6 +11,7 @@ const Utils = require('./Utils.js');
 const VehicleInfo = require('./VehicleInfo.js');
 const FormulaEvaluator = require('./public/js/formula-evaluator.js');
 const { resolvePointPoolFormulas } = require('./utils/point-pool-formulas.js');
+const { evaluateEquipmentAttributeBonus } = require('./utils/equipment-attribute-bonus.js');
 const { loadMergedDefinitionFile } = require('./DefinitionLoader.js');
 const IdGenerator = require('./IdGenerator.js');
 const Technique = require('./Technique.js');
@@ -2878,7 +2879,10 @@ class Player {
     }
 
     constructor(options = {}) {
-        if (options.deferNeedBarFinalization === true) this.#pendingNeedBarFinalization = { maxHealth: options.savedMaxHealth, health: options.health, legacyNoReference: options.legacyNeedBarState === true && options.savedMaxHealth === undefined };
+        if (options.deferNeedBarFinalization === true || Number.isFinite(options.savedMaxHealth)) {
+            this.#pendingNeedBarFinalization = { maxHealth: options.savedMaxHealth, health: options.health,
+                legacyNoReference: options.legacyNeedBarState === true && options.savedMaxHealth === undefined };
+        }
         // Load definitions first
         this.#definitions = this.#loadDefinitions();
 
@@ -3865,7 +3869,7 @@ class Player {
         }
 
         const equippedItems = this.getInventoryItems().filter(item => item?.isEquipped);
-        const equipmentBonus = equippedItems.reduce((total, item) => {
+        const itemBonusTotal = equippedItems.reduce((total, item) => {
             if (!item) {
                 return total;
             }
@@ -3914,12 +3918,14 @@ class Player {
             : [];
         const locationBonus = collectStatusAttributeBonus(locationEffects);
 
-        const modBonus = Globals.modExtensionRegistry
-            && typeof Globals.modExtensionRegistry.collectAttributeModifierContributions === 'function'
-            ? Globals.modExtensionRegistry.collectAttributeModifierContributions(this, attributeName)
-            : 0;
+        const modBonuses = Globals.modExtensionRegistry?.collectAttributeModifierContributionTotals(this, attributeName)
+            ?? { equipment: 0, other: 0 };
+        const equipmentBonus = evaluateEquipmentAttributeBonus({
+            bonus: itemBonusTotal + modBonuses.equipment,
+            level: this.#level
+        }, Globals.config);
 
-        const flatTotal = baseValue + equipmentBonus + statusBonus + locationBonus + modBonus;
+        const flatTotal = baseValue + equipmentBonus + statusBonus + locationBonus + modBonuses.other;
         const percentageEffects = [...activeStatuses, ...locationEffects];
         const percent = percentageEffects.reduce((sum, effect) => sum + (effect.attributes ?? []).reduce((effectSum, entry) => (
             normalizeAttributeName(entry?.attribute) === targetAttr ? effectSum + (entry.percentModifier ?? 0) : effectSum
@@ -3930,10 +3936,8 @@ class Player {
     }
 
     getAttributeBonus(attributeName) {
-        if (this.getModifiedAttribute(attributeName) !== null) {
-            return Math.floor(this.getModifiedAttribute(attributeName) / 2);
-        }
-        return null;
+        const value = this.getModifiedAttribute(attributeName);
+        return value === null ? null : Math.floor(value / 2);
     }
 
     get location() {
@@ -6175,10 +6179,16 @@ class Player {
         if (this.#needsNeedBarBoundary()) return this.withNeedBarMutation(() => this.levelUp(count));
         console.log(`⬆️ DING! Leveling up player ${this.#name || this.#id || 'unknown'} from level ${this.#level} to level ${this.#level + count}`);
         const previousLevel = this.#level;
+        const restoreHealth = Globals.getCurrentSetting?.()?.levelUpRestoresHealth !== false;
+        // Initialization can process XP before the normal need-bar mutation
+        // boundary exists. Deferred save hydration projects its own saved HP.
+        const previousMaxHealth = !restoreHealth && !this.#needMutationDepth && !this.#pendingNeedBarFinalization
+            ? this.maxHealth : null;
         this.#level += count;
 
         this.#flushNeedMutationHealth();
-        this.#health = this.#calculateBaseHealth();
+        if (restoreHealth) this.#health = this.#calculateBaseHealth();
+        else if (previousMaxHealth !== null) this.#health = this.#health / previousMaxHealth * this.maxHealth;
         this.#lastUpdated = new Date().toISOString();
 
         if (this.#deferLevelUpHandler) this.#pendingLevelUpHandlers.push({
@@ -7053,6 +7063,11 @@ class Player {
         }
     }
 
+    static normalizeNeedBarChangeDirection(direction) {
+        const value = typeof direction === 'string' ? direction.trim().toLowerCase() : '';
+        return ['decrease', 'reduce', 'lower', 'drain', 'drop', 'deplete'].includes(value) ? 'decrease' : 'increase';
+    }
+
     applyNeedBarChange(identifier, options = {}) {
         if (!this.#contextMutationDepth && (!this.#needMutationDepth || Player.#pendingWorldContextChanges)) {
             return this.#commitActorContextPaths(['needs', 'statusEffects'], () => this.applyNeedBarChange(identifier, options));
@@ -7070,17 +7085,7 @@ class Player {
             return null;
         }
 
-        const directionRaw = typeof options.direction === 'string' ? options.direction.trim().toLowerCase() : '';
-        let direction = null;
-        if (['increase', 'gain', 'raise', 'restore', 'boost', 'refill'].includes(directionRaw)) {
-            direction = 'increase';
-        } else if (['decrease', 'reduce', 'lower', 'drain', 'drop', 'deplete'].includes(directionRaw)) {
-            direction = 'decrease';
-        }
-
-        if (!direction) {
-            direction = 'increase';
-        }
+        const direction = Player.normalizeNeedBarChangeDirection(options.direction);
 
         const magnitude = Player.#normalizeNeedMagnitudeKey(options.magnitude) || 'small';
 

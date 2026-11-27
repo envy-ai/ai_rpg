@@ -120,3 +120,42 @@ test('live prepared analyzers match native combined-text results across streamin
         assert.deepEqual(prepared.ngramTokens, savedTokens);
     } finally { Player.getAll = original; }
 });
+
+test('word-only snapshots keep word frequencies without building n-gram state', () => {
+    const snapshot = prepareSlopHistorySnapshot({
+        historySegments: ['Bright torch flickers.'],
+        npcNameStopwords: [...npcNames],
+        ngramEntries: rules,
+        includeNgrams: false
+    });
+    assert.equal(snapshot.wordTotal, 3);
+    assert.equal(snapshot.wordCounts.get('bright'), 1);
+    assert.deepEqual(snapshot.ngramTokens, []);
+    assert.equal(snapshot.ngramCounts.size, 0);
+    const draft = new LiveSlopDraftAccumulator({ npcNameStopwords: snapshot.npcNameStopwords, ngramEntries: rules, includeNgrams: false });
+    draft.update('bright torch');
+    assert.equal(draft.wordCounts.get('bright'), 1);
+    assert.deepEqual(draft.ngramTokens, []);
+    assert.equal(draft.ngramCounts.size, 0);
+});
+
+test('description regex matching counts the history and current field separately', async () => {
+    const runtime = nativeAnalyzerRuntime();
+    const base = await runtime.createSlopAnalysisSession({ includeNgrams: false });
+    const prepared = prepareSlopHistorySnapshot({
+        historySegments: ['bright'], npcNameStopwords: [], ngramEntries: [], includeNgrams: false
+    });
+    const liveDraft = new LiveSlopDraftAccumulator({ npcNameStopwords: new Set(), ngramEntries: [], includeNgrams: false });
+    const session = { ...base, preparedHistory: prepared, liveDraft };
+    const nextField = 'torch flickers';
+    liveDraft.update(nextField);
+    const matches = await runtime.analyzeSlopRegexesForText(prepared.historyText, {
+        session, currentText: nextField, separateCurrentText: true, includeZeroPpm: false, names: ['cross-boundary']
+    });
+    assert.deepEqual(Array.from(matches), []);
+    liveDraft.update('bright torch');
+    const localMatches = await runtime.analyzeSlopRegexesForText(prepared.historyText, {
+        session, currentText: 'bright torch', separateCurrentText: true, includeZeroPpm: false, names: ['cross-boundary']
+    });
+    assert.deepEqual(Array.from(localMatches), ['cross-boundary']);
+});

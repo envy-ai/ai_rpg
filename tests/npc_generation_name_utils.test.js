@@ -2,9 +2,36 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
+  buildRecentHostilePromptEntries,
   findSameLocationNpcByName,
   filterGeneratedNpcsAgainstSameLocationDuplicates
 } = require('../NpcGenerationNameUtils.js');
+
+test('recent hostile prompt entries keep the newest profile per name before applying the 30-name cap', () => {
+  const hostile = { isHostile: true, isNPC: true, race: 'Animal', class: 'Beast' };
+  const oldHostiles = Array.from({ length: 30 }, (_, index) => ({
+    ...hostile,
+    name: `Crawler${index}`,
+    createdAt: new Date(Date.UTC(2026, 0, index + 1)).toISOString()
+  }));
+  const npcs = [
+    ...oldHostiles,
+    { ...hostile, name: 'Shard Hound', currentLocation: 'old', createdAt: '2026-02-01' },
+    { ...hostile, name: 'Shard-Hound 1', currentLocation: 'new', class: 'Pursuer', createdAt: '2026-02-02', isDead: true },
+    { ...hostile, name: 'Shard-Hound 2', currentLocation: 'new' },
+    { ...hostile, name: 'Automaton 7', race: 'Construct', createdAt: '2026-02-03' },
+    { ...hostile, name: 'Civilian', isHostile: false, createdAt: '2026-02-04' },
+    { ...hostile, name: 'Player', isNPC: false, createdAt: '2026-02-05' }
+  ];
+  const entries = buildRecentHostilePromptEntries(npcs.values());
+  assert.equal(entries.length, 30);
+  assert.deepEqual(entries.slice(0, 3), [
+    { name: 'Automaton 7', race: 'Construct', class: 'Beast' },
+    { name: 'Shard-Hound', race: 'Animal', class: 'Pursuer' },
+    { name: 'Crawler29', race: 'Animal', class: 'Beast' }
+  ]);
+  assert.equal(entries.at(-1).name, 'Crawler2');
+});
 
 test('findSameLocationNpcByName only matches NPCs in the provided location', () => {
   const locationA = {

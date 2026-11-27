@@ -217,6 +217,15 @@ test('tiny-brain live deslop selects both draft checkpoints and the final struct
         messages: messagesFor('Analyze the second draft.'),
         isFinal: false
     }), null);
+    const debugCheckpoint = { debugTitle: 'Dialogue audit', debugLiveDeslop: true };
+    assert.equal(resolveTinyBrainLiveDeslopProseMode({
+        messages: messagesFor('Audit each line of dialogue.'),
+        checkpoint: debugCheckpoint
+    }), 'plain');
+    assert.equal(resolveTinyBrainLiveDeslopProseMode({
+        messages: messagesFor('Audit each line of dialogue.'),
+        checkpoint: { ...debugCheckpoint, debugLiveDeslop: false }
+    }), null);
     assert.equal(resolveTinyBrainLiveDeslopProseMode({
         messages: messagesFor('Write only the final refined ORIGIN portion.'),
         isFinal: false,

@@ -36,6 +36,10 @@ function readYamlObject(filePath, label, { allowMissing = false } = {}) {
     return parsed;
 }
 
+function loadDefaultConfig(baseDir = __dirname, { allowMissing = false } = {}) {
+    return readYamlObject(path.join(baseDir, 'config.default.yaml'), 'Default config', { allowMissing });
+}
+
 function parseYamlOverrideObject(rawYaml, label, { allowBlank = true } = {}) {
     if (rawYaml === null || rawYaml === undefined) {
         return allowBlank ? null : {};
@@ -68,8 +72,7 @@ function loadMergedConfig(baseDir, configOverridePath = null, {
         throw new Error('loadMergedConfig requires a non-empty baseDir.');
     }
 
-    const defaultConfigPath = path.join(baseDir, 'config.default.yaml');
-    const defaultConfig = readYamlObject(defaultConfigPath, 'Default config', { allowMissing });
+    const defaultConfig = loadDefaultConfig(baseDir, { allowMissing });
 
     const configPath = path.join(baseDir, 'config.yaml');
     const overrideConfig = readYamlObject(configPath, 'Runtime config', { allowMissing });
@@ -99,6 +102,7 @@ function loadMergedConfig(baseDir, configOverridePath = null, {
 }
 
 module.exports = {
+    loadDefaultConfig,
     loadMergedConfig,
     mergeDeep,
     parseYamlOverrideObject

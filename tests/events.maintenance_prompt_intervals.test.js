@@ -134,6 +134,25 @@ test('event-signaled quest checks force once, reuse existing results, and reset 
     }
 });
 
+test('event-signaled quest check forwards committed movement only for a true signal', async () => {
+    const originalRun = Events.runQuestChecks;
+    const counters = Events.getMaintenancePromptTurnCounters();
+    const calls = [];
+    try {
+        Events.runQuestChecks = async options => { calls.push(options); return '<quests/>'; };
+        const committedMovement = 'Bart moves to South Bridge.';
+        assert.equal(await Events.resolveEventSignaledQuestCheck({ eventResult: { structured: { parsed: { any_quest_objectives_completed: false } } }, committedMovement }), null);
+        assert.deepEqual(calls, []);
+        assert.equal(await Events.resolveEventSignaledQuestCheck({ eventResult: { structured: { parsed: { any_quest_objectives_completed: true } } }, committedMovement }), '<quests/>');
+        assert.deepEqual(calls, [{ bypassInterval: true, committedMovement }]);
+        await Events.resolveEventSignaledQuestCheck({ eventResult: { structured: { parsed: { any_quest_objectives_completed: true } } }, existingQuestResult: '<quests/>', committedMovement });
+        assert.equal(calls.length, 1, 'a result already checked this turn prevents duplicate checking');
+    } finally {
+        Events.runQuestChecks = originalRun;
+        Events.hydrateMaintenancePromptTurnCounters(counters);
+    }
+});
+
 test('maintenance prompt counters are wired into new-game reset and save/load metadata', () => {
     const apiSource = fs.readFileSync(require.resolve('../api.js'), 'utf8');
 

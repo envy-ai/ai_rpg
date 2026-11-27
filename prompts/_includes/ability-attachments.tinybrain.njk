@@ -4,7 +4,7 @@ Author each requested ability in order. Only its current description establishes
 Current ability {{ loop.index }} of {{ abilityAttachmentRequests.length }}: {{ ability.name }}
 {{ ability.facts }}
 {% if abilityAttachmentHasCatalogue %}
-Select only existing technique details needed for this ability's described capabilities. Lookup requests information, never grants it. Return <techniqueSelections><techniqueId>EXACT_LISTED_ID</techniqueId></techniqueSelections>, or <techniqueSelections/> when none are needed. List each selected catalogue technique ID once; omit actor/ability IDs, discipline names and mechanics.
+This checkpoint is catalogue lookup only. Selected IDs request details for this ability. Begin immediately with <techniqueSelections> containing only exact listed <techniqueId> children, or return <techniqueSelections/> when none are needed. Return one XML document. Omit reasoning, actor and ability IDs, discipline names, and attachment mechanics.
 
 {% llmparse('ability_attachment_selection', ability.index) %}
 {% endif %}

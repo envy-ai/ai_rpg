@@ -27,7 +27,7 @@ function parseXMLTemplate(rendered) {
     };
 }
 
-test('need-bar TinyBrain retries semantic parser failures only at characters phase with planning retained', { concurrency: false }, async () => {
+test('need-bar TinyBrain retries semantic parser failures only at changes phase with planning retained', { concurrency: false }, async () => {
     const previousConfig = Globals.config;
     const previousChatCompletion = LLMClient.chatCompletion;
     const previousLogPrompt = LLMClient.logPrompt;
@@ -96,10 +96,10 @@ test('need-bar TinyBrain retries semantic parser failures only at characters pha
         assert.match(planningPrompt, /Do not write XML yet/);
         assert.match(planningPrompt, /Markdown outline[\s\S]*\* Character name[\s\S]*\* Need bar:/);
         assert.match(planningPrompt, /If no need bars change, write exactly N\/A/);
-        assert.doesNotMatch(planningPrompt, /Characters phase:/);
-        assert.match(charactersPrompt, /Characters phase:/);
-        assert.match(charactersPrompt, /Output only one `<characters>/);
-        assert.match(charactersPrompt, /10 words or less/);
+        assert.doesNotMatch(planningPrompt, /Changes phase:/);
+        assert.match(charactersPrompt, /Changes phase:/);
+        assert.match(charactersPrompt, /Output only one `<needBarChanges>/);
+        assert.match(charactersPrompt, /10 words or fewer/);
         assert.equal(
             requests[1].some(message => message.role === 'assistant' && /loses a small amount/.test(message.content)),
             true
@@ -131,7 +131,7 @@ test('need-bar TinyBrain retries semantic parser failures only at characters pha
         assert.equal(retryFeedback.every(text => /failed validation/.test(text)), true);
         assert.match(retryFeedback[0], /unknown need-bar id "hunger"/i);
         assert.match(retryFeedback[1], /duplicate character "wanderer"/i);
-        assert.match(retryFeedback[2], /duplicate need bar "STAMINA"/i);
+        assert.match(retryFeedback[2], /characters/i);
         assert.match(retryFeedback[3], /changeDirection.*increase or decrease/i);
         assert.match(retryFeedback[4], /<change>.*small, medium, large/i);
         assert.match(retryFeedback[5], /unexpected(?: direct child)? <commentary>/i);

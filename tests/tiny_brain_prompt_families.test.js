@@ -293,7 +293,7 @@ test('tiny-brain player-action destination context checkpoint exposes no tools',
     );
     assert.match(
         apiSource,
-        /isDestinationContextCheckpoint\s*\? \[\]\s*:\s*\(isHiddenContestCheckpoint\s*\? tinyBrainPlayerActionHiddenContestTools\s*:\s*promptChatTools\)/
+        /\(isDestinationContextCheckpoint \|\| isNpcThoughtsCheckpoint\)\s*\? \[\]\s*:\s*\(isHiddenContestCheckpoint\s*\? tinyBrainPlayerActionHiddenContestTools\s*:\s*promptChatTools\)/
     );
     assert.match(
         apiSource,
@@ -352,12 +352,17 @@ test('shared prose audit retains yes/no and optional revision checkpoint contrac
     const { parseRevisionDecision, parsePlayerActionOptionalProse } = require('../TinyBrainPromptParsers.js');
     const env = createPromptEnv();
     const no = parseRevisionDecision('<revisionDecision><revise>no</revise></revisionDecision>').value;
-    const yes = parseRevisionDecision('<revisionDecision><revise>yes</revise><issues>Correct the count.</issues></revisionDecision>').value;
+    const corrections = '- Correct the count. Use the quantity in the result.\n- Keep the elapsed duration.';
+    const yes = parseRevisionDecision(`<revisionDecision><revise>yes</revise><issues>\n${corrections}\n</issues></revisionDecision>`).value;
     assert.equal(no.revise, false);
     assert.equal(yes.revise, true);
+    assert.equal(yes.issues, corrections);
     const initial = createTinyBrainRenderState();
     const audit = env.render('_includes/tinybrain-prose-audit.njk', { tinyBrainAuditFocus: 'Keep facts.', __tinyBrainState: initial });
     assert.match(audit, /<revisionDecision>/);
+    assert.match(audit, /one to five concrete corrections/);
+    assert.match(audit, /one to three sentences per bullet/);
+    assert.match(audit, /<issues>\n- [^\n]+\n\s*<\/issues>/);
     assert.equal(initial.checkpoints[0].parserName, 'revision_decision');
     for (const [decision, optional, expectedCount, parser] of [
         [no, false, 1, null], [yes, false, 2, 'player_action_required_prose'], [yes, true, 2, 'player_action_optional_prose'],

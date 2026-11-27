@@ -1,0 +1,10 @@
+Use the recent story as evidence and test the parent stage and the active substage separately. An ordinary quest's completion is evidence. The world-state exit conditions control main-quest progress.
+{% if not mainQuestFull.currentSubstage %}No substage is currently active. Use the parent stage and the overall storyline to judge progress.
+{% endif %}
+
+- Use ending-reached when the storyline actually concludes, including when the final parent stage's exit condition is met. The player may bring the main conflict to a genuine conclusion earlier.
+- Otherwise use stage-complete when the parent stage's exit condition is true. The player can reach that outcome early and bypass any remaining substages.
+- Otherwise use substage-complete when the current substage's exit condition is true by any route. The last substage shares the parent stage's exit condition, so its completion advances the parent stage or ends the storyline.
+- Otherwise use none. Leave both outcomes empty.
+
+Give a stageOutcome for stage-complete or ending-reached that summarizes what actually happened. Give a substageOutcome for substage-complete, or when stage-complete or ending-reached also fulfilled the active substage's own exit condition. Leave substageOutcome empty when the active substage was bypassed. Leave stageOutcome empty for substage-complete.

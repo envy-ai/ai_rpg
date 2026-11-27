@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const vm = require('node:vm');
 
 const api = require('../api.js');
 
@@ -65,4 +66,44 @@ test('image API docs describe entity image upload replacement', () => {
     assertIncludes(imageDocs, '## POST /api/images/upload');
     assertIncludes(imageDocs, "entityType: 'location'|'thing'|'item'|'scenery'|'npc'|'player'");
     assertIncludes(imageDocs, 'Supported upload MIME types are PNG, JPEG, WebP, and GIF');
+});
+
+test('family image upload preflights before saving and rejects stale family changes', async () => {
+    const start = apiSource.indexOf("        app.post('/api/images/upload'");
+    const end = apiSource.indexOf('        const GENERATED_IMAGE_FILE_EXTENSIONS', start);
+    assert.ok(start >= 0 && end > start);
+    const item = { id: 'fixture', thingType: 'item', rarity: 'uncommon', metadata: { itemFamilyId: 'family_1' }, toJSON() { return { id: this.id }; } };
+    let family = { id: 'family_1', rarity: 'uncommon', imageByRarity: { uncommon: 'image_old' }, revision: 1 };
+    let preflightError = null, saves = 0, assignments = [];
+    let onSave = () => {};
+    let handler;
+    const context = {
+        app: { post(_route, fn) { handler = fn; } },
+        resolveEntityImageUploadTarget: () => ({ entityType: 'thing', entity: item, responseKey: 'thing' }),
+        assertPlacedThingImageTarget: () => { if (preflightError) throw new Error(preflightError); },
+        getCanonicalFamilyForThing: () => family,
+        ItemCatalogue: { familyFingerprint: entry => String(entry.revision) },
+        saveUploadedEntityImage: async () => { saves++; onSave(); return { imageId: 'image_new', metadata: {} }; },
+        assignThingFamilyImage: (...args) => assignments.push(args),
+        pendingLocationImages: null
+    };
+    vm.createContext(context); vm.runInContext(apiSource.slice(start, end), context);
+    const invoke = async () => {
+        const result = { status: 200 };
+        await handler({ body: { entityType: 'thing', entityId: 'fixture', imageDataUrl: 'fixture' } },
+            { status(code) { result.status = code; return this; }, json(data) { result.body = data; return this; } });
+        return result;
+    };
+    preflightError = 'Item is not placed';
+    assert.equal((await invoke()).status, 400); assert.equal(saves, 0);
+    preflightError = null;
+    onSave = () => { family = { ...family, revision: 2 }; };
+    const stale = await invoke();
+    assert.equal(stale.status, 400); assert.match(stale.body.error, /family changed/i); assert.equal(assignments.length, 0);
+    onSave = () => {};
+    const success = await invoke();
+    assert.equal(success.status, 200);
+    assert.equal(assignments.length, 1);
+    assert.equal(assignments[0][0], item); assert.equal(assignments[0][1], 'image_new');
+    assert.equal(assignments[0][2].expectedImageId, 'image_old');
 });

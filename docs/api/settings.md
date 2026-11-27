@@ -13,7 +13,8 @@ This API manages reusable world profiles backed by `SettingInfo`. The `/settings
 - World description fields: `description`, `theme`, `genre`, `startingLocationType`, `magicLevel`, `techLevel`, `tone`, `difficulty`.
 - Prompt and style fields: `currencyName`, `currencyNamePlural`, `currencyValueNotes`, `writingStyleNotes`, `baseContextPreamble`, `characterGenInstructions`, `npcNamingGuidance`, `locationItemGenerationNotes`, final image-prompt prefixes (`imagePromptPrefixCharacter`, `imagePromptPrefixLocation`, `imagePromptPrefixItem`, `imagePromptPrefixScenery`), and per-world image-prompt-writer instructions (`imagePromptInstructionsCharacter`, `imagePromptInstructionsLocation`, `imagePromptInstructionsItem`, `imagePromptInstructionsScenery`).
 - New-game defaults: `playerStartingLevel`, `defaultStartingCurrency`, `defaultPlayerName`, `defaultPlayerDescription`, `defaultStartingLocation`, `defaultStartMonth`, `defaultStartDay`, `defaultStartTime`, `defaultExistingSkills`, `availableClasses`, `availableRaces`.
-- Hide/perception mechanics: `hidingAttribute`, `hidingSkill`, `perceptionAttribute`, `perceptionSkill`.
+- Technique categories: `techniqueDisciplines`, an array of `{ name, description, publicAccess? }` or `null`.
+- Mechanics: `levelUpRestoresHealth` (boolean, default `true`), `hidingAttribute`, `hidingSkill`, `perceptionAttribute`, `perceptionSkill`.
 - Setting-scoped factions: `defaultFactionCount`, `defaultFactions`.
 - Prompt controls: `calendarDefinition`, `unifiedTonalScale`, `customSlopWords`, `modSettings`.
 - Image workflows: `imageGenerationSettings` and `imageEditSettings` are JSON objects in the API body; `useGlobalImageGenerationSettings` and `useGlobalImageEditSettings` are booleans. The World Profiles form converts its hidden workflow JSON and checkbox values to these types before create/update.
@@ -26,6 +27,7 @@ Field normalization:
 - `playerStartingLevel` is stored as at least `1`; `defaultStartingCurrency` is stored as at least `0`.
 - `defaultStartMonth` and `defaultStartDay` must be positive integers. `defaultStartTime` must be an integer from `0` through `23`. Missing legacy values default to `1`, `1`, and `9`, respectively.
 - `defaultFactionCount` is `null` or a non-negative integer. `defaultFactions` is an array of faction drafts with unique ids/names; each draft has a numeric integer `violenceLevel` from `1` through `5` (legacy default `1`), and relation targets must reference another draft id and use `allied`, `neutral`, `hostile`, or `rival`.
+- `techniqueDisciplines` requires a distinct normalized name and a description per entry. Each `publicAccess` defaults to false. Omit the list or use `null` to allow existing world disciplines for new techniques. An explicit array restricts new technique assignments to its entries plus public Miscellaneous. The game reserves the name Miscellaneous.
 - `calendarDefinition` is `null` or a calendar object normalized by `Globals.normalizeCalendarDefinition`: `yearName`, non-empty `months`, non-empty `weekdays`, optional `seasons`, and optional `holidays`. Season records persist distinct `vegetationDescription` and `interiorDescription` image-edit guidance.
 - `unifiedTonalScale` is an object keyed by merged `defs/unified_tonal_scale.yaml` axis ids. Entries are `{ level, comment? }`; `level` must be numeric. Prompt rendering accepts defined levels and generated half-step values such as `3.5`, and requires every axis when any tonal selection is used.
 - `customSlopWords` stores extra slop entries. Single-token entries are checked as words; multi-token entries are checked as ngrams.
@@ -89,7 +91,7 @@ Notes:
 - `npcNamingGuidance` uses a text-only `<npcNamingGuidance>` XML field. Existing nonblank input is preserved through autofill merge; blank input may receive generated naming conventions.
 - `locationItemGenerationNotes` uses a text-only `<locationItemGenerationNotes>` XML field. Existing nonblank input is preserved through autofill merge; blank input may receive generated location item/scenery guidance.
 - The prompt includes `hidingAttribute`, `hidingSkill`, `perceptionAttribute`, and `perceptionSkill`. Attribute options come from merged `defs/attributes.yaml`; skill choices come from submitted `defaultExistingSkills`.
-- `calendarDefinition`, `unifiedTonalScale`, and `defaultFactions` are accepted in the submitted setting and preserved through merge behavior. The setting autofill prompt does not synthesize those drafts.
+- `calendarDefinition`, `unifiedTonalScale`, `defaultFactions`, and `techniqueDisciplines` are accepted in the submitted setting and preserved through merge behavior. The setting autofill prompt does not synthesize those drafts.
 - `customSlopWords` round-trips through XML as `<customSlopWords><word>...</word></customSlopWords>`.
 - Prompts are logged with metadata label `setting_autofill`.
 
@@ -129,7 +131,7 @@ Response:
 Notes:
 - Renaming creates a separate setting with a new id and leaves the original in memory.
 - `id`, `createdAt`, and `lastUpdated` in the body are ignored.
-- `calendarDefinition`, `unifiedTonalScale`, `modSettings`, and default start date/time validation errors propagate as `400`.
+- `calendarDefinition`, `unifiedTonalScale`, `modSettings`, `techniqueDisciplines`, and default start date/time validation errors propagate as `400`.
 - Other setter validation errors inside `SettingInfo.update(...)` are warning-logged by the model; the old value remains and the route can still return `200`.
 
 ## DELETE /api/settings/:id
@@ -216,10 +218,12 @@ Apply a setting as the active world profile.
 Response:
 - 200: `{ success: true, setting: SettingInfo, message, promptVariables }`
 - 404: `{ success: false, error }`
-- 500: `{ success: false, error }`
+- 409: Runtime replacement or active gameplay is still settling.
+- 500: `{ success: false, error, stack }`
 
 Notes:
 - Applying updates the route-local `currentSetting`, `app.locals.currentSetting`, `app.locals.promptVariables`, Nunjucks globals, and `global.currentSetting`.
+- In a loaded game, applying updates the automatic technique category list under the gameplay mutation gate. Existing catalogue definitions and memberships stay available.
 
 ## POST /api/settings/factions/fill-missing
 

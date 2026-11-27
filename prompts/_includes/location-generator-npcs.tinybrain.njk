@@ -10,6 +10,7 @@ The location proposal has already been accepted. Use these prior task facts when
 {% for plannedNpc in locationNpcPlan %}
 Expand only planned {{ plannedNpc.kind }} {{ loop.index }} of {{ locationNpcPlan.length }}: {{ plannedNpc.name }}. Approved brief description: {{ plannedNpc.description }}. Approved quantity: {{ plannedNpc.quantity }}.
 The server already knows the name, kind, quantity, description, and memory owner from the accepted roster. Do not repeat those known fields. Supply only the remaining profile fields, including a distinct shortDescription, and up to three short first-person memories of recent significant events. Keep the approved concept and location fit. Use only exact existing canonical technique IDs from the supplied catalogue in <startingTechniques>; a discipline name, skill name or technique display name is not a technique ID. If no suitable IDs are listed, omit <startingTechniques> or leave it empty; separate initial authoring can create new techniques later.
+{% if plannedNpc.kind == 'hostile' %}Choose attribute strengths and weaknesses that fit this hostile's approved creature type and combat role. Across different hostile types, vary which attributes are strongest and weakest.{% endif %}
 Return exactly one complete <response> XML block for this character alone. Do not repeat the roster, generate another character, or use a code fence. The XML must match the named schema:
 <response>
 {% if plannedNpc.kind == 'hostile' %}<hostiles><hostile>{% else %}<npcs><npc>{% endif %}

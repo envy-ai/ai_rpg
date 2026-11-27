@@ -34,6 +34,10 @@ the test reports a skip when those external prerequisites are absent.
 
 Every XML tag creates a hard n-gram boundary. The extraction therefore also returns individual `ngramSegments`; configured and repeated n-grams are matched inside each segment rather than over a flattened token stream. History indexing applies the same XML splitting and hidden-content exclusion. The completed-response deslop pass reuses `sanitizeLiveSlopText(...)` through its shared history-segment sanitizer, so live and post-generation frequency counts cannot disagree because a stored `<hidden>` note was included by only one path.
 
+### Entity descriptions
+
+Generated entity descriptions use the same live word and regex rules, including their configured frequency thresholds. The description mode skips both configured n-grams and matching phrases against earlier prose. It covers full and short descriptions on ordinary and TinyBrain XML generation paths. The request's schema or generation contract selects the emitted fields. Each description is checked separately, including its CDATA text, so regex matches and correction rewinds stay within that field. Ordinary story prose keeps its existing rule set.
+
 `extractStableLiveProse(response)` removes the final unfinished alphanumeric word from an open prose tag. This delays inspection until a word boundary, preventing a subword prefix such as `delve` from being rejected before a later token completes a different word. A closed prose tag is considered stable through its final character.
 
 `extractLivePlainProse(response)` and `extractStableLivePlainProse(response)` provide the same source mapping, hidden-content exclusion, partial-word delay, and XML hard boundaries for unwrapped first- and second-draft checkpoints. In plain mode all visible text outside XML tags is prose. The transport marks the final token of a completed response so the checker also inspects a draft that ends directly on an alphanumeric word without trailing punctuation or whitespace.

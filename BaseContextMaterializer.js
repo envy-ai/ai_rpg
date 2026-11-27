@@ -64,7 +64,7 @@ class BaseContextMaterializer {
             throw new TypeError('Native task context refresh must return a synchronous context object.');
         }
         return { ...taskContext, frozenBaseContext: owner.compose(),
-            [SOURCE]: { options, context: taskContext } };
+            [SOURCE]: { options, context: taskContext, itemFamilySummaryOnly: snapshot.context.itemFamilySummaryOnly === true } };
     }
 
     selectFrozen(candidate, promptType, systemPrefix) {

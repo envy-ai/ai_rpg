@@ -193,7 +193,7 @@ Faction Information:
 </factions>
 {% endif %}
 
-<task>Above is a list of RPG {{ itemTypePluralLabel }} along with relevant context about the setting, region, and location they belong to. For each {{ itemTypeLabel }}, generate a concise short description consisting of 5-10 words that effectively captures its essence. Focus on highlighting the most distinctive features or characteristics that would make the most important essence of the {{ itemTypeLabel }} clear and understandable for an LLM.</task>
+<task>Above is a list of RPG {{ itemTypePluralLabel }} along with relevant context about the setting, region, and location they belong to. For each {{ itemTypeLabel }}, generate a concise short description consisting of 5-10 words that effectively captures its essence. Focus on highlighting the most distinctive features or characteristics that would make the most important essence of the {{ itemTypeLabel }} clear and understandable for an LLM.{% if itemType == 'npc' %} Summarize each NPC's enduring traits. Omit their current location, actions, and temporary state.{% endif %}</task>
 
 {% if itemType == 'location' %}
 Respond in XML format as follows:

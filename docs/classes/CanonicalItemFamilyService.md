@@ -25,6 +25,13 @@ the edit can revise its canonical rarity variant while keeping both IDs.
 Permanent changes to one member of a shared family still require a distinct
 authored family name. `prepareCanonicalUpdate` rematerializes level/rarity-only
 edits from their target tier, with scaled bonuses and effects for that tier.
+Direct edits resolve the submitted rarity to its configured key before checking
+the saved tiers. For example, submitting `Uncommon` on an `uncommon` item
+keeps its tier. An absent tier is rejected before the item or family is updated.
+When comparing a saved item with its family, omitted optional weight, price
+and properties can represent the same design as empty fields on a materialized
+copy. Numeric zero is an explicit value. The comparison preserves original
+item and family records, and still rejects conflicting mechanics.
 Unreviewed legacy items cannot acquire a family by editing their metadata.
 
 The service prepares plain records or detached Things. Callers own native

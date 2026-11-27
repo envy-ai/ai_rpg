@@ -1,0 +1,10 @@
+The game accepted this full-review scope. Review each listed first-review faction and each listed trigger. A first review may produce no activity. Leave all other saved triggers and their activity guidance alone, including unlisted siblings of a reviewed trigger.
+<acceptedReviewScope>
+  <firstReviewFactions>
+{% for factionRef in factionHousekeepingScope.firstReviewFactionIds %}    <factionRef>{{ factionRef | escape }}</factionRef>
+{% endfor %}  </firstReviewFactions>
+  <reviewedTriggers>
+{% for trigger in factionHousekeepingScope.triggers %}    <trigger><factionRef>{{ trigger.factionRef | escape }}</factionRef><triggerId>{{ trigger.triggerId | escape }}</triggerId><status>{{ trigger.status | escape }}</status>{% if trigger.standing %}<standing>true</standing>{% endif %}</trigger>
+{% endfor %}  </reviewedTriggers>
+</acceptedReviewScope>
+Use all supplied context to understand this scope, including the organization's existing commitments and any barriers to player awareness. A missed trigger can ground a distinct future opportunity after the loss. Treat the missed opportunity itself as unavailable.

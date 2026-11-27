@@ -212,11 +212,11 @@ test('uncompressed history labels each same-location turn once before the player
         summaries: { max_unsummarized_log_entries: 100, max_summarized_log_entries: 0 } };
     const build = loadBuildBasePromptContext({ chatHistory, config, sandbox: { gameLocations: new Map([['room', { id: 'room', name: 'Workshop' }]]) } });
     const result = build();
-    assert.equal((result.gameHistory.match(/\[location: Workshop\]/g) || []).length, 3);
+    assert.equal((result.gameHistory.match(/\[location: Workshop\]/g) || []).length, 2);
     assert.equal((result.recentGameHistory.match(/\[location: Workshop\]/g) || []).length, 2);
     assert.equal((result.fullGameHistory.match(/\[location: Workshop\]/g) || []).length, 4);
-    assert.match(result.gameHistory, /\[location: Workshop\][\s\S]*Action 1\.[\s\S]*Prose 1\.[\s\S]*\[location: Workshop\][\s\S]*Action 2\.[\s\S]*Prose 2\.[\s\S]*\[location: Workshop\][\s\S]*Action 3\./);
-    assert.match(result.recentGameHistory, /^\[location: Workshop\][\s\S]*Prose 3\.[\s\S]*Notice 3\.[\s\S]*\[location: Workshop\][\s\S]*Action 4\.[\s\S]*Prose 4\./);
+    assert.match(result.gameHistory, /\[location: Workshop\][\s\S]*Action 1\.[\s\S]*Prose 1\.[\s\S]*\[location: Workshop\][\s\S]*Action 2\.[\s\S]*Prose 2\./);
+    assert.match(result.recentGameHistory, /^\[location: Workshop\][\s\S]*Action 3\.[\s\S]*Prose 3\.[\s\S]*Notice 3\.[\s\S]*\[location: Workshop\][\s\S]*Action 4\.[\s\S]*Prose 4\./);
     assert.match(result.fullGameHistory, /Action 3\.[\s\S]*Prose 3\.[\s\S]*Notice 3\.[\s\S]*\[location: Workshop\][\s\S]*Action 4\./);
 });
 

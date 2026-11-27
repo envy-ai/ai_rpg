@@ -43,11 +43,11 @@ Equipment slots:
 {% include "_includes/generation-prompt-instructions.njk" %}
 
 {% if locationThingsPlanningOnly %}
-First plan a compact roster. Return exactly one <thingsPlan> root containing one <item> per planned portable item or scenery entry. Supply a canonical name, itemOrScenery kind, configured rarity, stack count and relative level; omit count for one and relativeLevel for zero. For each newly proposed portable item include a brief &lt;designIntent&gt; describing its form, purpose or distinguishing feature, without full mechanics. Propose suitable varied designs independently; the server later searches bounded candidates and may retain new designs. Do not generate portable-item descriptions or mechanics: the server resolves their canonical families after freezing absolute levels. Scenery may include a brief description hint. Portable family names may recur at different rarities or levels; use distinct scenery names so they cannot be confused with portable items.
+First plan a compact roster. Return exactly one <thingsPlan> root containing one <item> per planned portable item or scenery entry. Supply a canonical name, itemOrScenery kind and configured rarity. Omit count for a single unit. Use relativeLevel as an integer offset from the location's base level, from -10 through 10 inclusive. Omit relativeLevel for zero. For each newly proposed portable item include a brief &lt;designIntent&gt; describing its form, purpose or distinguishing feature, without full mechanics. Propose suitable varied designs independently; the server later searches bounded candidates and may retain new designs. Do not generate portable-item descriptions or mechanics: the server resolves their canonical families after freezing absolute levels. Scenery may include a brief description hint. Portable family names may recur at different rarities or levels; use distinct scenery names so they cannot be confused with portable items.
 
 {% include "_includes/item-proposal-novelty-guidance.njk" %}
 <thingsPlan>
-  <item><name>Canonical name</name><itemOrScenery>item</itemOrScenery><rarity>Configured rarity</rarity><designIntent>Brief intended form, use or distinguishing feature</designIntent><count>1</count><relativeLevel>0</relativeLevel></item>
+  <item><name>Canonical name</name><itemOrScenery>item</itemOrScenery><rarity>Configured rarity</rarity><designIntent>Brief intended form, use or distinguishing feature</designIntent></item>
 </thingsPlan>
 {% else %}
 <things>

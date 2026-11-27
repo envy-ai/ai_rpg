@@ -186,6 +186,7 @@ function loadBuildBasePromptContext({
         baseContextMemoryCache: { selections: new Map() },
         NATIVE_BASE_CONTEXT_BUILD: Symbol('native base capture'),
         createBaseContextProjection: require('../../BaseContextProjection.js').createBaseContextProjection,
+        isNarrativeFactionPlan: require('../../FactionHousekeepingState.js').isNarrativeFactionPlan,
         promptEnv: createPromptEnv(),
         chatHistory,
         factions: new Map(),
@@ -284,6 +285,10 @@ function loadBuildBasePromptContext({
         formatSceneStartWorldTimeLabel,
         partitionBaseContextHistoryBySceneCoverage: require('../../base_context_history.js')
             .partitionBaseContextHistoryBySceneCoverage,
+        isPublishedStoryProseEntry: require('../../base_context_history.js')
+            .isPublishedStoryProseEntry,
+        findStoryProseTailStartIndex: require('../../base_context_history.js')
+            .findStoryProseTailStartIndex,
         resolveBatchedRecentHistoryTurnCount: require('../../base_context_history.js')
             .resolveBatchedRecentHistoryTurnCount,
         resolveRecentHistoryBatchInterval: require('../../base_context_history.js')

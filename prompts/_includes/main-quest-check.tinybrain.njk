@@ -1,15 +1,17 @@
 {% include "_includes/main-quest-state.njk" %}
 {% if mainQuestFull.followHeroJourney %}{% set heroJourneyBeats = mainQuestFull.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
-<task>Review the recent story against the main quest state in a few steps.{% if mainQuestCheckReason == 'stage-quest-completed' %} The current stage's quest has just been completed.{% endif %}{% if mainQuestCheckSignal %} The event checker reported that the {% if mainQuestCheckSignal.kind == 'ending' %}storyline may have concluded{% else %}current stage's exitCondition may have been met{% endif %}: {% for item in mainQuestCheckSignal.evidence %}{{ item }} {% endfor %}Confirm this against the story.{% endif %}</task>
+<task>Review the recent story against the main quest state in a few steps.{% if mainQuestCheckReason == 'stage-quest-completed' %} The current {% if mainQuestFull.usesSubstages %}substage{% else %}stage{% endif %}'s quest has just been completed.{% endif %}{% if mainQuestCheckSignal %} The event checker reported that the {% if mainQuestCheckSignal.kind == 'ending' %}storyline may have concluded{% elif mainQuestFull.usesSubstages %}current stage or substage's exitCondition may have been met{% else %}current stage's exitCondition may have been met{% endif %}: {% for item in mainQuestCheckSignal.evidence %}{{ item }} {% endfor %}Confirm this against the story.{% endif %}</task>
 {% if mainQuestFull.followHeroJourney %}The current stage is beat {{ mainQuestFull.currentStageIndex + 1 }}, {{ mainQuestFull.stages[mainQuestFull.currentStageIndex].heroJourneyBeat.name }}. Keep the twelve numbered beat positions. Replanned future stages use the remaining beats in order, shaped by actual events and player choices; do not force the player to perform a literal beat action.
 {% endif %}
 
-Step 1. Is the current stage's exitCondition now true in the world, by any route? If the storyline has concluded (always the case when the final stage is done), the progress is ending-reached. Otherwise none. When progress is not none, summarise what actually happened.
+Step 1. {% if mainQuestFull.usesSubstages %}{% include "_includes/main-quest-check-progress.njk" %}{% else %}Is the current stage's exitCondition now true in the world, by any route? If the storyline has concluded (always the case when the final stage is done), the progress is ending-reached. Otherwise use stage-complete if the stage's exitCondition is true, or none if it is still unmet. When progress is not none, summarise what actually happened.
+{% endif %}
 Return XML only:
 <mainQuestProgress>
-  <progress>none|stage-complete|ending-reached</progress>
+  <progress>none|{% if mainQuestFull.usesSubstages %}substage-complete|{% endif %}stage-complete|ending-reached</progress>
   <stageOutcome></stageOutcome>
-</mainQuestProgress>
+{% if mainQuestFull.usesSubstages %}  <substageOutcome></substageOutcome>
+{% endif %}</mainQuestProgress>
 
 {% llmparse('main_quest_section', 'progress') as progress %}
 
@@ -23,11 +25,12 @@ Return XML only:
 {% llmparse('main_quest_section', 'updates') as updates %}
 
 {% if progress.progress != 'ending-reached' %}
+{% if not mainQuestFull.usesSubstages or mainQuestFull.currentStageIndex + 1 < mainQuestFull.stageCount %}
 Step 3. Has the player gone so far off the expected path that the later stages no longer fit? Answer yes or no.
 
 {% llmparse('yes_no') as needsReplan %}
 {% if needsReplan %}
-Rewrite every stage after the current one ({{ mainQuestFull.stageCount - mainQuestFull.currentStageIndex - 1 }} stages){% if mainQuestFull.followHeroJourney %}, one each for beats {{ mainQuestFull.currentStageIndex + 2 }} through 12 in the reference order{% endif %}, and optionally the 2 or 3 possible endings, consistent with established facts and actual outcomes.
+Rewrite every stage after the current one ({{ mainQuestFull.stageCount - mainQuestFull.currentStageIndex - 1 }} stages){% if mainQuestFull.followHeroJourney %}, one each for beats {{ mainQuestFull.currentStageIndex + 2 }} through 12 in the reference order{% endif %}, and optionally the 2 or 3 possible endings, consistent with established facts and actual outcomes.{% if mainQuestFull.usesSubstages %} Write broad parent stages only. Preserve the current stage and every earlier stage. Substage plans for future stages come later.{% endif %}
 Return XML only:
 <mainQuestReplan>
   <stages><stage><title></title><outline></outline><exitCondition></exitCondition></stage></stages>
@@ -36,14 +39,34 @@ Return XML only:
 
 {% llmparse('main_quest_section', 'replan') as replan %}
 {% endif %}
-{% else %}
-Step 3. Describe how the main quest ended: a planned ending id that matches what happened, or an empty id and a new description that fits what actually happened.
+{% endif %}
+{% if mainQuestFull.usesSubstages and mainQuestFull.currentSubstage and progress.progress != 'stage-complete' %}
+{% set remainingSubstages = mainQuestFull.stages[mainQuestFull.currentStageIndex].substages.length - mainQuestFull.currentSubstageNumber %}
+{% if remainingSubstages > 0 %}
+Does the recent story make the current parent stage's later substages unsuitable? Answer yes or no.
+
+{% llmparse('yes_no') as needsSubstageReplan %}
+{% if needsSubstageReplan %}
+Rewrite exactly {{ remainingSubstages }} substages after the current one. Preserve the parent stage's exit condition and all outlines, details, and outcomes up to and including the current substage. Use the recent story and established facts. Omit exitCondition on the final replacement substage, which shares the parent exit condition.
 Return XML only:
-<mainQuestEnding><endingId></endingId><description></description></mainQuestEnding>
+<mainQuestSubstageReplan>
+  <substages><substage><title></title><outline></outline><exitCondition></exitCondition></substage></substages>
+</mainQuestSubstageReplan>
+
+{% llmparse('main_quest_section', 'substageReplan') as substageReplan %}
+{% endif %}
+{% endif %}
+{% endif %}
+{% else %}
+Step 3. Describe how the main quest actually ended. Include a planned ending id only if it matches what happened. Otherwise leave the id empty.
+{% include "_includes/main-quest-ending-outcome.njk" %}
+Return XML only:
+<mainQuestEnding><endingId></endingId><description></description><outcome>success|failure</outcome></mainQuestEnding>
 
 {% llmparse('main_quest_section', 'ending') as ending %}
 {% endif %}
 
+{% if progress.progress != 'ending-reached' %}
 Step 4. Optionally update the opposition's pressure. Leave fields empty for no change.
 {% if mainQuestPressureEnabled %}For a new deadline, give a positive duration, describe the event, and use the exact name or ID of an existing location and its region from the world outline. Leave all four deadline fields empty to keep the current schedule.
 {% endif %}
@@ -54,5 +77,6 @@ Return XML only:
 {% endif %}</mainQuestPressure>
 
 {% llmparse('main_quest_section', 'pressure') as pressure %}
+{% endif %}
 
 {% llmresult('main_quest_check_result') %}

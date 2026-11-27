@@ -4,8 +4,27 @@ const ItemContextProjection = require('./ItemContextProjection.js');
 const { escapeXmlText } = require('./nunjucks_filters.js');
 const { extractTinyBrainXmlResponse } = require('./TinyBrainXmlResponse.js');
 const { parseTechniqueXmlValue } = require('./TechniqueXml.js');
+const { formatAutomaticPlayerMovementSummary } = require('./public/js/player-movement-summary.js');
 
 const MAX_FAMILIES = 10;
+
+function getExitTravelDestinationName(destinationLocation, destinationId) {
+    return destinationLocation.name || destinationLocation.stubMetadata?.blueprintDescription || destinationId;
+}
+
+function isAutomaticExitTravelAction({ action, travelMode, travelContext, currentPlayer, players }) {
+    if ((travelMode !== 'event' && travelMode !== 'direct') || travelContext?.isCurrentLocationExit !== true) {
+        return false;
+    }
+    // Authored actions can use the same exit metadata.
+    const { destinationLocation, exit } = travelContext;
+    const expectedAction = formatAutomaticPlayerMovementSummary({
+        currentPlayer: { name: currentPlayer.name, partyMembers: currentPlayer.getPartyMembers() },
+        destinationName: getExitTravelDestinationName(destinationLocation, exit.destination),
+        characters: players
+    });
+    return action === expectedAction;
+}
 
 function indexActionItemFamilies(context) {
     const families = new Map();
@@ -130,4 +149,5 @@ function renderActionItemDetails(context, families, selectedIds, remoteFamilies 
 }
 
 module.exports = { indexActionItemFamilies, validateItemFamilyIds, parseActionItemSelection,
-    indexRemoteActionItemFamilies, renderRemoteActionItemLines, buildActionItemSelectionTask, renderActionItemDetails };
+    indexRemoteActionItemFamilies, renderRemoteActionItemLines, buildActionItemSelectionTask, renderActionItemDetails,
+    getExitTravelDestinationName, isAutomaticExitTravelAction };

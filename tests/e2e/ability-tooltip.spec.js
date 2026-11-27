@@ -1529,6 +1529,35 @@ test('item effect edits preserve equipper duration and hidden metadata', async (
     expect(errors).toEqual([]);
 });
 
+test('item editor saves the main Count field as stack quantity', async ({ page }) => {
+    const saves = [];
+    const item = {
+        id: 'fixture-stack', name: 'Fixture Stack', thingType: 'item', level: 1, count: 3,
+        metadata: { count: 3, value: 1 }
+    };
+    const { errors } = await setup(page, { openPlayerChooser: false, apiHandler: ({ request, pathname, method }) => {
+        if (pathname !== '/api/things/fixture-stack') return null;
+        if (method === 'PUT') saves.push(request.postDataJSON());
+        return { body: { success: true, thing: { ...item, ...saves.at(-1) } } };
+    } });
+    await page.evaluate(item => window.showThingEditModal(item), item);
+    const modal = page.locator('#thingEditModal');
+    const count = modal.getByLabel('Count', { exact: true });
+    const metadataKeys = modal.locator('#thingEditMetadataList .thing-edit-metadata-key');
+    await expect(count).toBeVisible();
+    await expect(count).toHaveValue('3');
+    expect(await metadataKeys.evaluateAll(inputs => inputs.map(input => input.value))).toEqual(['value']);
+    await count.fill('1.5');
+    await modal.locator('form').evaluate(form => form.requestSubmit());
+    await expect(modal).toContainText('Count must be a whole number of 0 or greater.');
+    expect(saves).toEqual([]);
+
+    await count.fill('0');
+    await modal.locator('form').evaluate(form => form.requestSubmit());
+    await expect.poll(() => saves).toEqual([{ count: 0 }]);
+    expect(errors).toEqual([]);
+});
+
 test('Play calendar retains nested season drafts through tab changes and reorder', async ({ page }) => {
     const saves = [];
     const calendar = { yearName: 'Fixture Era', months: [{ name: 'Dawn', lengthDays: 30, seasonName: 'Spring' }], weekdays: ['Firstday'], seasons: [
@@ -1815,9 +1844,10 @@ test('Thing and NPC extension fields preserve typed values and remount owned row
     await expect(page.locator('#thingEditModField_listMod')).toHaveValue('[]');
     await expect(page.locator('#thingEditModField_objectMod')).toHaveValue('{}');
     await expect(page.locator('#thingEditModField_blankMod')).toHaveValue('');
+    await page.locator('#thingEditModField_countMod').fill('1');
     await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
     await expect.poll(() => saves.length).toBe(1);
-    expect(saves[0].payload).toMatchObject({ countMod: 0, flagMod: false, listMod: [], objectMod: {}, blankMod: null });
+    expect(saves[0].payload).toEqual({ countMod: 1 });
     await expect(page.locator('#thingEditModal')).toBeHidden();
     await page.evaluate(() => window.showThingEditModal({ id: 'typed-item', name: 'Typed Item', itemOrScenery: 'item', level: 1 }));
     await expect(page.locator('#thingEditModField_countMod')).toHaveValue('7');
@@ -2051,6 +2081,159 @@ test('failed lightbox action shows original error and restores focus to the acti
     expect(errors).toEqual([]);
 });
 
+test('Thing editor preserves unchanged metadata and submits rarity keys for changed selections', async ({ page }) => {
+    const saves = [];
+    const rarities = [{ key: 'common', label: 'Common' }, { key: 'uncommon', label: 'Uncommon' }, { key: 'rare', label: 'Rare' }];
+    const { errors } = await setup(page, { openPlayerChooser: false, rarityDefinitions: rarities, apiHandler: ({ request, pathname, method }) => {
+        if (pathname === '/api/things/rarity-fixture' && method === 'PUT') {
+            const payload = request.postDataJSON();
+            saves.push(payload);
+            return { body: { success: true, thing: { id: 'rarity-fixture', ...payload } } };
+        }
+        return null;
+    } });
+    const open = rarity => page.evaluate(value => window.showThingEditModal({ id: 'rarity-fixture', name: 'Fixture Lantern', description: 'A lantern.', thingType: 'item', rarity: value, level: 1,
+        metadata: { weight: null, attributeBonuses: [{ attribute: 'constitution', bonus: 3 }], unscaledAttributeBonuses: [{ attribute: 'constitution', bonus: 1 }] },
+        attributeBonuses: [{ attribute: 'constitution', bonus: 3 }], unscaledAttributeBonuses: [{ attribute: 'constitution', bonus: 1 }] }), rarity);
+    await open('uncommon');
+    const raritySelect = page.locator('#thingEditRarity');
+    await expect(raritySelect).toHaveValue('uncommon');
+    await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
+    await expect.poll(() => saves.length).toBe(1);
+    expect(saves[0]).toEqual({});
+    await expect(page.locator('#thingEditModal')).toBeHidden();
+    await open('Uncommon');
+    await expect(raritySelect).toHaveValue('uncommon');
+    await raritySelect.selectOption('rare');
+    await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
+    await expect.poll(() => saves.length).toBe(2);
+    expect(saves[1].rarity).toBe('rare');
+    expect(errors).toEqual([]);
+});
+
+test('full Thing editor save passes the native family update with unset weight and bonuses', async ({ page }) => {
+    const Thing = require('../../Thing.js');
+    const Globals = require('../../Globals.js');
+    const ItemCatalogue = require('../../ItemCatalogue.js');
+    const CanonicalItemFamilyService = require('../../CanonicalItemFamilyService.js');
+    const { routeFor } = require('../helpers/canonicalThingEditFixture.js');
+    const oldConfig = Globals.config;
+    Globals.config = { formulas: { items: { value: 'base_price * (5 + level) / (5 + base_level)' } } };
+    Thing.clear(); ItemCatalogue.clear();
+    try {
+        const raw = [{ attribute: 'constitution', bonus: 1 }];
+        const effects = [
+            { name: 'Target A', description: 'First target effect.', duration: 5, applyToTarget: true },
+            { name: 'Target B', description: 'Second target effect.', duration: 10, applyToTarget: true },
+            { name: 'Equip A', description: 'First equip effect.', duration: -1, applyToEquipper: true },
+            { name: 'Equip B', description: 'Second equip effect.', duration: -1, applyToEquipper: true }
+        ];
+        const [family] = ItemCatalogue.commitFamilies([{ name: 'Editor Fixture', minimumRarity: 'uncommon', maximumRarity: 'uncommon', rarities: ['uncommon'], variants: [
+            { name: 'Editor Fixture', rarity: 'uncommon', itemOrScenery: 'item', description: 'A useful item.', weight: null, unscaledAttributeBonuses: raw, causeStatusEffects: effects }
+        ] }]);
+        const data = CanonicalItemFamilyService.materialize({ family, rarity: 'uncommon', absoluteLevel: 1,
+            instance: { id: 'full-editor-fixture', count: 1, metadata: { ownerId: 'player' } }, scaleBonuses: bonuses => bonuses });
+        const thing = Thing.fromJSON(data);
+        const originalEffects = thing.toJSON().causeStatusEffects;
+        const nativePut = routeFor(new Map([[thing.id, thing]]));
+        const saves = [];
+        const { errors } = await setup(page, { openPlayerChooser: false,
+            rarityDefinitions: [{ key: 'uncommon', label: 'Uncommon' }],
+            apiHandler: async ({ request, pathname, method }) => {
+                if (pathname !== '/api/things/full-editor-fixture' || method !== 'PUT') return null;
+                const payload = request.postDataJSON();
+                const result = await nativePut(thing.id, payload);
+                saves.push({ payload, result });
+                return { status: result.status, body: result.body };
+            } });
+        await page.evaluate(item => window.showThingEditModal(item), thing.toJSON());
+        await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
+        await expect.poll(() => saves.length).toBe(1);
+        expect(saves[0].result.status, saves[0].result.body.error).toBe(200);
+        expect(thing.metadata.weight).toBeNull();
+        expect(thing.unscaledAttributeBonuses).toEqual(raw);
+        expect(thing.toJSON().causeStatusEffects).toEqual(originalEffects);
+        expect(thing.metadata.itemFamilyId).toBe(family.id);
+        await expect(page.locator('#thingEditModal')).toBeHidden();
+        await page.evaluate(item => window.showThingEditModal(item), thing.toJSON());
+        await page.locator('#thingEditCauseStatusEffectDescription').fill('Edited first target effect.');
+        await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
+        await expect.poll(() => saves.length).toBe(2);
+        expect(saves[1].result.status, saves[1].result.body.error).toBe(200);
+        const updatedEffects = thing.toJSON().causeStatusEffects;
+        expect(updatedEffects).toHaveLength(4);
+        expect(updatedEffects.find(effect => effect.name === 'Target A').description).toBe('Edited first target effect.');
+        for (const name of ['Target B', 'Equip A', 'Equip B']) {
+            expect(updatedEffects.find(effect => effect.name === name)).toEqual(originalEffects.find(effect => effect.name === name));
+        }
+        expect(errors).toEqual([]);
+    } finally {
+        Thing.clear(); ItemCatalogue.clear(); Globals.config = oldConfig;
+    }
+});
+
+test('full Thing editor preserves a mixed-case slot on an unrelated multi-unit edit', async ({ page }) => {
+    const Thing = require('../../Thing.js');
+    const Globals = require('../../Globals.js');
+    const ItemCatalogue = require('../../ItemCatalogue.js');
+    const CanonicalItemFamilyService = require('../../CanonicalItemFamilyService.js');
+    const { routeFor } = require('../helpers/canonicalThingEditFixture.js');
+    const oldConfig = Globals.config;
+    Globals.config = { formulas: { items: { value: 'base_price * (5 + level) / (5 + base_level)' } } };
+    Thing.clear(); ItemCatalogue.clear();
+    try {
+        const [family] = ItemCatalogue.commitFamilies([{ name: 'Cased Gloves', minimumRarity: 'uncommon', maximumRarity: 'uncommon', rarities: ['uncommon'], variants: [
+            { name: 'Cased Gloves', rarity: 'uncommon', itemOrScenery: 'item', description: 'A pair of gloves.', slot: 'Hands', unscaledAttributeBonuses: [] }
+        ] }]);
+        const data = CanonicalItemFamilyService.materialize({ family, rarity: 'uncommon', absoluteLevel: 1,
+            instance: { id: 'cased-gloves', count: 2, metadata: { ownerId: 'player' } }, scaleBonuses: bonuses => bonuses });
+        const thing = Thing.fromJSON(data), nativePut = routeFor(new Map([[thing.id, thing]]));
+        const saves = [];
+        const { errors } = await setup(page, { openPlayerChooser: false,
+            rarityDefinitions: [{ key: 'uncommon', label: 'Uncommon' }],
+            apiHandler: async ({ request, pathname, method }) => {
+                if (pathname !== '/api/things/cased-gloves' || method !== 'PUT') return null;
+                const payload = request.postDataJSON(), result = await nativePut(thing.id, payload);
+                saves.push({ payload, result });
+                return { status: result.status, body: result.body };
+            } });
+        await page.evaluate(item => window.showThingEditModal(item), thing.toJSON());
+        await page.locator('#thingEditImagePrompt').fill('A different visual prompt');
+        await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
+        await expect.poll(() => saves.length).toBe(1);
+        expect(saves[0].result.status, saves[0].result.body.error).toBe(200);
+        expect(saves[0].payload).not.toHaveProperty('slot');
+        expect(thing.slot).toBe('Hands');
+        expect(thing.count).toBe(2);
+        expect(thing.imagePrompt).toBe('A different visual prompt');
+        expect(errors).toEqual([]);
+    } finally {
+        Thing.clear(); ItemCatalogue.clear(); Globals.config = oldConfig;
+    }
+});
+
+test('Thing editor sends intentional ammo and charge changes independently', async ({ page }) => {
+    const saves = [];
+    const { errors } = await setup(page, { openPlayerChooser: false, apiHandler: ({ request, pathname, method }) => {
+        if (pathname !== '/api/things/charge-edit' || method !== 'PUT') return null;
+        const payload = request.postDataJSON(); saves.push(payload);
+        return { body: { success: true, thing: { id: 'charge-edit', name: 'Fixture', ...payload } } };
+    } });
+    await page.evaluate(() => window.showThingEditModal({ id: 'charge-edit', name: 'Fixture', description: 'A cartridge.', thingType: 'item', level: 1, ammoType: 'old' }));
+    await page.locator('#thingEditAmmoType').fill('new');
+    await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
+    await expect.poll(() => saves.length).toBe(1);
+    expect(saves[0]).toEqual({ ammoType: 'new' });
+    await expect(page.locator('#thingEditModal')).toBeHidden();
+    await page.evaluate(() => window.showThingEditModal({ id: 'charge-edit', name: 'Fixture', description: 'A battery.', thingType: 'item', level: 1,
+        chargePool: { mode: 'continuous', amount: 3, capacity: 10, unit: 'charge', initialAmount: 5 } }));
+    await page.locator('#thingEditChargeAmount').fill('4');
+    await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
+    await expect.poll(() => saves.length).toBe(2);
+    expect(saves[1]).toEqual({ chargePool: { mode: 'continuous', amount: 4, capacity: 10, unit: 'charge', initialAmount: 5 } });
+    expect(errors).toEqual([]);
+});
+
 test('Thing editor retains unavailable saved module type and slot identifiers on unrelated edits', async ({ page }) => {
     const saves = [];
     const { errors } = await setup(page, { openPlayerChooser: false, apiHandler: ({ request, pathname, method }) => {
@@ -2070,7 +2253,7 @@ test('Thing editor retains unavailable saved module type and slot identifiers on
     await expect(type.locator('option:checked')).toContainText('(unavailable)');
     await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
     await expect.poll(() => saves.length).toBe(1);
-    expect(saves[0].payload.moduleType).toBe('retired-type');
+    expect(saves[0].payload).not.toHaveProperty('moduleType');
     await expect(page.locator('#thingEditModal')).toBeHidden();
     await page.evaluate(() => window.showThingEditModal({ id: 'module-slot', name: 'Old equipment', itemOrScenery: 'item', level: 1, slot: 'weapon', moduleSlots: [{ type: 'retired-slot' }] }));
     const slot = page.locator('.thing-edit-module-slot-type');
@@ -2078,7 +2261,7 @@ test('Thing editor retains unavailable saved module type and slot identifiers on
     await expect(slot.locator('option:checked')).toContainText('(unavailable)');
     await page.locator('#thingEditForm').evaluate(form => form.requestSubmit());
     await expect.poll(() => saves.length).toBe(2);
-    expect(saves[1].payload.moduleSlots).toEqual([{ type: 'retired-slot' }]);
+    expect(saves[1].payload).not.toHaveProperty('moduleSlots');
     expect(errors).toEqual([]);
 });
 

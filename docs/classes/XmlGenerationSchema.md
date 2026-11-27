@@ -24,6 +24,22 @@ both permit zero or more. False restores the default flag behavior. Schema-only
 bare `optional`/`multiple` flags are shorthand for true; generated output is never
 repaired by that shorthand parser. Elements named optional/multiple remain legal.
 Leaf text describes the value, not a value to copy or a type/enum validator.
+
+A container can require extra children when one of its scalar children has a
+particular value. For example, the technique recipe and component schemas use
+`<requires when="kind" equals="buff debuff" children="statusModifierKind statusName statusDescription"/>`.
+This declaration belongs in the schema file. When the model closes `<kind>`
+with either listed value, the guard checks those three fields before allowing
+that particular parent to close. Fields already supplied in the same parent
+count toward the requirement. When structural correction supplies an opening
+tag, the model still supplies its value.
+
+`when` names a singleton text-only sibling. `equals` is a space-separated
+list of case-sensitive values, and `children` lists the fields required for a
+match. The guard compares the selector's trimmed XML text. Matching rules
+combine, and recovery opens missing fields in schema declaration order. Full
+references inherit these rules. A `partial="true"` reference makes the direct
+fields optional, including those named by a rule at that level.
 `text="true"` explicitly permits text as well as declared child elements, for existing scalar-or-object contracts such as numeric/formula amounts and text-or-list concepts. Child cardinality still applies, so scalar alternatives declare their object children optional; the final typed parser rejects invalid mixed values. Other containers cannot also declare leaf text.
 
 `markup="true"` explicitly declares a rich-text payload with unrestricted balanced nested tag names. It cannot declare competing schema children. This preserves existing location-description HTML and slop-remover hidden tags. Only descendants inside that payload escape child-name/cardinality checking; matching closes, CDATA recursion and the outer schema remain guarded. This is not a document-wide wildcard. Unknown metadata, duplicate child

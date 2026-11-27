@@ -4,6 +4,14 @@ const path = require('node:path');
 const nunjucks = require('nunjucks');
 const ROOT = path.resolve(__dirname, '../..');
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${process.env.PLAYWRIGHT_PORT || 4173}`;
+const reasoningDebugEntry = {
+    id: 'dialogue-audit-row',
+    role: 'system',
+    type: 'llm-reasoning-debug',
+    summaryTitle: 'Dialogue audit',
+    content: '- **Mara** says "Wait here."\n  - ✅ Fits her perspective.\n\n<span>Literal markup</span>',
+    timestamp: '2026-10-26T12:00:00.000Z'
+};
 
 const progressEntry = (progressFraction, extra = {}) => ({
     id: 'stable-progress-entry',
@@ -18,13 +26,19 @@ const progressEntry = (progressFraction, extra = {}) => ({
 
 test.describe('chat and prompt progress DOM state', () => {
     test.beforeEach(async ({ page }, testInfo) => {
-        if (testInfo.title === 'special player entries render original prefixes, type labels, and themed surfaces') {
+        const isReasoningDebugTest = testInfo.title === 'reasoning debug history is collapsed and independently filterable';
+        const isCheckRoundingTest = testInfo.title === 'check breakdowns round fractional values to one decimal';
+        if (isReasoningDebugTest || isCheckRoundingTest || testInfo.title === 'special player entries render original prefixes, type labels, and themed surfaces') {
             const env = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(ROOT, 'views')), { autoescape: true });
             await page.route('**/*', async route => {
                 const url = new URL(route.request().url()), pathname = decodeURIComponent(url.pathname);
                 if (url.origin !== new URL(BASE_URL).origin) return route.abort();
                 if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: env.render('index.njk', { title: 'Chat fixture', currentPage: 'chat', characterPortraitWidth: 3, characterPortraitHeight: 4, clientMessageHistory: { maxMessages: 100, pruneTo: 80 }, currentSetting: {}, gameLoaded: true, availableSkills: [], thingImageBadges: [], thingContextActions: [], thingEditFields: [], playerEditFields: [], rarityDefinitions: [], needBarDefinitions: [], pointPoolFormulas: {} }) });
-                if (pathname.startsWith('/api/')) return route.fulfill({ json: pathname === '/api/chat/history' ? { success: true, history: [] } : { success: true } });
+                if (pathname.startsWith('/api/')) {
+                    return route.fulfill({ json: pathname === '/api/chat/history'
+                        ? { history: isReasoningDebugTest ? [reasoningDebugEntry] : [] }
+                        : { success: true } });
+                }
                 const root = pathname.startsWith('/assets/') ? path.join(ROOT, 'assets') : path.join(ROOT, 'public');
                 const relative = pathname.startsWith('/assets/') ? pathname.slice('/assets'.length) : pathname;
                 const file = path.resolve(root, `.${relative}`);
@@ -34,6 +48,102 @@ test.describe('chat and prompt progress DOM state', () => {
         }
         await page.goto('/', { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => window.AIRPG_CHAT?.chatLog && window.AIRPG_CHAT?.renderPromptProgress);
+    });
+
+    test('reasoning debug history is collapsed and independently filterable', async ({ page }) => {
+        const row = page.locator('#chatLog [data-entry-id="dialogue-audit-row"]');
+        const details = row.locator('details');
+        const summary = row.locator('summary');
+        await expect(summary).toHaveText('Dialogue audit');
+        await expect(details).not.toHaveAttribute('open');
+        await expect(row.getByText('✅ Fits her perspective.')).toBeHidden();
+
+        await summary.focus();
+        await page.keyboard.press('Enter');
+        await expect(details).toHaveAttribute('open');
+        await expect(row.locator('li li')).toHaveText('✅ Fits her perspective.');
+        await expect(row.getByText('<span>Literal markup</span>')).toBeVisible();
+        await expect(row).toHaveClass(/llm-reasoning-debug-message/);
+        await row.screenshot({ path: 'tmp/llm-reasoning-debug-bubble.png' });
+
+        await page.locator('#chatBubbleFilterToggle').click();
+        const checkbox = page.getByRole('checkbox', { name: 'LLM Reasoning Debug' });
+        await checkbox.uncheck();
+        await expect(row).toBeHidden();
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await expect(row).toHaveCount(1);
+        await expect(row).toBeHidden();
+        await page.locator('#chatBubbleFilterToggle').click();
+        await checkbox.check();
+        await expect(summary).toBeVisible();
+        await expect(details).not.toHaveAttribute('open');
+
+        const included = await page.evaluate(
+            entry => window.AIRPG_CHAT.isModelBoundChatRequestMessage(entry),
+            reasoningDebugEntry
+        );
+        expect(included).toBe(false);
+    });
+
+    test('check breakdowns round fractional values to one decimal', async ({ page }) => {
+        await page.evaluate(async () => {
+            const chat = window.AIRPG_CHAT;
+            await chat.refreshChatHistory();
+            chat.serverHistory = [{
+                id: 'fractional-checks',
+                role: 'system',
+                type: 'check-results',
+                checkResults: [{
+                    id: 'opposed-check',
+                    kind: 'opposed-skill',
+                    status: 'completed',
+                    summary: 'Contested lock',
+                    skillCheck: {
+                        skill: 'Lockpicking',
+                        label: 'failure',
+                        margin: -1.149999999999998,
+                        difficulty: { dc: 13.999999999999998 },
+                        opponent: { name: 'Mara', skill: 'Security' },
+                        roll: {
+                            die: 10, skillValue: 1.25, circumstanceModifier: -0.16, total: 11.09,
+                            opponentDie: 11, opponentSkillValue: 1.24, opponentTotal: 12.24
+                        }
+                    }
+                }, {
+                    id: 'area-check',
+                    kind: 'area-attack',
+                    status: 'completed',
+                    summary: 'Area attack',
+                    areaAttackSummary: {
+                        sharedRoll: { die: 12, total: 14.28 },
+                        results: [{
+                            target: 'Mara', hit: true, damageApplied: 2.67, remainingHealthPercent: 80.218,
+                            attackSummary: {
+                                hit: true, hitDegree: 1.15,
+                                damage: { total: 2.67, multiplier: 0.75 },
+                                target: { startingHealth: 13.877, remainingHealth: 11.207 }
+                            }
+                        }]
+                    }
+                }]
+            }];
+            chat.renderChatHistory();
+        });
+        const skill = page.locator('[data-disclosure-key="check:opposed-check"]');
+        await skill.locator('summary').click();
+        await expect(skill).toContainText('d20 10 → Skill +1.3 → Circumstances -0.2 → Total 11.1');
+        await expect(skill).toContainText('DC 14.0');
+        await expect(skill).toContainText('Total 12.2');
+        await expect(skill).toContainText('margin -1.1');
+
+        const area = page.locator('[data-disclosure-key="check:area-check"]');
+        await area.locator('summary').click();
+        await expect(area).toContainText('d20 12 → Total 14.3');
+        await expect(area).toContainText('Damage 2.7');
+        await expect(area).toContainText('Remaining 80.2%');
+        await expect(area).toContainText('degree +1.2');
+        await expect(area).toContainText('Multiplier ×0.8');
+        await expect(area).toContainText('Start 13.9 • End 11.2');
     });
 
     test('real check and tool disclosures survive unchanged history, progress ticks, and changed bodies', async ({ page }) => {

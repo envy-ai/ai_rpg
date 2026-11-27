@@ -11,9 +11,9 @@ const stageXml = n => Array.from({ length: n }, (_, index) =>
     `<stage><title>S${index + 1}</title><outline>O${index + 1}</outline><exitCondition>E${index + 1}</exitCondition></stage>`).join('');
 const detail = tag => `<${tag}><objective>Do stage work.</objective><hiddenDirection>Secret.</hiddenDirection><hooks><hook>A hook.</hook></hooks></${tag}>`;
 
-function harness({ config = {}, responses = {}, beforePrompt = async () => {}, createQuestOperation = work => work(), beforeStageProse = () => {}, assertCurrent = () => {}, withContextUpdates = undefined, prepareCompletedTurnContext = undefined, getTurnToken = undefined } = {}) {
+function harness({ config = {}, responses = {}, beforePrompt = async () => {}, createQuestOperation = work => work(), beforeStageProse = () => {}, assertCurrent = () => {}, withContextUpdates = undefined, prepareCompletedTurnContext = undefined, getTurnToken = undefined, removeQuestOperation = (id, quests) => quests.delete(id), createEndingOperation = async work => work(), completeEndingOperation = async quest => { quest.completed = true; } } = {}) {
     const quests = new Map();
-    const player = { id: 'player', name: 'Baato' };
+    const player = { id: 'player', name: 'Baato', getQuestById: id => quests.get(id) || null };
     const queues = Object.fromEntries(Object.entries(responses).map(([key, list]) => [key, [...list]]));
     const calls = [];
     let worldMinute = 100;
@@ -24,6 +24,8 @@ function harness({ config = {}, responses = {}, beforePrompt = async () => {}, c
     const wrapUps = [];
     const stageProse = [];
     const stageQuestRequests = [];
+    const endingQuestRequests = [];
+    const endingCompletionRequests = [];
     const runtime = Service.createMainQuestRuntime({
         assertCurrent, withContextUpdates, prepareCompletedTurnContext, getTurnToken,
         getConfig: () => ({ main_quest: { stage_count: 3, full_check_interval: 2, ...config } }),
@@ -39,16 +41,27 @@ function harness({ config = {}, responses = {}, beforePrompt = async () => {}, c
         },
         resolvers: {
             findNpcByName: name => (name === 'Vey' ? { id: 'char_vey', name: 'Vey' } : name === 'Mara' ? { id: 'char_mara', name: 'Mara' } : null),
-            findFactionByName: name => (name === 'Ashen Guild' ? { id: 'faction_ashen', name: 'Ashen Guild' } : null)
+            findFactionByName: name => (name === 'Ashen Guild' ? { id: 'faction_ashen', name: 'Ashen Guild' } : null),
+            resolveDeadlineTarget: (region, location) => {
+                if (region !== 'Harbor') throw new Error(`No region matches "${region}".`);
+                if (location !== 'Docks') throw new Error(`No location matches "${location}".`);
+            }
         },
-        createStageQuest: async ({ mainQuest, stage, summary, giver }) => createQuestOperation(async () => {
-            stageQuestRequests.push({ mainQuest, stage, summary, giver });
-            const quest = new Quest({ name: `${stage.title} quest`, description: summary, originLocationLevel: 1, relativeLevel: 0, questLineId: mainQuest.id, stageId: stage.id, objectives: ['Do it'] });
+        createStageQuest: async ({ mainQuest, stage, substage, summary, giver }) => createQuestOperation(async () => {
+            stageQuestRequests.push({ mainQuest, stage, substage, summary, giver });
+            const quest = new Quest({ name: `${stage.title} quest`, description: summary, originLocationLevel: 1, relativeLevel: 0, questLineId: mainQuest.id, stageId: stage.id, substageId: substage?.id, objectives: ['Do it'] });
             quests.set(quest.id, quest);
             return quest;
         }),
+        createEndingRewardQuest: async args => createEndingOperation(async () => {
+            endingQuestRequests.push(args);
+            const quest = { id: `ending_reward_${endingQuestRequests.length}`, questLineId: args.mainQuest.id, stageId: args.stage.id, substageId: null, completed: false };
+            quests.set(quest.id, quest);
+            return quest;
+        }),
+        completeEndingRewardQuest: async args => { endingCompletionRequests.push(args); return completeEndingOperation(args.quest, args); },
         getQuestById: id => quests.get(id) || null,
-        removePlayerQuest: id => quests.delete(id),
+        removePlayerQuest: id => removeQuestOperation(id, quests),
         scheduleEvent: async args => {
             const event = new ScheduledEvent({
                 event: args.event, regionId: 'region_harbor', regionName: args.region, locationId: 'loc_docks', locationName: args.location,
@@ -64,7 +77,7 @@ function harness({ config = {}, responses = {}, beforePrompt = async () => {}, c
         storeStageProse: async ({ stage, quest, prose }) => { beforeStageProse(); stageProse.push({ stageId: stage.id, questId: quest.id, prose }); },
         emitUpdate: reason => updates.push(reason)
     });
-    return { runtime, quests, calls, scheduled, wrapUps, stageProse, stageQuestRequests, updates, persistedOffers, saves: () => saves, setMinute: value => { worldMinute = value; } };
+    return { runtime, quests, calls, scheduled, wrapUps, stageProse, stageQuestRequests, endingQuestRequests, endingCompletionRequests, updates, persistedOffers, saves: () => saves, setMinute: value => { worldMinute = value; } };
 }
 
 const generate = (pressure = '<pressure><playerFacingText>The choir grows bolder.</playerFacingText><deadline><in>3 days</in><event>The choir floods the docks.</event><region>Harbor</region><location>Docks</location></deadline></pressure>') =>
@@ -124,7 +137,7 @@ test('checks advance stages, replan, recast, lock facts, and reach an unplanned 
         'main-quest-check': [
             '<mainQuestCheck><progress>none</progress><newLockedFacts><fact>The bells are real.</fact></newLockedFacts><recast><binding><role>informant</role><type>npc</type><name>Mara</name><reason>Vey fled.</reason></binding></recast></mainQuestCheck>',
             `<mainQuestCheck><progress>stage-complete</progress><stageOutcome>Bribed the bellringer.</stageOutcome><replan><stages>${stageXml(2).replace(/S(\d)/g, 'R$1')}</stages></replan></mainQuestCheck>`,
-            '<mainQuestCheck><progress>ending-reached</progress><stageOutcome>Made a pact.</stageOutcome><ending><endingId></endingId><description>A pact with the choir.</description></ending></mainQuestCheck>'
+            '<mainQuestCheck><progress>ending-reached</progress><stageOutcome>Made a pact.</stageOutcome><ending><endingId></endingId><description>A pact with the choir.</description><outcome>failure</outcome></ending></mainQuestCheck>'
         ],
         'main-quest-wrapup': ['<mainQuestWrapUp><prose>The bells fall quiet.</prose></mainQuestWrapUp>']
     } });
@@ -141,7 +154,7 @@ test('checks advance stages, replan, recast, lock facts, and reach an unplanned 
     assert.deepEqual(mainQuest.lockedFacts, ['The bells are real.'], 'replanning preserves locked facts');
     await h.runtime.runCheck({ reason: 'stage-quest-completed' });
     assert.equal(mainQuest.status, 'completed');
-    assert.deepEqual(mainQuest.reachedEnding, { endingId: null, description: 'A pact with the choir.' });
+    assert.deepEqual(mainQuest.reachedEnding, { endingId: null, description: 'A pact with the choir.', outcome: 'failure' });
     assert.deepEqual(h.wrapUps, ['The bells fall quiet.']);
     assert.deepEqual(MainQuest.getOffer(), { state: 'pending', followUpOf: mainQuest.id });
     assert.equal(Tracker.getAll().length, 0, 'completion stops the pressure clock');
@@ -222,6 +235,30 @@ test('a new deadline replaces the previous pending one', async () => {
     assert.equal(mainQuest.pressure.trackerIds.length, 1);
     assert.equal(Tracker.getById(mainQuest.pressure.trackerIds[0]).value, '1 day');
     assert.equal(mainQuest.pressure.playerFacingText, 'They are close.');
+});
+
+test('rejecting a check deadline preserves the existing pressure and leaves the draft unapplied', async () => {
+    const h = harness({ responses: {
+        'main-quest-generate': [generate()],
+        'main-quest-stage': [stage()],
+        'main-quest-check': [`<mainQuestCheck>
+            <progress>stage-complete</progress><stageOutcome>The bells were found.</stageOutcome>
+            <newLockedFacts><fact>The bells were moved.</fact></newLockedFacts>
+            <pressure><playerFacingText>They are close.</playerFacingText>
+                <deadline><in>1 day</in><event>The choir strikes.</event><region>Harbor</region><location>Harbor</location></deadline>
+            </pressure>
+        </mainQuestCheck>`]
+    } });
+    const mainQuest = await h.runtime.start({});
+    const trackerId = mainQuest.pressure.trackerIds[0];
+
+    await assert.rejects(h.runtime.runCheck({}), /No location matches "Harbor"/);
+    assert.equal(mainQuest.currentStageIndex, 0);
+    assert.deepEqual(mainQuest.lockedFacts, []);
+    assert.equal(mainQuest.pressure.playerFacingText, 'The choir grows bolder.');
+    assert.equal(h.scheduled.length, 1);
+    assert.equal(h.scheduled[0].status, 'pending');
+    assert.equal(Tracker.getById(trackerId).value, '3 days');
 });
 
 test('declining changes only in-memory state, saved with the game as normal', async () => {
@@ -647,4 +684,319 @@ test('serialized quest mutation flushes pending prominence before changing the q
     await h.runtime.abandon();
     assert.equal(attempts, 3);
     assert.equal(MainQuest.getActive(), null);
+});
+
+test('nested progress and sibling replan validate in standard and TinyBrain parsers', () => {
+    const mainQuest = new MainQuest({
+        title: 'Nested', premise: 'Premise', hiddenTruth: 'Truth', antagonist: { description: 'Enemy' },
+        stages: [{ title: 'Parent', outline: 'Outline', exitCondition: 'Parent achieved.' }, { title: 'Future', outline: 'Outline', exitCondition: 'Future achieved.' }],
+        endings: [{ description: 'End one' }, { description: 'End two' }],
+        stageRange: { min: 2, max: 2 }, substageRange: { min: 3, max: 3 }
+    });
+    mainQuest.setSubstagePlan([
+        { title: 'First', outline: 'First outline', exitCondition: 'First achieved.' },
+        { title: 'Second', outline: 'Second outline', exitCondition: 'Second achieved.' },
+        { title: 'Last', outline: 'Last outline' }
+    ]);
+    const ctx = { mainQuest, resolvers: {}, pressureEnabled: false };
+    const progress = '<progress>substage-complete</progress><substageOutcome>Found the clue.</substageOutcome>';
+    const siblings = '<substages><substage><title>New second</title><outline>Follow clue</outline><exitCondition>Clue followed.</exitCondition></substage><substage><title>New last</title><outline>Resolve parent</outline></substage></substages>';
+    const standard = Service.parseCheckResponse(`<mainQuestCheck>${progress}<substageReplan>${siblings}</substageReplan></mainQuestCheck>`, ctx);
+    assert.equal(standard.substageOutcome, 'Found the clue.');
+    assert.equal(standard.substageReplan[1].exitCondition, 'Parent achieved.');
+    assert.equal(Service.parseTinyBrainSection(`<mainQuestProgress>${progress}</mainQuestProgress>`, 'progress', ctx).progress, 'substage-complete');
+    assert.match(Service.parseTinyBrainSection(`<mainQuestSubstageReplan>${siblings}</mainQuestSubstageReplan>`, 'substageReplan', ctx).xml, /New second/);
+    for (const parse of [
+        () => Service.parseCheckResponse('<mainQuestCheck><progress>substage-complete</progress></mainQuestCheck>', ctx),
+        () => Service.parseTinyBrainSection('<mainQuestProgress><progress>substage-complete</progress></mainQuestProgress>', 'progress', ctx)
+    ]) assert.throws(parse, /substageOutcome/);
+    assert.throws(() => Service.parseTinyBrainSection(`<mainQuestSubstageReplan>${siblings.replace('New last</title><outline>Resolve parent</outline>', 'New last</title><outline>Resolve parent</outline><exitCondition>Wrong.</exitCondition>')}</mainQuestSubstageReplan>`, 'substageReplan', ctx), /match the parent/);
+});
+
+test('start ranges reject reversed and noninteger bounds', () => {
+    assert.deepEqual(Service.normalizeStartRequest({ stageRange: { min: 8, max: 12 }, substageRange: { min: 3, max: 5 } }).stageRange, { min: 8, max: 12 });
+    assert.throws(() => Service.normalizeStartRequest({ stageRange: { min: 4, max: 3 } }), /stageRange/);
+    assert.throws(() => Service.normalizeStartRequest({ substageRange: { min: 1.5, max: 3 } }), /substageRange/);
+});
+
+test('standard and TinyBrain generation enforce the selected stage range', () => {
+    const ctx = { stageRange: { min: 2, max: 3 }, mode: 'new', resolvers: {}, pressureEnabled: false };
+    const concept = '<title>Quest</title><premise>Premise</premise><hiddenTruth>Truth</hiddenTruth><antagonist><description>Enemy</description></antagonist>';
+    const closure = '<endings><ending><description>End one</description></ending><ending><description>End two</description></ending></endings>';
+    const full = count => `<mainQuest>${concept}<stages>${stageXml(count)}</stages>${closure}</mainQuest>`;
+    const tinyPlan = count => `<mainQuestPlan><stages>${stageXml(count)}</stages></mainQuestPlan>`;
+    assert.equal(Service.parseGenerateResponse(full(2), ctx).stages.length, 2);
+    assert.doesNotThrow(() => Service.parseTinyBrainSection(tinyPlan(3), 'plan', ctx));
+    for (const count of [1, 4]) {
+        assert.throws(() => Service.parseGenerateResponse(full(count), ctx), /<stages>/);
+        assert.throws(() => Service.parseTinyBrainSection(tinyPlan(count), 'plan', ctx), /<stages>/);
+    }
+});
+
+const nestedConcept = '<mainQuestConcept><title>Nested quest</title><premise>Premise</premise><hiddenTruth>Truth</hiddenTruth><antagonist><description>Enemy</description></antagonist><roles/></mainQuestConcept>';
+const nestedDesign = `<mainQuestDesign><stages>${stageXml(2)}</stages><endings><ending><description>End one</description></ending><ending><description>End two</description></ending></endings></mainQuestDesign>`;
+const nestedPlan = '<mainQuestSubstagePlan><substages><substage><title>Clue</title><outline>Find clue</outline><exitCondition>Clue found.</exitCondition></substage><substage><title>Trail</title><outline>Follow clue</outline><exitCondition>Trail followed.</exitCondition></substage><substage><title>Final</title><outline>Finish parent</outline></substage></substages></mainQuestSubstagePlan>';
+const nestedDetail = `<mainQuestStage>${detail('currentStage')}<prose>A clue appears.</prose><quest><summary>Find a clue.</summary></quest></mainQuestStage>`;
+const nestedRequest = { stageRange: { min: 2, max: 2 }, substageRange: { min: 3, max: 3 } };
+
+test('nested runtime lazily activates siblings, replans future work, and skips remaining siblings on early parent completion', async () => {
+    const h = harness({ responses: {
+        'main-quest-premise': [nestedConcept], 'main-quest-generate': [nestedDesign],
+        'main-quest-substage-plan': [nestedPlan, nestedPlan], 'main-quest-substage': [nestedDetail, nestedDetail, nestedDetail],
+        'main-quest-check': [
+            `<mainQuestCheck><progress>substage-complete</progress><substageOutcome>Clue found.</substageOutcome><substageReplan><substages><substage><title>New trail</title><outline>Follow clue</outline><exitCondition>New trail found.</exitCondition></substage><substage><title>New finale</title><outline>Finish parent</outline></substage></substages></substageReplan><replan><stages>${stageXml(1).replace('S1', 'New future')}</stages></replan></mainQuestCheck>`,
+            '<mainQuestCheck><progress>stage-complete</progress><stageOutcome>Parent achieved early.</stageOutcome></mainQuestCheck>'
+        ]
+    } });
+    const quest = await h.runtime.start(nestedRequest);
+    const ids = quest.currentStage.substages.map(item => item.id);
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-substage-plan').length, 1);
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-substage').length, 1);
+    assert.equal(h.stageQuestRequests[0].substage.id, ids[0]);
+    await h.runtime.runCheck({});
+    assert.equal(quest.currentStage.currentSubstageIndex, 1);
+    assert.equal(quest.currentSubstage.title, 'New trail');
+    assert.deepEqual(quest.currentStage.substages.map(item => item.id), ids);
+    assert.equal(quest.stages[1].title, 'New future');
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-substage-plan').length, 1);
+    const firstStage = quest.currentStage;
+    await h.runtime.runCheck({});
+    assert.equal(firstStage.substages[2].status, 'skipped');
+    assert.equal(quest.currentStageIndex, 1);
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-substage-plan').length, 2);
+});
+
+test('nested activation resumes saved detail after quest creation failure without duplicate quests', async () => {
+    let attempts = 0;
+    const h = harness({
+        responses: { 'main-quest-premise': [nestedConcept], 'main-quest-generate': [nestedDesign], 'main-quest-substage-plan': [nestedPlan], 'main-quest-substage': [nestedDetail] },
+        createQuestOperation: async work => { if (++attempts === 1) throw new Error('quest generation failed'); return work(); }
+    });
+    await assert.rejects(h.runtime.start(nestedRequest), /quest generation failed/);
+    const quest = MainQuest.getActive();
+    assert.ok(quest.currentSubstage.detail);
+    assert.equal(h.quests.size, 0);
+    await h.runtime.resumeCurrentStage();
+    assert.equal(h.quests.size, 1);
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-substage-plan').length, 1);
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-substage').length, 1);
+    assert.equal(quest.currentSubstage.questId, [...h.quests.keys()][0]);
+});
+
+for (const failedType of ['main-quest-substage-plan', 'main-quest-substage']) {
+    test(`nested activation resumes after missing ${failedType} response`, async () => {
+        let failed = false;
+        const h = harness({
+            responses: { 'main-quest-premise': [nestedConcept], 'main-quest-generate': [nestedDesign], 'main-quest-substage-plan': [nestedPlan], 'main-quest-substage': [nestedDetail] },
+            beforePrompt: async type => { if (type === failedType && !failed) { failed = true; throw new Error('prompt failed'); } }
+        });
+        await assert.rejects(h.runtime.start(nestedRequest), /prompt failed/);
+        const quest = MainQuest.getActive();
+        assert.ok(quest);
+        await h.runtime.resumeCurrentStage();
+        assert.ok(quest.currentSubstage.detail);
+        assert.ok(quest.currentSubstage.questId);
+        assert.equal(h.quests.size, 1);
+        assert.equal(h.calls.filter(call => call.promptType === 'main-quest-generate').length, 1);
+    });
+}
+
+test('nested activation resumes a linked quest after intro storage fails without creating another', async () => {
+    let fail = true;
+    const h = harness({
+        responses: { 'main-quest-premise': [nestedConcept], 'main-quest-generate': [nestedDesign], 'main-quest-substage-plan': [nestedPlan], 'main-quest-substage': [nestedDetail] },
+        beforeStageProse: () => { if (fail) { fail = false; throw new Error('intro storage failed'); } }
+    });
+    await assert.rejects(h.runtime.start(nestedRequest), /intro storage failed/);
+    const quest = MainQuest.getActive();
+    const linked = quest.currentSubstage.questId;
+    assert.ok(linked);
+    assert.equal(h.quests.size, 1);
+    await h.runtime.resumeCurrentStage();
+    assert.equal(quest.currentSubstage.questId, linked);
+    assert.equal(h.quests.size, 1);
+    assert.equal(h.stageQuestRequests.length, 1);
+    assert.equal(h.stageProse.length, 1);
+});
+
+test('attached native quest reported by creation failure remains linked and is not duplicated on resume', async () => {
+    let attempts = 0;
+    const h = harness({
+        responses: { 'main-quest-premise': [nestedConcept], 'main-quest-generate': [nestedDesign], 'main-quest-substage-plan': [nestedPlan], 'main-quest-substage': [nestedDetail] },
+        createQuestOperation: async work => {
+            attempts++;
+            const installed = await work();
+            if (attempts === 1) {
+                const error = new Error('native publication failed');
+                error.attachedQuestId = installed.id;
+                throw error;
+            }
+            return installed;
+        }
+    });
+    await assert.rejects(h.runtime.start(nestedRequest), /native publication failed/);
+    const quest = MainQuest.getActive();
+    const linked = quest.currentSubstage.questId;
+    assert.equal(linked, [...h.quests.keys()][0]);
+    await h.runtime.resumeCurrentStage();
+    assert.equal(attempts, 1);
+    assert.equal(h.quests.size, 1);
+    assert.equal(quest.currentSubstage.questId, linked);
+});
+
+test('accepted native quest removal with publication failure records progress once and resumes the next child', async () => {
+    const h = harness({
+        responses: {
+            'main-quest-premise': [nestedConcept], 'main-quest-generate': [nestedDesign],
+            'main-quest-substage-plan': [nestedPlan], 'main-quest-substage': [nestedDetail, nestedDetail],
+            'main-quest-check': ['<mainQuestCheck><progress>substage-complete</progress><substageOutcome>Clue found.</substageOutcome></mainQuestCheck>']
+        },
+        removeQuestOperation: (id, quests) => { quests.delete(id); throw new Error('native removal publish failed'); }
+    });
+    const quest = await h.runtime.start(nestedRequest);
+    const completed = quest.currentSubstage;
+    await assert.rejects(h.runtime.runCheck({}), error => {
+        assert.match(error.message, /native removal publish failed/);
+        assert.match(error.message, /action=resume/);
+        return true;
+    });
+    assert.equal(completed.status, 'completed');
+    assert.equal(quest.outcomeLog.filter(item => item.substageId === completed.id).length, 1);
+    assert.equal(quest.currentStage.currentSubstageIndex, 1);
+    assert.equal(quest.currentSubstage.detail, null);
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-substage').length, 1);
+    assert.equal(h.quests.size, 0);
+    await h.runtime.resumeCurrentStage();
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-substage').length, 2);
+    assert.equal(h.quests.size, 1);
+    assert.equal(quest.outcomeLog.filter(item => item.substageId === completed.id).length, 1);
+});
+
+const endingCheck = outcome => `<mainQuestCheck><progress>ending-reached</progress><stageOutcome>The conflict ended early.</stageOutcome><ending><description>The story concludes.</description><outcome>${outcome}</outcome></ending></mainQuestCheck>`;
+const endingResponses = outcome => ({
+    'main-quest-premise': [nestedConcept], 'main-quest-generate': [nestedDesign],
+    'main-quest-substage-plan': [nestedPlan], 'main-quest-substage': [nestedDetail],
+    'main-quest-check': [endingCheck(outcome)], 'main-quest-wrapup': ['<mainQuestWrapUp><prose>The story ends.</prose></mainQuestWrapUp>']
+});
+
+test('successful shortcut completes native ending reward and skips untouched future stages', async () => {
+    const h = harness({ responses: endingResponses('success') });
+    const mainQuest = await h.runtime.start(nestedRequest);
+    await h.runtime.runCheck({});
+    assert.equal(mainQuest.status, 'completed');
+    assert.equal(mainQuest.reachedEnding.outcome, 'success');
+    assert.equal(mainQuest.stages[1].status, 'skipped');
+    assert.equal(h.endingQuestRequests.length, 1);
+    assert.equal(h.endingCompletionRequests.length, 1);
+    assert.equal(h.endingCompletionRequests[0].quest.completed, true);
+    assert.equal(h.endingQuestRequests[0].ending.outcome, 'success');
+});
+
+test('failed ending and abandonment do not generate ending rewards', async () => {
+    const h = harness({ responses: endingResponses('failure') });
+    const mainQuest = await h.runtime.start(nestedRequest);
+    await h.runtime.runCheck({});
+    assert.equal(mainQuest.status, 'completed');
+    assert.equal(mainQuest.reachedEnding.outcome, 'failure');
+    assert.equal(h.endingQuestRequests.length, 0);
+    assert.equal(h.endingCompletionRequests.length, 0);
+    MainQuest.clear();
+    const abandoned = harness({ responses: endingResponses('success') });
+    await abandoned.runtime.start(nestedRequest);
+    await abandoned.runtime.abandon();
+    assert.equal(abandoned.endingQuestRequests.length, 0);
+    assert.equal(abandoned.endingCompletionRequests.length, 0);
+});
+
+test('ending reward generation failure resumes without repeating the accepted ending check', async () => {
+    let attempts = 0;
+    const h = harness({ responses: endingResponses('success'), createEndingOperation: async work => {
+        if (++attempts === 1) throw new Error('ending author failed');
+        return work();
+    } });
+    const mainQuest = await h.runtime.start(nestedRequest);
+    await assert.rejects(h.runtime.runCheck({}), /ending author failed/);
+    assert.equal(mainQuest.status, 'active');
+    assert.equal(h.endingQuestRequests.length, 0);
+    const count = mainQuest.outcomeLog.length;
+    MainQuest.loadAll(JSON.parse(JSON.stringify(MainQuest.serializeAll())));
+    const restored = MainQuest.getActive();
+    await h.runtime.resumeCurrentStage();
+    assert.equal(restored.status, 'completed');
+    assert.equal(restored.outcomeLog.length, count, 'resuming saved ending does not record its outcome twice');
+    assert.equal(h.calls.filter(call => call.promptType === 'main-quest-check').length, 1);
+    assert.equal(h.endingQuestRequests.length, 1);
+    assert.equal(h.endingCompletionRequests.length, 1);
+});
+
+test('attached ending reward survives author failure and resumes without duplicate creation', async () => {
+    let attempts = 0;
+    const h = harness({ responses: endingResponses('success'), createEndingOperation: async work => {
+        attempts++;
+        const quest = await work();
+        const error = new Error('ending attachment notification failed');
+        error.attachedQuestId = quest.id;
+        throw error;
+    } });
+    const mainQuest = await h.runtime.start(nestedRequest);
+    await assert.rejects(h.runtime.runCheck({}), /ending attachment notification failed/);
+    assert.equal(mainQuest.endingRewardQuestId, h.endingQuestRequests.length && [...h.quests.keys()].find(id => id.startsWith('ending_reward_')));
+    await h.runtime.resumeCurrentStage();
+    assert.equal(attempts, 1);
+    assert.equal(h.endingCompletionRequests.length, 1);
+    assert.equal(mainQuest.status, 'completed');
+});
+
+test('ending reward completion failure retries the same quest without regenerating', async () => {
+    let attempts = 0;
+    const h = harness({ responses: endingResponses('success'), completeEndingOperation: async quest => {
+        if (++attempts === 1) throw new Error('reward completion failed');
+        quest.completed = true;
+    } });
+    const mainQuest = await h.runtime.start(nestedRequest);
+    await assert.rejects(h.runtime.runCheck({}), /reward completion failed/);
+    assert.equal(mainQuest.status, 'active');
+    await h.runtime.resumeCurrentStage();
+    assert.equal(mainQuest.status, 'completed');
+    assert.equal(h.endingQuestRequests.length, 1);
+    assert.equal(h.endingCompletionRequests.length, 2);
+    assert.equal(h.endingCompletionRequests[0].quest, h.endingCompletionRequests[1].quest);
+});
+
+test('committed reward completion failure finishes wrap-up and preserves native reward retry guidance', async () => {
+    const h = harness({ responses: endingResponses('success'), completeEndingOperation: async quest => {
+        quest.completed = true;
+        quest.rewardClaimed = false;
+        throw new Error('reward delivery failed');
+    } });
+    const mainQuest = await h.runtime.start(nestedRequest);
+    await assert.rejects(h.runtime.runCheck({}), error => {
+        assert.match(error.message, /reward delivery failed/);
+        assert.match(error.message, /Retry Pending Rewards/);
+        return true;
+    });
+    assert.equal(mainQuest.status, 'completed');
+    assert.equal(mainQuest.pendingEnding, null);
+    assert.deepEqual(h.wrapUps, ['The story ends.']);
+    assert.equal(h.endingQuestRequests.length, 1);
+    assert.equal(h.endingCompletionRequests.length, 1);
+});
+
+test('terminal ending tolerates a deleted completed ordinary stage quest while retaining strict reward ownership', async () => {
+    const h = harness({ responses: {
+        'main-quest-generate': [generate('')], 'main-quest-stage': [stage()],
+        'main-quest-check': [endingCheck('success')],
+        'main-quest-wrapup': ['<mainQuestWrapUp><prose>The story ends.</prose></mainQuestWrapUp>']
+    } });
+    const mainQuest = await h.runtime.start({});
+    const ordinary = h.quests.get(mainQuest.currentStage.questId);
+    ordinary.completeObjective(0);
+    assert.equal(ordinary.completed, true);
+    h.quests.delete(ordinary.id);
+    await h.runtime.runCheck({});
+    assert.equal(mainQuest.status, 'completed');
+    assert.equal(mainQuest.reachedEnding.outcome, 'success');
+    assert.equal(mainQuest.currentStage.questId, null);
+    assert.equal(h.endingQuestRequests.length, 1);
+    assert.equal(h.endingCompletionRequests.length, 1);
 });

@@ -23,7 +23,12 @@ const { getThingGenerationSchemaExtensions } = require('./ThingGenerationSchema.
 const Technique = require('./Technique.js');
 const TechniqueService = require('./TechniqueService.js');
 const TechniqueSelectionContext = require('./TechniqueSelectionContext.js');
-const { buildActionItemSelectionTask, parseActionItemSelection } = require('./ActionItemDetails.js');
+const {
+    buildActionItemSelectionTask,
+    getExitTravelDestinationName,
+    isAutomaticExitTravelAction,
+    parseActionItemSelection
+} = require('./ActionItemDetails.js');
 const { resolveActionIconTarget } = require('./ActionIconTarget.js');
 const { generateStartingTechniques } = require('./StartingTechniques.js');
 const { authorNewAbilityAttachments, generateAbilityAttachmentDraft, requireOwnedAbility } = require('./AbilityAttachmentAuthoring.js');
@@ -38,6 +43,7 @@ const { createPlayerTechniqueSession, getPlayerTechniqueAuthoringInstructions } 
 const { prepareTechniqueIntent, receiptInvocation, ignoredTechniqueInvocation, resolveTechniqueAttemptIdentity, collectCommittedTechniqueReceipts } = require('./TechniquePrompt.js');
 const { projectTechniqueReceiptReport } = require('./TechniqueReport.js');
 const { assessTechniqueDamageEffectiveness } = require('./TechniqueDamageEffectiveness.js');
+const { assessTechniqueCircumstances } = require('./TechniqueCircumstanceModifiers.js');
 const { resolveDamageEffectivenessMultiplier: sharedDamageEffectivenessMultiplier } = require('./DamageEffectiveness.js');
 const { getCurrencyLabel } = require('./public/js/currency-utils.js');
 const ItemSummaryPresentation = require('./public/js/item-summary-presentation.js');
@@ -100,7 +106,8 @@ async function expandActionItemDetails(action, { turnToken, runtimeGeneration, c
     try {
         const result = await completeWithValidatedResponse({
             messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: generationPrompt }],
-            metadataLabel, metadata: { clientId }, xmlOutput: true, expectedXmlRootTag: 'itemFamilySelection',
+            metadataLabel, metadata: { clientId }, xmlSchema: 'item-family-selection.schema.xml',
+            expectedXmlRootTag: 'itemFamilySelection',
             additionalPayload: { tool_choice: 'none' }, nativeToolMutationsRequired: false
         }, text => {
             response = text;
@@ -117,7 +124,11 @@ async function expandActionItemDetails(action, { turnToken, runtimeGeneration, c
     }
 }
 const PromptAuditLog = require('./PromptAuditLog.js');
-const { shouldExcludeEntryFromPromptHistory, filterPromptHistoryEntries } = require('./base_context_history.js');
+const {
+    filterPromptHistoryEntries,
+    isPublishedStoryProseEntry,
+    shouldExcludeEntryFromPromptHistory
+} = require('./base_context_history.js');
 const { getEnabledProseChatToolDefinitions } = require('./ChatToolPolicy.js');
 const IdGenerator = require('./IdGenerator.js');
 const { runDomainIdMigration } = require('./DomainIdMigrationRuntime.js');
@@ -140,6 +151,7 @@ const FactionFavorEffectRegistry = require('./FactionFavorEffectRegistry.js');
 const { normalizeFavorList } = require('./FactionFavor.js');
 const { parseFavorsFromFactionNode, parseFavorNode } = require('./FactionFavorXml.js');
 const { runFactionHousekeeping } = require('./FactionHousekeepingService.js');
+const { isNarrativeFactionPlan } = require('./FactionHousekeepingState.js');
 const MysteryBox = require('./MysteryBox.js');
 const MysteryThread = require('./MysteryThread.js');
 const ScheduledEvent = require('./ScheduledEvent.js');
@@ -159,7 +171,9 @@ const {
     TINY_BRAIN_LOOKUP_TOOL_NAMES,
     chatToolMayLaunchPrompts,
     createChatToolRuntime,
-    getChatToolDefinitions
+    getChatToolDefinitions,
+    normalizeAttackCircumstances,
+    normalizeCircumstanceModifiers
 } = require('./chat_tool_calls.js');
 const {
     configureTinyBrainPromptContext,
@@ -217,7 +231,7 @@ const {
     sanitizeLiveSlopText
 } = require('./LiveDeslop.js');
 const SlopHistoryRefresh = require('./SlopHistoryRefresh.js');
-const { LiveSlopDraftAccumulator } = require('./SlopAnalysisSnapshot.js');
+const { LiveSlopDraftAccumulator, prepareSlopHistorySnapshot } = require('./SlopAnalysisSnapshot.js');
 const {
     buildHousekeepingUpdateLogEntries
 } = require('./housekeeping_update_log.js');
@@ -233,7 +247,7 @@ const {
     parseScheduledEventResultXml
 } = require('./scheduled_event_runtime.js');
 const {
-    countSceneSummaryIndexEntries,
+    buildSceneSummaryEntryIndexMap,
     findDeletedCoveredSceneSummaryEntryIds
 } = require('./scene_summary_index.js');
 const { normalizeUnifiedTonalScaleSelections } = require('./UnifiedTonalScale.js');
@@ -3050,6 +3064,23 @@ module.exports = function registerApiRoutes(scope) {
             }
         }
 
+        function recordNpcThoughts(npcThoughts, {
+            locationId, parentId, collector = null, beforeEntry = null, worldTime = null
+        }) {
+            const thoughts = npcThoughts
+                .map(({ name, thoughts }) => `- ${name}: ${thoughts}`).join('\n');
+            return pushChatEntry({
+                role: 'assistant',
+                type: 'npc-thoughts',
+                parentId,
+                content: `# Character thoughts as of this moment:\n${thoughts}`,
+                metadata: {
+                    hiddenFromClient: true,
+                    ...(worldTime ? { worldTime } : {})
+                }
+            }, collector, locationId, { beforeEntry });
+        }
+
         const pendingPlayerInputRequests = new Map();
 
         function createPlayerInputError(message, code = 'user_input_error') {
@@ -5775,6 +5806,7 @@ module.exports = function registerApiRoutes(scope) {
             return error;
         };
         let latestLiveSlopRuleSession = null;
+        let preparedDescriptionSlopHistory = null;
         let slopRefreshQueued = false;
         let slopRefreshGeneration = 0;
         let slopRefreshClosed = false;
@@ -5839,6 +5871,7 @@ module.exports = function registerApiRoutes(scope) {
                 || typeof appendedEntry.content !== 'string'
                 || !appendedEntry.content.trim()
             )) return;
+            preparedDescriptionSlopHistory = null;
             if (!latestLiveSlopRuleSession || slopRefreshQueued || slopRefreshClosed) return;
             slopRefreshQueued = true;
             const generation = slopRefreshGeneration;
@@ -5858,6 +5891,7 @@ module.exports = function registerApiRoutes(scope) {
             slopRefreshQueued = false;
             slopHistoryRefresh.invalidate();
             latestLiveSlopRuleSession = null;
+            preparedDescriptionSlopHistory = null;
         };
         Globals.closeSlopHistoryRefresh = () => {
             slopRefreshClosed = true;
@@ -5912,6 +5946,10 @@ module.exports = function registerApiRoutes(scope) {
             if (typeof prose !== 'string' || !prose.trim()) {
                 throw new Error('Slopword analysis requires non-empty prose.');
             }
+            const tokens = prose.toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g) || [];
+            if (!tokens.length) {
+                return [];
+            }
             const analyzer = Globals.analyzeSlopwordsForText;
             if (typeof analyzer !== 'function') {
                 throw new Error('Slopword analysis is unavailable on this server.');
@@ -5927,17 +5965,20 @@ module.exports = function registerApiRoutes(scope) {
             if (!flagged.length) {
                 return [];
             }
-            const tokens = prose.toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g) || [];
-            if (!tokens.length) {
-                return [];
-            }
             const tokenSet = new Set(tokens);
             return flagged.filter(word => tokenSet.has(word));
         };
 
-        const getFilteredSlopRegexes = async (prose, { session = null, historySegments = null } = {}) => {
+        const getFilteredSlopRegexes = async (prose, {
+            session = null,
+            historySegments = null,
+            separateCurrentText = false
+        } = {}) => {
             if (typeof prose !== 'string' || !prose.trim()) {
                 throw new Error('Slop regex analysis requires non-empty prose.');
+            }
+            if (!prose.replace(/\*/g, '').trim()) {
+                return [];
             }
 
             const analyzer = Globals.analyzeSlopRegexesForText;
@@ -5963,21 +6004,22 @@ module.exports = function registerApiRoutes(scope) {
             if (!Array.isArray(currentPositivePpmNames)) {
                 throw new Error('Slop regex matching returned an invalid positive-ppm result.');
             }
-            if (!currentPositivePpmNames.length) {
+            const prepared = session?.preparedHistory;
+            if (!currentPositivePpmNames.length
+                || (prepared?.regexWordTotal === 0 && !/[a-z]/i.test(prose))) {
                 return Array.from(new Set(currentZeroPpmMatches
                     .map(name => (typeof name === 'string' ? name.trim() : ''))
                     .filter(Boolean)));
             }
 
-            const prepared = session?.preparedHistory;
             const combinedText = prepared
-                ? [prepared.historyText, prose].filter(Boolean).join('\n\n')
+                ? (separateCurrentText ? prepared.historyText : [prepared.historyText, prose].filter(Boolean).join('\n\n'))
                 : [...sanitizeSlopHistorySegments(resolveSlopHistorySegments(historySegments)), prose].join('\n\n');
             const combinedPositivePpmMatches = await analyzer(combinedText, {
                 includeZeroPpm: false,
                 includePositivePpm: true,
                 names: currentPositivePpmNames,
-                ...(prepared ? { currentText: prose } : {}),
+                ...(prepared ? { currentText: prose, ...(separateCurrentText ? { separateCurrentText } : {}) } : {}),
                 session
             });
             if (!Array.isArray(combinedPositivePpmMatches)) {
@@ -6145,12 +6187,13 @@ module.exports = function registerApiRoutes(scope) {
             session = null,
             repeatedNgramDetector = null,
             ngramSegments = null,
-            historySegments = null
+            historySegments = null,
+            includeNgrams = true
         } = {}) => {
             if (typeof prose !== 'string' || !prose.trim()) {
                 return null;
             }
-            if (!(repeatedNgramDetector instanceof LiveRepeatedNgramDetector)) {
+            if (includeNgrams && !(repeatedNgramDetector instanceof LiveRepeatedNgramDetector)) {
                 throw new TypeError('Live slop detection requires a LiveRepeatedNgramDetector.');
             }
             try {
@@ -6160,13 +6203,13 @@ module.exports = function registerApiRoutes(scope) {
             }
             const [slopWords, slopRegexes, configuredNgrams] = await Promise.all([
                 getFilteredSlopWords(prose, { session, historySegments }),
-                getFilteredSlopRegexes(prose, { session, historySegments }),
-                getFilteredConfiguredNgrams(prose, { session, ngramSegments, historySegments })
+                getFilteredSlopRegexes(prose, { session, historySegments, separateCurrentText: !includeNgrams }),
+                includeNgrams ? getFilteredConfiguredNgrams(prose, { session, ngramSegments, historySegments }) : []
             ]);
-            const slopNgrams = Utils.pruneContainedKgrams([
+            const slopNgrams = includeNgrams ? Utils.pruneContainedKgrams([
                 ...repeatedNgramDetector.find(prose, { segments: ngramSegments }),
                 ...configuredNgrams
-            ]);
+            ]) : [];
             if (!slopWords.length && !slopRegexes.length && !slopNgrams.length) {
                 return null;
             }
@@ -6220,7 +6263,7 @@ module.exports = function registerApiRoutes(scope) {
             if (!(controller instanceof LiveDeslopController)) {
                 throw new TypeError('Live deslop requires a LiveDeslopController.');
             }
-            if (proseMode !== 'structured' && proseMode !== 'plain') {
+            if (proseMode !== 'structured' && proseMode !== 'plain' && proseMode !== 'description') {
                 throw new Error(`Unsupported live deslop prose mode: ${proseMode}`);
             }
             return {
@@ -6272,27 +6315,37 @@ module.exports = function registerApiRoutes(scope) {
             }
             return configured;
         };
-        const createLiveDeslopControllerForPrompt = async () => {
+        const createLiveDeslopControllerForPrompt = async ({ includeNgrams = true } = {}) => {
             const createSlopSession = Globals.createSlopAnalysisSession;
             if (typeof createSlopSession !== 'function') {
                 throw new Error('Live deslop analysis sessions are unavailable on this server.');
             }
-            const ruleSession = await createSlopSession();
-            latestLiveSlopRuleSession = ruleSession;
-            const historyPayload = captureLiveSlopHistoryPayload(ruleSession);
-            try {
-                slopHistoryRefresh.queueRefresh(historyPayload);
-            } catch (error) {
-                throw markFatalLiveSlopPreparationError(error);
+            const ruleSession = await createSlopSession({ includeNgrams });
+            const historyPayload = includeNgrams ? captureLiveSlopHistoryPayload(ruleSession) : null;
+            if (includeNgrams) {
+                latestLiveSlopRuleSession = ruleSession;
+                try {
+                    slopHistoryRefresh.queueRefresh(historyPayload);
+                } catch (error) {
+                    throw markFatalLiveSlopPreparationError(error);
+                }
             }
             let liveSlopSession = null;
             const getLiveSlopSession = () => {
                 if (liveSlopSession) return liveSlopSession;
                 let preparedHistory;
                 try {
-                    preparedHistory = slopHistoryRefresh.getReadyOrPrepareSync(historyPayload, {
-                        publish: false
-                    });
+                    if (includeNgrams) {
+                        preparedHistory = slopHistoryRefresh.getReadyOrPrepareSync(historyPayload, { publish: false });
+                    } else {
+                        preparedDescriptionSlopHistory ??= prepareSlopHistorySnapshot({
+                            historySegments: getSlopHistorySegments(),
+                            npcNameStopwords: [],
+                            ngramEntries: [],
+                            includeNgrams: false
+                        });
+                        preparedHistory = preparedDescriptionSlopHistory;
+                    }
                 } catch (error) {
                     throw markFatalLiveSlopPreparationError(error);
                 }
@@ -6301,23 +6354,53 @@ module.exports = function registerApiRoutes(scope) {
                     preparedHistory,
                     liveDraft: new LiveSlopDraftAccumulator({
                         npcNameStopwords: preparedHistory.npcNameStopwords,
-                        ngramEntries: ruleSession.ngramEntries
+                        ngramEntries: ruleSession.ngramEntries,
+                        includeNgrams
                     })
                 };
                 return liveSlopSession;
             };
-            const liveRepeatedNgramDetector = new LiveRepeatedNgramDetector({
+            const liveRepeatedNgramDetector = includeNgrams ? new LiveRepeatedNgramDetector({
                 baseSegments: getRecentSlopHistorySegments(20),
                 supplementalSegments: getRecentAssistantProseHistorySegments(80),
                 npcNameStopwords: new Set(historyPayload.npcNameStopwords)
-            });
+            }) : null;
             return new LiveDeslopController({
                 detectSlop: (prose, { ngramSegments = null } = {}) => detectLiveSlop(prose, {
                     session: getLiveSlopSession(),
                     repeatedNgramDetector: liveRepeatedNgramDetector,
-                    ngramSegments
+                    ngramSegments,
+                    includeNgrams
                 })
             });
+        };
+        Globals.configureDescriptionLiveDeslopRequest = async (requestOptions, { proseTags }) => {
+            const controller = await createLiveDeslopControllerForPrompt({ includeNgrams: false });
+            const configured = configureLiveDeslopRequest(requestOptions, controller, {
+                proseMode: 'description',
+                proseTags
+            });
+            const nonStreamTokenChunkSize = requestOptions.nonStreamTokenChunkSize
+                ?? (requestOptions.stream === false ? LIVE_DESLOP_TOKEN_CHUNK_SIZE : null);
+            return {
+                ...configured,
+                xmlOutput: requestOptions.xmlOutput,
+                ...(nonStreamTokenChunkSize === null ? {} : {
+                    stream: false,
+                    nonStreamTokenChunkSize,
+                    liveTokenStreamFallbackChunkSize: null
+                }),
+                onTokenGenerationReset: () => {
+                    requestOptions.onTokenGenerationReset?.();
+                    controller.beginGeneration();
+                },
+                onStreamToken: async state => {
+                    const correction = state.hasToolCalls || state.terminalEvent
+                        ? null
+                        : await configured.onStreamToken(state);
+                    return correction ?? await requestOptions.onStreamToken?.(state) ?? null;
+                }
+            };
         };
         const formatLiveTokenStreamFallbackLogContent = (diagnostic) => {
             if (!diagnostic || typeof diagnostic !== 'object' || Array.isArray(diagnostic)) {
@@ -6367,6 +6450,7 @@ module.exports = function registerApiRoutes(scope) {
             toolDefinitions = [],
             completeStage = null,
             afterParse = null,
+            debugChatOptions,
             resultBuilders = {}
         } = {}) => {
             if (!isTinyBrainPromptEnabled(Globals.config, family)) {
@@ -6386,10 +6470,12 @@ module.exports = function registerApiRoutes(scope) {
                 ? resolveLiveDeslopProseTags(family)
                 : null;
 
+            let npcThoughts = [];
             const result = await runTinyBrainPromptProgram({
                 initialRenderedTemplate,
                 templateContext,
                 tinyBrain,
+                debugChatOptions,
                 runnerOptions: {
                     promptEnv,
                     parseXMLTemplate,
@@ -6401,16 +6487,22 @@ module.exports = function registerApiRoutes(scope) {
                     parserOutputContracts,
                     finalOutputContract,
                     finalParser,
-                    afterParse,
+                    afterParse: context => {
+                        if (context.checkpoint.parserName === 'player_action_npc_thoughts') {
+                            npcThoughts = context.parsed.value;
+                        }
+                        return afterParse?.(context);
+                    },
                     resultBuilders,
                     complete: async (stage) => {
+                        const isNpcThoughtsCheckpoint = stage.checkpoint?.parserName === 'player_action_npc_thoughts';
                         const stageRequestOptions = configureTinyBrainToolPolicy({
                             ...requestOptions,
                             messages: stage.messages,
                             queueReservation: stage.queueReservation,
                             metadataLabel,
                             validateXML: false
-                        }, requestOptions.additionalPayload?.tools || []);
+                        }, isNpcThoughtsCheckpoint ? [] : requestOptions.additionalPayload?.tools || []);
                         delete stageRequestOptions.requiredRegex;
                         if (!stage.isFinal || finalOutputContract !== undefined) {
                             delete stageRequestOptions.expectedXmlRootTag;
@@ -6422,12 +6514,17 @@ module.exports = function registerApiRoutes(scope) {
                                 ? 'revision-decision.schema.xml' : null;
                             stageRequestOptions.xmlOutput = stage.checkpoint?.parserName === 'revision_decision';
                         }
+                        if (isNpcThoughtsCheckpoint) {
+                            stageRequestOptions.xmlSchema = 'npc-thoughts.schema.xml';
+                        }
                         const proseMode = liveDeslopController
-                            ? resolveTinyBrainLiveDeslopProseMode({
-                                messages: stage.messages,
-                                isFinal: stage.isFinal,
-                                checkpoint: stage.checkpoint
-                            })
+                            ? (stage.checkpoint?.parserName === 'crafting_interlude_draft'
+                                ? 'structured'
+                                : resolveTinyBrainLiveDeslopProseMode({
+                                    messages: stage.messages,
+                                    isFinal: stage.isFinal,
+                                    checkpoint: stage.checkpoint
+                                }))
                             : null;
                         if (proseMode) {
                             stageRequestOptions.onLiveTokenStreamFallback = async diagnostic => {
@@ -6459,7 +6556,7 @@ module.exports = function registerApiRoutes(scope) {
                     }
                 }
             });
-            return { result, liveDeslopController };
+            return { result, liveDeslopController, npcThoughts };
         };
         Globals.runTinyBrainNarrativePrompt = runTinyBrainNarrativePrompt;
 
@@ -9614,6 +9711,7 @@ module.exports = function registerApiRoutes(scope) {
 
             let rawResponse = '';
             let whileAwayLiveDeslopInfo = null;
+            let whileAwayNpcThoughts = [];
             if (useTinyBrainWhileAway) {
                 const tinyBrainRun = await runTinyBrainNarrativePrompt({
                     family: 'while_you_were_away',
@@ -9621,6 +9719,12 @@ module.exports = function registerApiRoutes(scope) {
                     templateContext: whileAwayPromptContext,
                     tinyBrain,
                     metadataLabel: 'while_you_were_away',
+                    debugChatOptions: {
+                        collector: entryCollector,
+                        locationId: resolvedLocation.id,
+                        clientId: clientId || stream?.clientId || null,
+                        parentId: parentEntryId
+                    },
                     resultBuilders: {
                         while_away_result: buildWhileYouWereAwayResult
                     },
@@ -9631,6 +9735,7 @@ module.exports = function registerApiRoutes(scope) {
                 rawResponse = parseWhileYouWereAwayResult(tinyBrainRun.result.aiResponse).normalizedResponse;
                 validateWhileAwayResponse(rawResponse);
                 whileAwayLiveDeslopInfo = tinyBrainRun.liveDeslopController?.getDiagnostics() || null;
+                whileAwayNpcThoughts = tinyBrainRun.npcThoughts;
             } else {
                 ({ response: rawResponse } = await completeWithValidatedResponse(requestOptions, validateWhileAwayResponse));
                 LLMClient.logPrompt({
@@ -9758,6 +9863,15 @@ module.exports = function registerApiRoutes(scope) {
             if (parentEntryId) {
                 entry.parentId = parentEntryId;
             }
+            let thoughtsEntry = null;
+            if (whileAwayNpcThoughts.length) {
+                entry.id = IdGenerator.nextSequential('chat');
+                thoughtsEntry = recordNpcThoughts(whileAwayNpcThoughts, {
+                    parentId: entry.id,
+                    locationId: resolvedLocationId,
+                    collector: entryCollector
+                });
+            }
             const hiddenEntry = pushChatEntry(entry, entryCollector, resolvedLocationId);
 
             let playerFacingProse = typeof parsedResponse?.proseForPlayer === 'string'
@@ -9822,6 +9936,9 @@ module.exports = function registerApiRoutes(scope) {
                         proseType: 'while-you-were-away-player'
                     });
                 }
+            }
+            if (thoughtsEntry) {
+                await summarizeChatEntry(thoughtsEntry);
             }
 
             let eventResult = null;
@@ -9973,26 +10090,32 @@ module.exports = function registerApiRoutes(scope) {
             }
 
             let activities;
+            let npcThoughts = [];
             if (useTinyBrain) {
-                const { result } = await runTinyBrainNarrativePrompt({
+                const tinyBrainRun = await runTinyBrainNarrativePrompt({
                     family,
                     initialRenderedTemplate: rendered,
                     templateContext,
                     tinyBrain,
                     metadataLabel: family,
+                    debugChatOptions: { locationId, clientId, parentId: parentEntryId },
                     parsers: {
                         crafting_interlude_motives: response => ({ value: parseCraftingInterludeMotives(response, allowedActorIds) }),
-                        crafting_interlude_initiatives: response => ({ value: parseCraftingInterludeInitiatives(response, allowedActorIds) })
+                        crafting_interlude_initiatives: response => ({ value: parseCraftingInterludeInitiatives(response, allowedActorIds) }),
+                        crafting_interlude_draft: response => ({ value: parseResponse(response) })
                     },
                     parserOutputContracts: {
                         crafting_interlude_motives: { xmlOutput: false },
-                        crafting_interlude_initiatives: { xmlOutput: false }
+                        crafting_interlude_initiatives: { xmlOutput: false },
+                        crafting_interlude_draft: { xmlOutput: true, expectedXmlRootTag: CRAFTING_INTERLUDE_XML_ROOT }
                     },
+                    resultBuilders: { empty_crafting_interlude: () => `<${CRAFTING_INTERLUDE_XML_ROOT}/>` },
                     finalParser: response => ({ value: parseResponse(response) }),
                     finalOutputContract: { xmlOutput: true, expectedXmlRootTag: CRAFTING_INTERLUDE_XML_ROOT },
                     requestOptions
                 });
-                activities = parseResponse(result.aiResponse);
+                activities = parseResponse(tinyBrainRun.result.aiResponse);
+                npcThoughts = tinyBrainRun.npcThoughts;
             } else {
                 const { response, parsed } = await completeWithValidatedResponse(requestOptions, parseResponse);
                 activities = parsed;
@@ -10004,10 +10127,10 @@ module.exports = function registerApiRoutes(scope) {
                     response
                 });
             }
-            if (!activities.length) return null;
+            if (!activities.length && !npcThoughts.length) return null;
 
             let prose = activities.map(activity => activity.prose).join('\n\n');
-            if (Globals.config?.slop_buster === true) {
+            if (prose && Globals.config?.slop_buster === true) {
                 prose = await applySlopRemoval(prose);
             }
             const stillPresent = new Set(getParticipants().map(({ id }) => id));
@@ -10016,8 +10139,20 @@ module.exports = function registerApiRoutes(scope) {
                 throw new Error('The player or an acting character changed location or availability while preparing the crafting interlude.');
             }
 
+            const interludeId = activities.length && npcThoughts.length
+                ? IdGenerator.nextSequential('chat')
+                : undefined;
+            const thoughtsEntry = npcThoughts.length
+                ? recordNpcThoughts(npcThoughts, { locationId, parentId: interludeId || parentEntryId })
+                : null;
+            if (!activities.length) {
+                await summarizeChatEntry(thoughtsEntry);
+                return null;
+            }
+
             const eventReplay = { version: 1, playerId: player.id, passes: [] };
             const entry = pushChatEntry({
+                id: interludeId,
                 role: 'assistant',
                 type: 'while-you-were-crafting',
                 content: prose,
@@ -10026,6 +10161,9 @@ module.exports = function registerApiRoutes(scope) {
                 metadata: { eventReplay }
             }, null, locationId);
             notifyVisibleProseEntryStored(entry, { clientId, requestId, proseType: 'while-you-were-crafting' });
+            if (thoughtsEntry) {
+                await summarizeChatEntry(thoughtsEntry);
+            }
 
             // Crafting routes have no /api/chat turn anchor. Preserve a source
             // pass on this entry for native event commands that require one.
@@ -16287,7 +16425,8 @@ module.exports = function registerApiRoutes(scope) {
             if (!entry || shouldExcludeEntryFromPromptHistory(entry)) {
                 return false;
             }
-            if (entry.type === 'player-action' || entry.type === 'random-event') {
+            if (isPublishedStoryProseEntry(entry)
+                || entry.type === 'player-action' || entry.type === 'random-event' || entry.type === 'npc-thoughts') {
                 return true;
             }
             if (entry.type === null || entry.type === undefined) {
@@ -16297,10 +16436,6 @@ module.exports = function registerApiRoutes(scope) {
                 return true;
             }
             return false;
-        };
-
-        const countSceneSummaryEntries = (entries) => {
-            return countSceneSummaryIndexEntries(entries);
         };
 
         const invalidateSceneSummariesForDeletedHistoryEntries = (reason) => {
@@ -16467,6 +16602,14 @@ module.exports = function registerApiRoutes(scope) {
         let summaryQueueProcessing = null;
         let summaryQueueFlushRequested = false;
 
+        const getReadySummaryBatchLength = (batchSize) => {
+            let count = 0;
+            const lastIndex = Utils.peekChatSummaryQueue().findIndex(item => (
+                item.countsAsProse && ++count === batchSize
+            ));
+            return lastIndex + 1;
+        };
+
         const processSummaryQueue = async (options = {}) => {
             if (!summariesEnabled()) {
                 return;
@@ -16476,8 +16619,9 @@ module.exports = function registerApiRoutes(scope) {
             const batchSize = getSummaryBatchSize();
             const wordLength = getSummaryWordLength();
 
-            while (Utils.getChatSummaryQueueLength() >= batchSize) {
-                const batch = Utils.dequeueChatSummaryBatch(batchSize);
+            let readyLength = getReadySummaryBatchLength(batchSize);
+            while (readyLength > 0) {
+                const batch = Utils.dequeueChatSummaryBatch(readyLength);
                 if (!batch.length) {
                     break;
                 }
@@ -16485,6 +16629,7 @@ module.exports = function registerApiRoutes(scope) {
                 if (!success) {
                     return;
                 }
+                readyLength = getReadySummaryBatchLength(batchSize);
             }
 
             if (!flushRemainder) {
@@ -16521,7 +16666,7 @@ module.exports = function registerApiRoutes(scope) {
                     summaryQueueProcessing = null;
                     summaryQueueFlushRequested = false;
 
-                    if (Utils.getChatSummaryQueueLength() >= getSummaryBatchSize()) {
+                    if (getReadySummaryBatchLength(getSummaryBatchSize()) > 0) {
                         scheduleSummaryQueueProcessing();
                     }
                 }
@@ -16555,6 +16700,7 @@ module.exports = function registerApiRoutes(scope) {
                 content: entry.content,
                 locationId,
                 type: summaryType,
+                countsAsProse: isPublishedStoryProseEntry(entry),
                 timestamp: entry.timestamp || null
             });
 
@@ -16596,6 +16742,7 @@ module.exports = function registerApiRoutes(scope) {
                     content: entry.content,
                     locationId: entry.locationId || null,
                     type: entry.type || (entry.randomEvent ? 'random-event' : 'general'),
+                    countsAsProse: isPublishedStoryProseEntry(entry),
                     timestamp: entry.timestamp || null
                 });
 
@@ -16631,7 +16778,8 @@ module.exports = function registerApiRoutes(scope) {
                 invalidateSceneSummariesForDeletedHistoryEntries(
                     'detecting manually deleted history during scheduled summarization'
                 );
-                const totalEntries = countSceneSummaryEntries(chatHistory);
+                const indexedEntries = buildSceneSummaryEntryIndexMap(chatHistory);
+                const totalEntries = indexedEntries.length;
                 if (!totalEntries) {
                     return;
                 }
@@ -16639,7 +16787,13 @@ module.exports = function registerApiRoutes(scope) {
                 if (!firstUnsummarized) {
                     return;
                 }
-                const unsummarizedCount = totalEntries - firstUnsummarized + 1;
+                const proseEntryIds = new Set(
+                    chatHistory
+                        .filter(entry => typeof entry?.id === 'string' && isPublishedStoryProseEntry(entry))
+                        .map(entry => entry.id.trim())
+                );
+                const unsummarizedCount = indexedEntries.slice(firstUnsummarized - 1)
+                    .filter(({ entryId }) => proseEntryIds.has(entryId)).length;
                 if (unsummarizedCount < maxUnsummarizedEntries) {
                     return;
                 }
@@ -16663,7 +16817,7 @@ module.exports = function registerApiRoutes(scope) {
                 Utils.peekChatSummaryQueue().map(item => item?.entryId).filter(Boolean)
             );
 
-            const pendingEntries = [];
+            let pendingCount = 0;
 
             for (const entry of chatHistory) {
                 if (!entry || !shouldSummarizeEntry(entry)) {
@@ -16686,7 +16840,10 @@ module.exports = function registerApiRoutes(scope) {
                     continue;
                 }
 
-                pendingEntries.push(entry);
+                const countsAsProse = isPublishedStoryProseEntry(entry);
+                if (countsAsProse) {
+                    pendingCount += 1;
+                }
 
                 if (!queueSnapshot.has(entry.id)) {
                     Utils.enqueueChatSummaryCandidate({
@@ -16694,13 +16851,14 @@ module.exports = function registerApiRoutes(scope) {
                         content: entry.content,
                         locationId: entry.locationId || null,
                         type: entry.type || (entry.randomEvent ? 'random-event' : 'general'),
+                        countsAsProse,
                         timestamp: entry.timestamp || null
                     });
                     queueSnapshot.add(entry.id);
                 }
             }
 
-            if (pendingEntries.length >= maxUnsummarizedEntries) {
+            if (pendingCount >= maxUnsummarizedEntries) {
                 await processSummaryQueue({ flushRemainder: true });
             }
         };
@@ -21875,6 +22033,7 @@ module.exports = function registerApiRoutes(scope) {
                         const travelResult = await runmoveTurnResultEventChecks({
                             moveTurnResultPayload,
                             sourceEntryId: randomEventEntry.id,
+                            deferMaintenance: true,
                             location,
                             stream,
                             entryCollector
@@ -21895,6 +22054,7 @@ module.exports = function registerApiRoutes(scope) {
                             sourceEntryId: randomEventEntry.id,
                             stream,
                             suppressTimeAdvance: true,
+                            suppressHousekeeping: true,
                             entryCollector
                         });
                     }
@@ -23670,9 +23830,10 @@ module.exports = function registerApiRoutes(scope) {
             }
         }
 
-        async function prepareTechniqueCheck({ actor, target, check, technique, weaponItemId = null, sharedAttackRoll = null }, { dieRollOverride = null, forcedSkillCheckRoll = null } = {}) {
+        async function prepareTechniqueCheck({ actor, target, check, technique, weaponItemId = null, sharedAttackRoll = null, circumstanceModifiers }, { dieRollOverride = null, forcedSkillCheckRoll = null } = {}) {
             const reason = check.description || `${technique.name}: ${actor.name} attempts the technique${target ? ` on ${target.name}` : ''}`;
             if (check.kind === 'automatic') return { success: true, label: 'automatic success' };
+            if (!Array.isArray(circumstanceModifiers)) throw new Error('Technique check needs an assessed circumstance modifier list.');
             const skill = check.skill || 'N/A';
             const attribute = check.attribute || 'N/A';
             if (skill !== 'N/A' && !resolveSkillDefinition(skill)) throw new Error(`Technique check references unknown skill "${skill}".`);
@@ -23685,7 +23846,7 @@ module.exports = function registerApiRoutes(scope) {
                 const exactWeapon = weaponItemId ? Thing.getById(weaponItemId) : null;
                 if (weaponItemId && (!exactWeapon || !actor.hasEquippedThing(weaponItemId))) throw new Error(`Selected technique weapon ${weaponItemId} is no longer equipped by ${actor.name}.`);
                 const outcome = computeAttackOutcome({
-                    attackEntry: { attackerInfo: { attackSkill: skill, damageAttribute: check.attribute || null }, defenderInfo: { evadeSkill: check.defense || (resolveSkillDefinition('Evade') ? 'Evade' : null), deflectSkill: resolveSkillDefinition('Deflect') ? 'Deflect' : null, ...(weaponItemId ? { toughnessAttribute: check.toughnessAttribute } : {}) }, circumstanceModifiers: [], damageEffectiveness: 3 },
+                    attackEntry: { attackerInfo: { attackSkill: skill, damageAttribute: check.attribute || null }, defenderInfo: { evadeSkill: check.defense || (resolveSkillDefinition('Evade') ? 'Evade' : null), deflectSkill: resolveSkillDefinition('Deflect') ? 'Deflect' : null, ...(weaponItemId ? { toughnessAttribute: check.toughnessAttribute } : {}) }, circumstanceModifiers, damageEffectiveness: 3 },
                     attacker: actor, defender: target, weaponName: exactWeapon?.name || 'Barehanded', exactWeapon, dieRollOverride: Number.isInteger(sharedAttackRoll?.die) ? sharedAttackRoll.die : dieRollOverride
                 });
                 if (!outcome || typeof outcome.hit !== 'boolean') throw new Error('Technique attack check produced no authoritative hit result.');
@@ -23696,7 +23857,7 @@ module.exports = function registerApiRoutes(scope) {
                 return { success: outcome.hit, hit: outcome.hit, hitRoll: outcome.hitRoll, difficulty: outcome.difficulty, hitDegree: outcome.hitDegree, ...(exactWeapon ? { damage: outcome.damage } : {}), label: outcome.hit ? 'hit' : 'miss' };
             }
             if (skill === 'N/A' && attribute === 'N/A') throw new Error('Technique check requires a skill or attribute.');
-            const skillCheck = { reason, skill: check.skill || null, attribute: check.attribute || null, circumstanceModifiers: [], difficulty: check.difficulty };
+            const skillCheck = { reason, skill: check.skill || null, attribute: check.attribute || null, circumstanceModifiers, difficulty: check.difficulty };
             if (check.kind === 'opposed') {
                 if (!target || target.id === actor.id) throw new Error('Technique opposed check requires a distinct target.');
                 if (check.opposedSkill && !resolveSkillDefinition(check.opposedSkill)) throw new Error(`Unknown technique opponent skill "${check.opposedSkill}".`);
@@ -23766,7 +23927,32 @@ module.exports = function registerApiRoutes(scope) {
             return after;
         }
 
-        async function executeTechniqueOperation(operation, { operationId, turnId = activeTechniqueTurnId || currentTurnToken, dieRollOverride = null, forcedSkillCheckRoll = null, clientId = null, assessDamageEffectiveness = null } = {}) {
+        async function gatherTechniqueCircumstances({ actor, checks, ...assessment }, { clientId, attackCircumstances, conversation }) {
+            const attackCounts = new Map();
+            for (const { target, check } of checks) {
+                if (check.kind === 'attack') attackCounts.set(target.id, (attackCounts.get(target.id) || 0) + 1);
+            }
+            const fromAttack = ({ target, check }) => check.kind === 'attack' && attackCounts.get(target.id) === 1
+                && attackCircumstances && Object.hasOwn(attackCircumstances, target.id);
+            const unresolved = checks.filter(row => !fromAttack(row));
+            if (!unresolved.length) return checks.map(({ target }) => attackCircumstances[target.id]);
+            const locationId = effectiveTechniqueLocation(actor);
+            const location = gameLocations.get(locationId) || Location.get(locationId);
+            const scene = {
+                name: location?.name,
+                description: location?.description,
+                recentHistory: filterPromptHistoryEntries(chatHistory)
+                    .filter(entry => (entry.locationId || entry.metadata?.locationId) === locationId && typeof entry.content === 'string')
+                    .slice(-5).map(entry => ({ role: entry.role, content: entry.summary || entry.content }))
+            };
+            const assessed = await assessTechniqueCircumstances({
+                ...assessment, actor, checks: unresolved, scene, promptEnv, clientId, conversation
+            });
+            let next = 0;
+            return checks.map(row => fromAttack(row) ? attackCircumstances[row.target.id] : assessed[next++]);
+        }
+
+        async function executeTechniqueOperation(operation, { operationId, turnId = activeTechniqueTurnId || currentTurnToken, dieRollOverride = null, forcedSkillCheckRoll = null, clientId = null, assessDamageEffectiveness = null, attackCircumstances = null, circumstanceConversation = null } = {}) {
             if (assessDamageEffectiveness !== null && typeof assessDamageEffectiveness !== 'function') {
                 throw new Error('Technique damage assessment override must be a function when supplied.');
             }
@@ -23787,10 +23973,13 @@ module.exports = function registerApiRoutes(scope) {
                 const invocation = ignoredTechniqueInvocation({ actor, techniqueId: operation.techniqueId, operationId, intent: operation.intent, reason: blocker });
                 return { content: invocation.content, metadata: invocation.metadata };
             }
-            operation.targetIds.forEach(id => assertTechniqueTarget(id, actor));
+            operation.targetIds?.forEach(id => assertTechniqueTarget(id, actor));
             const options = {
                 ...operation, actor, operationId, turnId,
                 prepareCheck: options => prepareTechniqueCheck(options, { dieRollOverride, forcedSkillCheckRoll }),
+                assessCircumstanceModifiers: options => gatherTechniqueCircumstances(options, {
+                    clientId, attackCircumstances, conversation: circumstanceConversation?.()
+                }),
                 assessDamageEffectiveness: assessDamageEffectiveness || (options => assessTechniqueDamageEffectiveness({ ...options, promptEnv, clientId })),
                 ...(operation.acquisition ? { acquisition: operation.acquisition } : operation.candidate ? { acquisition: { provenance: { kind: 'discovery', reason: operation.intent } } } : {})
             };
@@ -23812,6 +24001,7 @@ module.exports = function registerApiRoutes(scope) {
         async function resolveTechniqueBeforeNarration({ actor, actionText, turnId, operationId, explicitUse = null, locationOverride = null, dieRollOverride = null, forcedSkillCheckRoll = null, clientId = null }) {
             const baseContext = await prepareBasePromptContext({ locationOverride });
             const invocation = await prepareTechniqueIntent({ actor, actionText, turnId, operationId, explicitUse, baseContext, prepareCheck: options => prepareTechniqueCheck(options, { dieRollOverride, forcedSkillCheckRoll }),
+                assessCircumstanceModifiers: options => gatherTechniqueCircumstances(options, { clientId }),
                 assessDamageEffectiveness: options => assessTechniqueDamageEffectiveness({ ...options, promptEnv, clientId }), prepareDestination: prepareTechniqueTeleportDestinations, resolveActor: resolveTechniqueActor, assertTarget: assertTechniqueTarget, validatePreview: validateTechniquePreviewReferences, config, clientId });
             return invocation ? withTechniqueDestinationContext(invocation) : null;
         }
@@ -23844,7 +24034,37 @@ module.exports = function registerApiRoutes(scope) {
             };
         }
 
-        function buildTechniqueAttackOperation(entry, area = false) {
+        const areaAttackPositionAdjustments = Object.freeze({
+            center: { defenseModifier: 0, damageMultiplier: 1 },
+            near: { defenseModifier: 2, damageMultiplier: 1 },
+            edge: { defenseModifier: 4, damageMultiplier: 0.5 },
+            'behind cover': { defenseModifier: 6, damageMultiplier: 0.5 },
+            uncertain: { defenseModifier: 2, damageMultiplier: 1 }
+        });
+        const normalizeAreaAttackPosition = (value) => {
+            const normalized = (typeof value === 'string' ? value.trim() : '').toLowerCase().replace(/\s+/g, ' ');
+            if (!normalized || !Object.hasOwn(areaAttackPositionAdjustments, normalized)) {
+                throw new Error(`resolveAreaAttack received invalid target position "${value || ''}".`);
+            }
+            return normalized;
+        };
+
+        function combineAreaAttackCircumstances(shared, position, target) {
+            const normalize = entries => Array.isArray(entries)
+                ? entries.map(entry => ({
+                    amount: Number.isFinite(entry?.amount) ? entry.amount : 0,
+                    reason: typeof entry?.reason === 'string' ? entry.reason.trim() || null : null
+                }))
+                : [];
+            const positionName = normalizeAreaAttackPosition(position);
+            const { defenseModifier } = areaAttackPositionAdjustments[positionName];
+            const positionModifier = defenseModifier
+                ? [{ amount: -defenseModifier, reason: `Area position: ${positionName}` }]
+                : [];
+            return normalize(shared).concat(positionModifier, normalize(target));
+        }
+
+        function buildTechniqueAttackOperation(entry, area = false, normalized = false) {
             const ability = typeof entry?.ability === 'string' ? entry.ability.trim().toLowerCase() : '';
             const hasReference = entry?.techniqueOperationId !== undefined;
             const hasNewFlag = entry?.newTechniqueAttempt !== undefined;
@@ -23855,7 +24075,8 @@ module.exports = function registerApiRoutes(scope) {
                 return null;
             }
             const actor = resolveTechniqueActor(entry.attacker);
-            const knownTechniqueIds = new Set(TechniqueService.getAvailable(actor).map(technique => technique.techniqueId));
+            const availableTechniques = TechniqueService.getAvailable(actor);
+            const knownTechniqueIds = new Set(availableTechniques.map(technique => technique.techniqueId));
             for (const receipt of TechniqueService.getReceiptsForTurn(activeTechniqueTurnId || currentTurnToken)) {
                 if (receipt.actorId === actor.id) knownTechniqueIds.add(receipt.techniqueId);
             }
@@ -23867,22 +24088,48 @@ module.exports = function registerApiRoutes(scope) {
                 return null;
             }
             if (definitions.length !== 1) throw new Error('Technique ability is ambiguous; use useTechnique with its canonical techniqueId and sourceId.');
-            const targetIds = (area ? entry.targets.map(target => target.name) : [entry.defender]).map(name => resolveTechniqueActor(name).id);
-            const operation = { actor: actor.name, techniqueId: definitions[0].id, targetIds, intent: entry.intent || `Use ${definitions[0].name}`, ...(hasReference ? { operationId: entry.techniqueOperationId } : {}), ...(hasNewFlag ? { newAttempt: entry.newTechniqueAttempt } : {}) };
+            const definition = definitions[0];
+            const available = availableTechniques.find(technique => technique.techniqueId === definition.id);
+            const selectedSource = available?.sources?.find(source => source.sourceId === available.selectedSourceId);
+            const selfOnly = selectedSource
+                ? selectedSource.mechanics.target.kind === 'self'
+                : available?.sources?.length && available.sources.every(source => source.mechanics.target.kind === 'self');
+            if (selfOnly) {
+                if (hasReference || hasNewFlag) {
+                    throw new Error(`Attack ability "${definition.name}" (${definition.id}) is a self technique for "${actor.name}" (${actor.id}). Use a separate technique action with no targets for its activation or receipt reference, and use the ordinary attack for its intended defender.`);
+                }
+                // A weapon attack can name an ability that already affects the
+                // actor. A self-only activation has its own technique action.
+                return null;
+            }
+            const targets = area ? entry.targets : [{ name: entry.defender }];
+            const targetIds = targets.map(target => resolveTechniqueActor(target.name).id);
+            const functionName = area ? 'resolveAreaAttack' : 'resolveAttack';
+            const shared = area && !normalized
+                ? normalizeCircumstanceModifiers(entry.circumstanceModifiers, { functionName, fieldName: 'circumstanceModifiers' })
+                : entry.circumstanceModifiers;
+            const attackCircumstances = Object.fromEntries(targets.map((target, index) => {
+                if (!area) return [targetIds[index], normalized ? shared ?? [] : normalizeAttackCircumstances(shared, functionName)];
+                const modifiers = normalized ? target.circumstanceModifiers : normalizeCircumstanceModifiers(target.circumstanceModifiers, {
+                    functionName, fieldName: `targets[${index}].circumstanceModifiers`, invertAmount: true
+                });
+                return [targetIds[index], combineAreaAttackCircumstances(shared, target.position, modifiers)];
+            }));
+            const operation = { actor: actor.name, techniqueId: definition.id, targetIds, attackCircumstances, intent: entry.intent || `Use ${definition.name}`, ...(hasReference ? { operationId: entry.techniqueOperationId } : {}), ...(hasNewFlag ? { newAttempt: entry.newTechniqueAttempt } : {}) };
             if (entry.newTechniqueAttempt === true && !(typeof entry.intent === 'string' && entry.intent.trim())) throw new Error('A deliberate new technique attack requires an explicit intent.');
             return { actor, operation };
         }
 
         function techniqueForAttack(entry, area = false, executionOptions = {}) {
-            const planned = buildTechniqueAttackOperation(entry, area);
+            const planned = buildTechniqueAttackOperation(entry, area, true);
             if (!planned) return null;
-            const { actor, operation } = planned;
+            const { actor, operation: { attackCircumstances, ...operation } } = planned;
             const receipt = resolveTechniqueAttemptIdentity({ ...operation, actor, turnId: activeTechniqueTurnId || currentTurnToken });
             if (receipt) {
                 TechniqueService.retryReceiptNotification(receipt.operationId);
                 return Promise.resolve({ techniqueReceipt: receipt });
             }
-            return executeTechniqueOperation(operation, executionOptions).then(result => result.metadata.ignored ? { techniqueInvocation: result } : { techniqueReceipt: result.metadata.techniqueReceipt });
+            return executeTechniqueOperation(operation, { ...executionOptions, attackCircumstances }).then(result => result.metadata.ignored ? { techniqueInvocation: result } : { techniqueReceipt: result.metadata.techniqueReceipt });
         }
 
         function resolveAreaAttackToolCall({ areaAttackEntry, dieRollOverride = null, techniqueOperationId: executionOperationId = null, forcedSkillCheckRoll = null } = {}) {
@@ -23985,20 +24232,6 @@ module.exports = function registerApiRoutes(scope) {
                 }
                 return Number(((value / max) * 100).toFixed(2));
             };
-            const positionAdjustments = Object.freeze({
-                center: { defenseModifier: 0, damageMultiplier: 1 },
-                near: { defenseModifier: 2, damageMultiplier: 1 },
-                edge: { defenseModifier: 4, damageMultiplier: 0.5 },
-                'behind cover': { defenseModifier: 6, damageMultiplier: 0.5 },
-                uncertain: { defenseModifier: 2, damageMultiplier: 1 }
-            });
-            const normalizePosition = (value) => {
-                const normalized = cleanText(value).toLowerCase().replace(/\s+/g, ' ');
-                if (!normalized || !positionAdjustments[normalized]) {
-                    throw new Error(`resolveAreaAttack received invalid target position "${value || ''}".`);
-                }
-                return normalized;
-            };
             const sanitizeEffectName = (effect) => {
                 const name = cleanText(effect?.name);
                 if (!name || name.toLowerCase() === 'n/a') {
@@ -24052,7 +24285,7 @@ module.exports = function registerApiRoutes(scope) {
                     source: target,
                     actor: targetActor,
                     key: targetKey,
-                    position: normalizePosition(target.position)
+                    position: normalizeAreaAttackPosition(target.position)
                 };
             });
 
@@ -24064,32 +24297,13 @@ module.exports = function registerApiRoutes(scope) {
                 seenTargetKeys.add(target.key);
             }
 
-            const baseCircumstances = Array.isArray(areaAttackEntry.circumstanceModifiers)
-                ? areaAttackEntry.circumstanceModifiers.map(entry => ({
-                    amount: Number.isFinite(entry?.amount) ? entry.amount : 0,
-                    reason: cleanText(entry?.reason) || null
-                }))
-                : [];
-
             let sharedDieRoll = null;
             let sharedRoll = null;
             const computedEntries = [];
 
             for (const target of resolvedTargetEntries) {
                 const defenseInfo = target.source.defenseInfo || {};
-                const positionAdjustment = positionAdjustments[target.position];
-                const positionModifier = positionAdjustment.defenseModifier !== 0
-                    ? [{
-                        amount: -positionAdjustment.defenseModifier,
-                        reason: `Area position: ${target.position}`
-                    }]
-                    : [];
-                const targetCircumstances = Array.isArray(target.source.circumstanceModifiers)
-                    ? target.source.circumstanceModifiers.map(entry => ({
-                        amount: Number.isFinite(entry?.amount) ? entry.amount : 0,
-                        reason: cleanText(entry?.reason) || null
-                    }))
-                    : [];
+                const positionAdjustment = areaAttackPositionAdjustments[target.position];
                 const attackEntry = {
                     attacker: cleanText(areaAttackEntry.attacker),
                     defender: target.actor?.name || cleanText(target.source.name),
@@ -24106,9 +24320,7 @@ module.exports = function registerApiRoutes(scope) {
                     ability: cleanText(areaAttackEntry.ability) || 'N/A',
                     weapon: cleanText(areaAttackEntry.weapon) || 'N/A',
                     damageEffectiveness: target.source.damageEffectiveness,
-                    circumstanceModifiers: baseCircumstances
-                        .concat(positionModifier)
-                        .concat(targetCircumstances),
+                    circumstanceModifiers: combineAreaAttackCircumstances(areaAttackEntry.circumstanceModifiers, target.position, target.source.circumstanceModifiers),
                     areaAttack: {
                         position: target.position,
                         areaShape: cleanText(areaAttackEntry.areaShape) || null,
@@ -26726,6 +26938,11 @@ module.exports = function registerApiRoutes(scope) {
                         templateContext: promptVariables,
                         tinyBrain,
                         metadataLabel: aiMetricsLabel,
+                        debugChatOptions: {
+                            collector: entryCollector,
+                            clientId: stream?.clientId || null,
+                            locationId: locationOverride?.id || actor.currentLocation || currentPlayer?.currentLocation
+                        },
                         resultBuilders: {
                             turn_result_from_approved_prose: buildTurnResultFromApprovedProse
                         },
@@ -28024,7 +28241,8 @@ module.exports = function registerApiRoutes(scope) {
             const actionIntent = requestedAction?.role === 'user' && typeof requestedAction.content === 'string'
                 ? requestedAction.content.trim() : '';
             const itemFamilySummaryOnly = Boolean(actionIntent && !/^[!?@#\\]/.test(actionIntent));
-            scope.beginTurnPromptContext(newTurnToken, { itemFamilySummaryOnly });
+            const skipMemorySelectionPrompt = /^[@\\]/.test(actionIntent);
+            scope.beginTurnPromptContext(newTurnToken, { itemFamilySummaryOnly, skipMemorySelectionPrompt });
             const techniqueTurnId = typeof requestBody.requestId === 'string' && requestBody.requestId.trim() ? requestBody.requestId.trim() : newTurnToken;
             activeTechniqueTurnId = techniqueTurnId;
             const playerTechniqueInvocations = [];
@@ -28758,6 +28976,7 @@ module.exports = function registerApiRoutes(scope) {
                     }
                 }
 
+                const isCurrentLocationExit = Boolean(matchedExit);
                 if (!matchedExit && exitId && gameLocationExits?.has(exitId)) {
                     matchedExit = gameLocationExits.get(exitId) || null;
                 }
@@ -28774,6 +28993,7 @@ module.exports = function registerApiRoutes(scope) {
                 resolvedTravelContext = {
                     originLocation,
                     exit: matchedExit,
+                    isCurrentLocationExit,
                     destinationLocation
                 };
                 return resolvedTravelContext;
@@ -29238,7 +29458,8 @@ module.exports = function registerApiRoutes(scope) {
                 // Player mechanics now belong to the main action transcript in both modes.
                 // NPC and unrelated legacy callers retain the configured behavior.
                 const legacyPromptChecksEnabled = false;
-                const playerTechniqueSession = createPlayerTechniqueSession({ resolveActor: resolveTechniqueActor, resolveAttackOperation: (name, args) => buildTechniqueAttackOperation(args, name === 'resolveAreaAttack')?.operation || null });
+                const disciplinePolicy = TechniqueService.getAutomaticTechniqueDisciplines();
+                const playerTechniqueSession = createPlayerTechniqueSession({ disciplinePolicy, resolveActor: resolveTechniqueActor, resolveAttackOperation: (name, args) => buildTechniqueAttackOperation(args, name === 'resolveAreaAttack')?.operation || null });
                 let debugInfo = null;
                 let playerActionLogPayload = null;
                 const isPromptOnlyAction = isQuestionAction || isGenericPromptAction;
@@ -29248,42 +29469,8 @@ module.exports = function registerApiRoutes(scope) {
                     && typeof sanitizedUserContent === 'string'
                     && sanitizedUserContent.trim().length === 0;
                 baseDebugInfo.emptyPlayerAction = Boolean(isEmptyPlayerAction);
-                const shouldRunPlotSummaryForThisTurn = (
-                    userMessage
-                    && userMessage.role === 'user'
-                    && !isCommentOnlyAction
-                    && !isForcedEventAction
-                    && !isPromptOnlyAction
-                )
-                    ? shouldRunPlotSummaryThisTurn()
-                    : false;
-                const shouldRunPlotExpanderForThisTurn = (
-                    userMessage
-                    && userMessage.role === 'user'
-                    && !isCommentOnlyAction
-                    && !isForcedEventAction
-                    && !isPromptOnlyAction
-                )
-                    ? shouldRunPlotExpanderThisTurn()
-                    : false;
-                const shouldRunImprovementPromptForThisTurn = (
-                    userMessage
-                    && userMessage.role === 'user'
-                    && !isCommentOnlyAction
-                    && !isForcedEventAction
-                    && !isPromptOnlyAction
-                )
-                    ? shouldRunImprovementPromptThisTurn()
-                    : false;
-                const shouldRunMysteryBoxCleanupForThisTurn = (
-                    userMessage
-                    && userMessage.role === 'user'
-                    && !isCommentOnlyAction
-                    && !isForcedEventAction
-                    && !isPromptOnlyAction
-                )
-                    ? shouldRunMysteryBoxCleanupThisTurn()
-                    : false;
+                const countsForPlotPrompts = userMessage?.role === 'user'
+                    && !isCommentOnlyAction && !isForcedEventAction && !isPromptOnlyAction;
 
                 // Add the location with the id of currentPlayer.curentLocation to the player context if available
                 if (currentPlayer && currentPlayer.currentLocation) {
@@ -29291,7 +29478,15 @@ module.exports = function registerApiRoutes(scope) {
                 }
 
                 if (currentPlayer && userMessage && userMessage.role === 'user' && !isPromptOnlyAction) {
-                    if (itemFamilySummaryOnly && !isEmptyPlayerAction && !isForcedEventAction && !isCreativeModeAction) {
+                    const explicitUse = requestBody.metadata?.techniqueUse || requestBody.techniqueUse || userMessage?.metadata?.techniqueUse || null;
+                    if (itemFamilySummaryOnly && !isEmptyPlayerAction && !isForcedEventAction && !isCreativeModeAction
+                        && (favorActivationResult || explicitUse || !isAutomaticExitTravelAction({
+                            action: originalUserContent,
+                            travelMode: travelMetadata?.mode,
+                            travelContext: resolvedTravelContext,
+                            currentPlayer,
+                            players
+                        }))) {
                         await expandActionItemDetails(sanitizedUserContent, {
                             turnToken: newTurnToken, runtimeGeneration: requestRuntimeGenerationId, clientId: stream.clientId || null
                         });
@@ -29307,7 +29502,6 @@ module.exports = function registerApiRoutes(scope) {
                     }
 
                     if (!isEmptyPlayerAction && !isCreativeModeAction && !isForcedEventAction && !isPromptOnlyAction) {
-                        const explicitUse = requestBody.metadata?.techniqueUse || requestBody.techniqueUse || userMessage?.metadata?.techniqueUse || null;
                         if (explicitUse && explicitUse.actorId !== currentPlayer.id) throw new Error('Only the current player can submit a technique through the player action flow.');
                         const invocation = explicitUse ? await resolveTechniqueBeforeNarration({ actor: currentPlayer, actionText: typeof sanitizedUserContent === 'string' ? sanitizedUserContent : userMessage.content, turnId: techniqueTurnId, operationId: `${techniqueTurnId}:technique:player`, explicitUse, locationOverride: location, dieRollOverride: injectedDieRollOverride, forcedSkillCheckRoll: createForcedSkillCheckRollResolver({ enabled: forceSkillCheckRolls, stream, promptLabel: 'technique_check' }), clientId: stream.clientId }) : null;
                         if (invocation) {
@@ -29511,7 +29705,7 @@ module.exports = function registerApiRoutes(scope) {
                         }, newChatEntries);
                     }
 
-                    if (shouldRunPlotSummaryForThisTurn) {
+                    if (countsForPlotPrompts && shouldRunPlotSummaryThisTurn()) {
                         try {
                             void runPlotSummaryPrompt({
                                 locationOverride: location,
@@ -29524,7 +29718,7 @@ module.exports = function registerApiRoutes(scope) {
                             console.warn('Failed to schedule plot summary prompt:', plotSummaryScheduleError.message);
                         }
                     }
-                    if (shouldRunPlotExpanderForThisTurn) {
+                    if (countsForPlotPrompts && shouldRunPlotExpanderThisTurn()) {
                         try {
                             void runPlotExpanderPrompt({
                                 locationOverride: location,
@@ -29537,7 +29731,7 @@ module.exports = function registerApiRoutes(scope) {
                             console.warn('Failed to schedule plot expander prompt:', plotExpanderScheduleError.message);
                         }
                     }
-                    if (shouldRunImprovementPromptForThisTurn) {
+                    if (countsForPlotPrompts && shouldRunImprovementPromptThisTurn()) {
                         try {
                             scheduleImprovementPrompt({
                                 locationOverride: location,
@@ -29551,7 +29745,7 @@ module.exports = function registerApiRoutes(scope) {
                             console.warn('Failed to schedule improvement prompt:', improvementPromptScheduleError.message);
                         }
                     }
-                    if (shouldRunMysteryBoxCleanupForThisTurn) {
+                    if (countsForPlotPrompts && shouldRunMysteryBoxCleanupThisTurn()) {
                         try {
                             scheduleMysteryBoxCleanupPrompt({
                                 locationOverride: location,
@@ -29797,7 +29991,8 @@ module.exports = function registerApiRoutes(scope) {
                                 promptType: isCreativeModeAction ? 'creative-mode-action' : 'player-action',
                                 actionText: actionText,
                                 playerActionCombinedMechanics: !isCreativeModeAction,
-                                playerTechniqueAuthoringInstructions: !isCreativeModeAction ? getPlayerTechniqueAuthoringInstructions() : '',
+                                playerTechniqueAuthoringInstructions: !isCreativeModeAction ? getPlayerTechniqueAuthoringInstructions({ disciplinePolicy }) : '',
+                                techniqueDisciplinePolicyActive: Boolean(disciplinePolicy),
                                 techniqueSelectionInstructions: TechniqueSelectionContext.getTechniqueSelectionInstructions(),
                                 committedTechniqueResults: TechniqueService.getReceiptsForTurn(techniqueTurnId).map(projectTechniqueReceiptReport),
                                 techniqueExecutionFeedback: playerTechniqueInvocations.filter(invocation => invocation.metadata?.ignored).map(invocation => invocation.content),
@@ -30011,6 +30206,7 @@ module.exports = function registerApiRoutes(scope) {
                             textToCheck: forcedEventText,
                             sourceEntryId: storedUserEntry?.id,
                             stream,
+                            suppressHousekeeping: true,
                             entryCollector: newChatEntries
                         });
                         if (forcedEventResult && debugInfo) {
@@ -30289,7 +30485,7 @@ module.exports = function registerApiRoutes(scope) {
                             const reference = resolveTechniqueAttemptIdentity({ ...args, actor, turnId: techniqueTurnId });
                             if (reference) return;
                             if (TechniqueService.getStartBlocker(actor)) return;
-                            args.targetIds.forEach(id => assertTechniqueTarget(id, actor));
+                            args.targetIds?.forEach(id => assertTechniqueTarget(id, actor));
                             const preview = TechniqueService.preview({ ...args, actor, ...(args.acquisition ? { acquisition: args.acquisition } : args.candidate ? { acquisition: { provenance: { kind: 'discovery', reason: args.intent } } } : {}) });
                             validateTechniquePreviewReferences(preview, actor);
                         }
@@ -30317,6 +30513,7 @@ module.exports = function registerApiRoutes(scope) {
                         && !useTinyBrainPlayerAction
                 };
                 let validatedPlayerActionProse = null;
+                let playerActionNpcThoughts = [];
                 const modelSelectedPlayerDestinationOriginId = promptType === 'player-action'
                     && !promptVariablesSnapshot?.playerActionTravelDestination
                     ? promptVariablesSnapshot?.playerActionOriginLocationId || null
@@ -30360,6 +30557,11 @@ module.exports = function registerApiRoutes(scope) {
                         initialRenderedTemplate: tinyBrainRenderedPrompt,
                         templateContext: promptVariablesSnapshot,
                         tinyBrain: tinyBrainPromptConfig,
+                        debugChatOptions: {
+                            clientId: stream.clientId || null,
+                            collector: newChatEntries,
+                            parentId: storedUserEntry?.id
+                        },
                         runnerOptions: {
                             promptEnv,
                             parseXMLTemplate,
@@ -30413,6 +30615,10 @@ module.exports = function registerApiRoutes(scope) {
                                 }
                                 : null,
                             afterParse: async ({ parsed, checkpoint, messages, queueReservation, withNestedPrompt, appendLogSection }) => {
+                                if (checkpoint.parserName === 'player_action_npc_thoughts') {
+                                    playerActionNpcThoughts = parsed.value;
+                                    return null;
+                                }
                                 if (useTinyBrainResolutionPlans && checkpoint.parserName === 'technique_selection') {
                                     const content = TechniqueSelectionContext.renderSelectedTechniqueDetails(parsed.value, { actors: TechniqueSelectionContext.localTechniqueActors() });
                                     if (!content) return null;
@@ -30440,31 +30646,31 @@ module.exports = function registerApiRoutes(scope) {
                                                     playerTechniqueSession.commit(toolCall.techniqueAttemptKey);
                                                     return result;
                                                 }
-                                                if (toolCall.functionName === 'useTechnique') return withNestedPrompt(() => executeTechniqueOperation(toolCall.argumentsObject, {
-                                                    operationId: `${techniqueTurnId}:resolution:${toolCall.id.split(':resolution:')[1]}`,
-                                                    turnId: techniqueTurnId,
-                                                    dieRollOverride: injectedDieRollOverride,
-                                                    forcedSkillCheckRoll: forcedSkillCheckRollResolver,
-                                                    clientId: stream.clientId,
-                                                    assessDamageEffectiveness: options => assessTechniqueDamageEffectiveness({
-                                                        ...options,
-                                                        promptEnv,
-                                                        clientId: stream.clientId,
-                                                        conversation: {
-                                                            messages: resolutionMessages,
-                                                            metadataLabel: promptMetadataLabel,
-                                                            queueReservation,
-                                                            appendLogSection,
-                                                            onAccepted: ({ messages: acceptedMessages, question, answer }) => {
-                                                                resolutionMessages = acceptedMessages;
-                                                                resolutionRetainedMessages.push(
-                                                                    { key: `${toolCall.id}:damage-question`, message: question },
-                                                                    { key: `${toolCall.id}:damage-answer`, message: answer }
-                                                                );
-                                                            }
+                                                if (toolCall.functionName === 'useTechnique') {
+                                                    const assessmentConversation = kind => ({
+                                                        messages: resolutionMessages,
+                                                        metadataLabel: promptMetadataLabel,
+                                                        queueReservation,
+                                                        appendLogSection,
+                                                        onAccepted: ({ question, answer }) => {
+                                                            retainResolutionMessage(`${toolCall.id}:${kind}-question`, question);
+                                                            retainResolutionMessage(`${toolCall.id}:${kind}-answer`, answer);
                                                         }
-                                                    })
-                                                })).then(result => { playerTechniqueSession.commit(toolCall.techniqueAttemptKey); return result; }).catch(error => { throw playerTechniqueSession.reject(toolCall.techniqueAttemptKey, error, toolCall.argumentsObject); });
+                                                    });
+                                                    return withNestedPrompt(() => executeTechniqueOperation(toolCall.argumentsObject, {
+                                                        operationId: `${techniqueTurnId}:resolution:${toolCall.id.split(':resolution:')[1]}`,
+                                                        turnId: techniqueTurnId,
+                                                        dieRollOverride: injectedDieRollOverride,
+                                                        forcedSkillCheckRoll: forcedSkillCheckRollResolver,
+                                                        clientId: stream.clientId,
+                                                        attackCircumstances: toolCall.attackCircumstances,
+                                                        circumstanceConversation: () => assessmentConversation('circumstance'),
+                                                        assessDamageEffectiveness: options => assessTechniqueDamageEffectiveness({
+                                                            ...options, promptEnv, clientId: stream.clientId,
+                                                            conversation: assessmentConversation('damage')
+                                                        })
+                                                    })).then(result => { playerTechniqueSession.commit(toolCall.techniqueAttemptKey); return result; }).catch(error => { throw playerTechniqueSession.reject(toolCall.techniqueAttemptKey, error, toolCall.argumentsObject); });
+                                                }
                                                 const preResolved = resolvePreResolvedPlayerActionHiddenContestToolCall({
                                                     name: toolCall.functionName,
                                                     functionName: toolCall.functionName,
@@ -30562,7 +30768,6 @@ module.exports = function registerApiRoutes(scope) {
                             complete: async ({
                             messages,
                             checkpoint,
-                            attempt,
                             isFinal,
                             logFilePath,
                             queueReservation,
@@ -30571,7 +30776,6 @@ module.exports = function registerApiRoutes(scope) {
                             const stepLabel = isFinal
                                 ? 'final response'
                                 : `checkpoint ${checkpoint.index + 1}`;
-                            stream.status('player_action:prompt', `Awaiting tiny-brain ${stepLabel} (attempt ${attempt + 1})...`);
                             let stageRequestOptions = {
                                 ...requestOptions,
                                 messages,
@@ -30586,7 +30790,12 @@ module.exports = function registerApiRoutes(scope) {
                                 && (checkpoint?.parserName === 'player_action_destination_name_or_na' || checkpoint?.parserName === 'technique_selection');
                             const isHiddenContestCheckpoint = !isFinal
                                 && checkpoint?.parserName === 'player_action_hidden_contests';
-                            const stageToolDefinitions = isDestinationContextCheckpoint
+                            const isNpcThoughtsCheckpoint = !isFinal
+                                && checkpoint?.parserName === 'player_action_npc_thoughts';
+                            if (isNpcThoughtsCheckpoint) {
+                                stageRequestOptions.xmlSchema = 'npc-thoughts.schema.xml';
+                            }
+                            const stageToolDefinitions = (isDestinationContextCheckpoint || isNpcThoughtsCheckpoint)
                                 ? []
                                 : (isHiddenContestCheckpoint
                                     ? tinyBrainPlayerActionHiddenContestTools
@@ -31078,6 +31287,19 @@ module.exports = function registerApiRoutes(scope) {
                             excludeFromBaseContextHistory: true
                         };
                     }
+                    let npcThoughtsEntry = null;
+                    if (playerActionNpcThoughts.length) {
+                        if (!storedUserEntry) {
+                            throw new Error('Cannot save NPC thoughts without the player action they precede.');
+                        }
+                        npcThoughtsEntry = recordNpcThoughts(playerActionNpcThoughts, {
+                            locationId: storedUserEntry.locationId,
+                            parentId: storedUserEntry.id,
+                            collector: newChatEntries,
+                            beforeEntry: storedUserEntry,
+                            worldTime: storedUserEntry.metadata?.worldTime
+                        });
+                    }
                     const aiResponseEntry = shouldPersistGenericResponse
                         ? pushChatEntry(responseEntryPayload, newChatEntries, aiResponseLocationId, { completesUserInput: true })
                         : null;
@@ -31096,6 +31318,7 @@ module.exports = function registerApiRoutes(scope) {
 
                     if (aiResponseEntry && !haltAfterPlayerAction) {
                         try {
+                            await summarizeChatEntry(npcThoughtsEntry);
                             await summarizeChatEntry(aiResponseEntry, { location, type: aiResponseEntryType });
                         } catch (summaryError) {
                             recordTurnContextError(summaryError, requestRuntimeGenerationId);
@@ -31326,47 +31549,6 @@ module.exports = function registerApiRoutes(scope) {
                         return await respond(responseData);
                     }
 
-                    try {
-                        if (shouldRunPlotSummaryForThisTurn) {
-                            void runPlotSummaryPrompt({
-                                locationOverride: location,
-                                entryCollector: newChatEntries,
-                                parentEntryId: aiResponseEntry?.id || null,
-                                locationId: aiResponseLocationId
-                            });
-                        }
-                    } catch (plotSummaryScheduleError) {
-                        recordTurnContextError(plotSummaryScheduleError, requestRuntimeGenerationId);
-                        console.warn('Failed to schedule plot summary prompt:', plotSummaryScheduleError.message);
-                    }
-                    try {
-                        if (shouldRunPlotExpanderForThisTurn) {
-                            void runPlotExpanderPrompt({
-                                locationOverride: location,
-                                entryCollector: newChatEntries,
-                                parentEntryId: aiResponseEntry?.id || null,
-                                locationId: aiResponseLocationId
-                            });
-                        }
-                    } catch (plotExpanderScheduleError) {
-                        recordTurnContextError(plotExpanderScheduleError, requestRuntimeGenerationId);
-                        console.warn('Failed to schedule plot expander prompt:', plotExpanderScheduleError.message);
-                    }
-                    if (shouldRunImprovementPromptForThisTurn) {
-                        try {
-                            scheduleImprovementPrompt({
-                                locationOverride: location,
-                                entryCollector: newChatEntries,
-                                parentEntryId: aiResponseEntry?.id || null,
-                                locationId: aiResponseLocationId,
-                                clientId: stream.clientId || null,
-                                sourceRequestId: stream.requestId || null
-                            });
-                        } catch (improvementPromptScheduleError) {
-                            console.warn('Failed to schedule improvement prompt:', improvementPromptScheduleError.message);
-                        }
-                    }
-
                     let eventResult = null;
                     let questResult = null;
                     let originEventResult = null;
@@ -31376,6 +31558,7 @@ module.exports = function registerApiRoutes(scope) {
                     let vehicleMovement = null;
                     let playerMovementSummary = null;
                     let userInput = null;
+                    let runTurnMaintenance = null;
                     const turnPlayerForMaintenance = currentPlayer;
                     const skipMaintenanceForQuestError = error =>
                         PromptFailureReporter.isCancellation(error)
@@ -31507,7 +31690,7 @@ module.exports = function registerApiRoutes(scope) {
                                 }
                                 location = travelResult.location;
                                 traveledToLocationId = travelResult.traveledToLocationId || traveledToLocationId;
-                                questResult = await runQuestBeforeMaintenance(eventResult, travelResult.runDeferredMaintenance);
+                                runTurnMaintenance = travelResult.runDeferredMaintenance;
                             } else {
                                 const textToCheck = stripHiddenNotesFromText(aiResponse);
                                 const suppressDirectTravelPromptMutation = Boolean(currentActionIsTravel
@@ -31530,15 +31713,15 @@ module.exports = function registerApiRoutes(scope) {
                                     entryCollector: newChatEntries,
                                     suppressHousekeeping: true
                                 });
-                                questResult = await runQuestBeforeMaintenance(eventResult, () =>
+                                runTurnMaintenance = () =>
                                     runAutomaticMaintenancePrompts({
                                         textToCheck,
                                         actionText: (includePlayerActionForEventChecks && userInput) ? userInput : null,
                                         stream,
-                                        locationOverride: location || null,
+                                        locationOverride: Globals.location || location || null,
                                         eventResult,
                                         entryCollector: newChatEntries
-                                    }));
+                                    });
                             }
                         } catch (eventError) {
                             if (TurnEventRecovery.isDecision(eventError)) {
@@ -31715,8 +31898,8 @@ module.exports = function registerApiRoutes(scope) {
                         }
                     }
 
-                    if (questResult) {
-                        //console.log("[QuestDebug] questResult from runQuestChecks:", questResult);
+                    async function applyTurnQuestResult({ afterCharacterActions = false } = {}) {
+                        if (!questResult) return;
                         try {
                             const questCompletionEntries = Events.parseQuestObjectiveStatusXml(questResult);
                             console.debug('[QuestDebug] questCompletionEntries parsed:', questCompletionEntries);
@@ -31774,7 +31957,7 @@ module.exports = function registerApiRoutes(scope) {
                                         if (!Array.isArray(eventResult[key])) {
                                             eventResult[key] = [];
                                         }
-                                        eventResult[key].push(...values);
+                                        if (eventResult[key] !== responseData[key]) eventResult[key].push(...values);
                                     }
                                 };
 
@@ -31824,6 +32007,23 @@ module.exports = function registerApiRoutes(scope) {
                                     questObjectivesCompleted: questProcessingContext.completedQuestObjectives
                                 });
 
+                                if (afterCharacterActions) {
+                                    appendEventSummariesToChat({
+                                        summaryLabel: '📋 Events – Quest Update',
+                                        statusLabel: '🌀 Status Changes – Quest Update',
+                                        experienceAwards: questProcessingContext.experienceAwards,
+                                        currencyChanges: questProcessingContext.currencyChanges,
+                                        environmentalDamageEvents: questProcessingContext.environmentalDamageEvents,
+                                        needBarChanges: questProcessingContext.needBarChanges,
+                                        dispositionChanges: questProcessingContext.dispositionChanges,
+                                        factionReputationChanges: questProcessingContext.factionReputationChanges,
+                                        ownershipChanges: questProcessingContext.ownershipChanges,
+                                        individualFavorChanges: questProcessingContext.individualFavorChanges,
+                                        parentId: aiResponseEntry?.id || null,
+                                        locationId: location?.id || aiResponseLocationId
+                                    }, newChatEntries);
+                                }
+
                                 if (questProcessingContext.questCompletionRewards.length) {
                                     if (!eventResult) {
                                         eventResult = { structured: questEventsContainer };
@@ -31851,6 +32051,8 @@ module.exports = function registerApiRoutes(scope) {
                             console.warn('Failed to process quest objective completions:', questProcessingError.message);
                         }
                     }
+
+                    if (isForcedEventAction) await applyTurnQuestResult();
 
                     if (travelMetadataIsEventDriven && currentActionIsTravel) {
                         traveledToLocationId = requireLocationId(travelMetadata?.exit?.destinationId, 'travel destination');
@@ -32175,123 +32377,6 @@ module.exports = function registerApiRoutes(scope) {
                         }
                     }
 
-                    if (Array.isArray(eventResult?.questRewards) && eventResult.questRewards.length) {
-                        responseData.questRewards = eventResult.questRewards;
-                        for (const rewardEntry of eventResult.questRewards) {
-                            if (!rewardEntry || typeof rewardEntry.message !== 'string') {
-                                logQuestRewardStorageTrace('chat-storage:skipped', {
-                                    origin: 'player-action',
-                                    rewardEntry,
-                                    requestId: stream?.requestId || null,
-                                    clientId: stream?.clientId || null,
-                                    reason: 'missing-string-message'
-                                });
-                                continue;
-                            }
-
-                            logQuestRewardStorageTrace('chat-storage:start', {
-                                origin: 'player-action',
-                                rewardEntry,
-                                requestId: stream?.requestId || null,
-                                clientId: stream?.clientId || null
-                            });
-
-                            const rewardSummaryLines = getQuestRewardSummaryLines(rewardEntry);
-                            if (rewardSummaryLines.length) {
-                                const summaryLabel = rewardEntry.questName
-                                    ? `🏆 Quest Completed – ${rewardEntry.questName}`
-                                    : '🏆 Quest Completed';
-                                const summaryItems = rewardSummaryLines.map(line => ({
-                                    description: line.text,
-                                    metadata: line.metadata,
-                                    entityRefs: line.entityRefs,
-                                    icon: '🎁',
-                                    category: 'quest_reward'
-                                }));
-                                recordEventSummaryEntry({
-                                    label: summaryLabel,
-                                    events: summaryItems,
-                                    timestamp: aiResponseEntry?.timestamp || new Date().toISOString(),
-                                    parentId: aiResponseEntry?.id || null,
-                                    locationId: aiResponseLocationId
-                                }, newChatEntries);
-                            }
-
-	                            const questRewardEntry = pushChatEntry({
-	                                role: 'assistant',
-	                                content: rewardEntry.message,
-	                                type: 'quest-reward',
-	                                locationId: aiResponseLocationId,
-	                                metadata: {
-	                                    questId: rewardEntry.questId || null,
-	                                    questName: rewardEntry.questName || null
-	                                }
-	                            }, newChatEntries, aiResponseLocationId);
-	                            notifyVisibleProseEntryStored(questRewardEntry, {
-	                                stream,
-	                                proseType: 'quest-reward'
-	                            });
-	                            logQuestRewardStorageTrace('chat-storage:complete', {
-	                                origin: 'player-action',
-	                                rewardEntry,
-	                                requestId: stream?.requestId || null,
-	                                clientId: stream?.clientId || null,
-	                                chatEntry: questRewardEntry
-	                            });
-	                        }
-	                    }
-
-                    if ((originEventResult || destinationEventResult)
-                        && Array.isArray(eventResult?.questObjectivesCompleted)
-                        && eventResult.questObjectivesCompleted.length) {
-                        responseData.questObjectivesCompleted = eventResult.questObjectivesCompleted;
-
-                        const groupedObjectives = new Map();
-                        for (const objective of eventResult.questObjectivesCompleted) {
-                            if (!objective) {
-                                continue;
-                            }
-                            const questLabel = objective.questName || objective.questId || 'Quest';
-                            if (!groupedObjectives.has(questLabel)) {
-                                groupedObjectives.set(questLabel, []);
-                            }
-                            groupedObjectives.get(questLabel).push(objective);
-                        }
-
-                        for (const [questLabel, objectives] of groupedObjectives.entries()) {
-                            const summaryItems = objectives.map(item => {
-                                const hasIndex = Number.isFinite(item.objectiveIndex);
-                                const displayNumber = hasIndex ? item.objectiveIndex + 1 : null;
-                                const description = item.objectiveDescription || (displayNumber !== null ? `Objective ${displayNumber}` : 'Objective completed');
-                                let label = displayNumber !== null ? `Objective ${displayNumber}: ${description}` : description;
-                                const reason = typeof item.reason === 'string' ? item.reason.trim() : '';
-                                if (reason) {
-                                    label = `${label} - ${reason}`;
-                                }
-                                if (item.questJustCompleted || (!item.questJustCompleted && item.questCompleted)) {
-                                    label = `${label} (Quest complete!)`;
-                                }
-                                return {
-                                    description: label,
-                                    icon: '✅',
-                                    category: 'quest_reward'
-                                };
-                            });
-
-                            recordEventSummaryEntry({
-                                label: `✅ Quest Update – ${questLabel}`,
-                                events: summaryItems,
-                                timestamp: aiResponseEntry?.timestamp || new Date().toISOString(),
-                                parentId: aiResponseEntry?.id || null,
-                                locationId: aiResponseLocationId
-                            }, newChatEntries);
-                        }
-                    }
-
-                    if (Array.isArray(eventResult?.followupResults) && eventResult.followupResults.length) {
-                        responseData.followupEventChecks = eventResult.followupResults.map(RewardEventPresentation.publicEventResult);
-                    }
-
                     const actionResolutionsForLogging = Array.isArray(responseData.actionResolutions)
                         ? (responseData.checkResultsRecorded === true
                             ? []
@@ -32389,6 +32474,7 @@ module.exports = function registerApiRoutes(scope) {
                         }
                     }
 
+                    let npcTurns = null;
                     try {
                         let skipNpcTurns = Boolean(isForcedEventAction);
                         const skipRandomEvents = Boolean(isForcedEventAction);
@@ -32461,7 +32547,6 @@ module.exports = function registerApiRoutes(scope) {
                         // Set this to true so NPCs don't hijack player movement.
                         Globals.processedMove = true;
 
-                        let npcTurns = null;
                         if (!skipNpcTurns) {
                             const excludedNpcIds = collectSuccessfulNpcAttackActorIds(
                                 toolInvocations,
@@ -32578,6 +32663,176 @@ module.exports = function registerApiRoutes(scope) {
                         console.warn('Failed to process NPC turns after player action:', npcTurnError.message);
                     }
 
+                    if (runTurnMaintenance) {
+                        const postProcessingErrorCount = eventResult?.postProcessingErrors?.length || 0;
+                        const npcQuestEvidence = npcTurns?.map(turn => ({ structured: turn?.events }))
+                            .find(result => Events.eventResultIndicatesAnyQuestObjectivesCompleted(result));
+                        questResult = await runQuestBeforeMaintenance(npcQuestEvidence || eventResult, runTurnMaintenance);
+                        await applyTurnQuestResult({ afterCharacterActions: true });
+                        responseData.postProcessingErrors = mergeEventArrays(
+                            responseData.postProcessingErrors,
+                            eventResult?.postProcessingErrors?.slice(postProcessingErrorCount)
+                        );
+                    }
+
+                    if (Array.isArray(eventResult?.questRewards) && eventResult.questRewards.length) {
+                        responseData.questRewards = eventResult.questRewards;
+                        for (const rewardEntry of eventResult.questRewards) {
+                            if (!rewardEntry || typeof rewardEntry.message !== 'string') {
+                                logQuestRewardStorageTrace('chat-storage:skipped', {
+                                    origin: 'player-action',
+                                    rewardEntry,
+                                    requestId: stream?.requestId || null,
+                                    clientId: stream?.clientId || null,
+                                    reason: 'missing-string-message'
+                                });
+                                continue;
+                            }
+
+                            logQuestRewardStorageTrace('chat-storage:start', {
+                                origin: 'player-action',
+                                rewardEntry,
+                                requestId: stream?.requestId || null,
+                                clientId: stream?.clientId || null
+                            });
+
+                            const rewardSummaryLines = getQuestRewardSummaryLines(rewardEntry);
+                            if (rewardSummaryLines.length) {
+                                const summaryLabel = rewardEntry.questName
+                                    ? `🏆 Quest Completed – ${rewardEntry.questName}`
+                                    : '🏆 Quest Completed';
+                                const summaryItems = rewardSummaryLines.map(line => ({
+                                    description: line.text,
+                                    metadata: line.metadata,
+                                    entityRefs: line.entityRefs,
+                                    icon: '🎁',
+                                    category: 'quest_reward'
+                                }));
+                                recordEventSummaryEntry({
+                                    label: summaryLabel,
+                                    events: summaryItems,
+                                    timestamp: aiResponseEntry?.timestamp || new Date().toISOString(),
+                                    parentId: aiResponseEntry?.id || null,
+                                    locationId: aiResponseLocationId
+                                }, newChatEntries);
+                            }
+
+	                            const questRewardEntry = pushChatEntry({
+	                                role: 'assistant',
+	                                content: rewardEntry.message,
+	                                type: 'quest-reward',
+	                                locationId: aiResponseLocationId,
+	                                metadata: {
+	                                    questId: rewardEntry.questId || null,
+	                                    questName: rewardEntry.questName || null
+	                                }
+	                            }, newChatEntries, aiResponseLocationId);
+	                            notifyVisibleProseEntryStored(questRewardEntry, {
+	                                stream,
+	                                proseType: 'quest-reward'
+	                            });
+	                            logQuestRewardStorageTrace('chat-storage:complete', {
+	                                origin: 'player-action',
+	                                rewardEntry,
+	                                requestId: stream?.requestId || null,
+	                                clientId: stream?.clientId || null,
+	                                chatEntry: questRewardEntry
+	                            });
+	                        }
+	                    }
+
+                    if ((originEventResult || destinationEventResult || questResult)
+                        && Array.isArray(eventResult?.questObjectivesCompleted)
+                        && eventResult.questObjectivesCompleted.length) {
+                        responseData.questObjectivesCompleted = eventResult.questObjectivesCompleted;
+
+                        const groupedObjectives = new Map();
+                        for (const objective of eventResult.questObjectivesCompleted) {
+                            if (!objective) {
+                                continue;
+                            }
+                            const questLabel = objective.questName || objective.questId || 'Quest';
+                            if (!groupedObjectives.has(questLabel)) {
+                                groupedObjectives.set(questLabel, []);
+                            }
+                            groupedObjectives.get(questLabel).push(objective);
+                        }
+
+                        for (const [questLabel, objectives] of groupedObjectives.entries()) {
+                            const summaryItems = objectives.map(item => {
+                                const hasIndex = Number.isFinite(item.objectiveIndex);
+                                const displayNumber = hasIndex ? item.objectiveIndex + 1 : null;
+                                const description = item.objectiveDescription || (displayNumber !== null ? `Objective ${displayNumber}` : 'Objective completed');
+                                let label = displayNumber !== null ? `Objective ${displayNumber}: ${description}` : description;
+                                const reason = typeof item.reason === 'string' ? item.reason.trim() : '';
+                                if (reason) {
+                                    label = `${label} - ${reason}`;
+                                }
+                                if (item.questJustCompleted || (!item.questJustCompleted && item.questCompleted)) {
+                                    label = `${label} (Quest complete!)`;
+                                }
+                                return {
+                                    description: label,
+                                    icon: '✅',
+                                    category: 'quest_reward'
+                                };
+                            });
+
+                            recordEventSummaryEntry({
+                                label: `✅ Quest Update – ${questLabel}`,
+                                events: summaryItems,
+                                timestamp: aiResponseEntry?.timestamp || new Date().toISOString(),
+                                parentId: aiResponseEntry?.id || null,
+                                locationId: aiResponseLocationId
+                            }, newChatEntries);
+                        }
+                    }
+
+                    if (Array.isArray(eventResult?.followupResults) && eventResult.followupResults.length) {
+                        responseData.followupEventChecks = eventResult.followupResults.map(RewardEventPresentation.publicEventResult);
+                    }
+
+                    try {
+                        if (countsForPlotPrompts && shouldRunPlotSummaryThisTurn()) {
+                            void runPlotSummaryPrompt({
+                                locationOverride: location,
+                                entryCollector: newChatEntries,
+                                parentEntryId: aiResponseEntry?.id || null,
+                                locationId: aiResponseLocationId
+                            });
+                        }
+                    } catch (plotSummaryScheduleError) {
+                        recordTurnContextError(plotSummaryScheduleError, requestRuntimeGenerationId);
+                        console.warn('Failed to schedule plot summary prompt:', plotSummaryScheduleError.message);
+                    }
+                    try {
+                        if (countsForPlotPrompts && shouldRunPlotExpanderThisTurn()) {
+                            void runPlotExpanderPrompt({
+                                locationOverride: location,
+                                entryCollector: newChatEntries,
+                                parentEntryId: aiResponseEntry?.id || null,
+                                locationId: aiResponseLocationId
+                            });
+                        }
+                    } catch (plotExpanderScheduleError) {
+                        recordTurnContextError(plotExpanderScheduleError, requestRuntimeGenerationId);
+                        console.warn('Failed to schedule plot expander prompt:', plotExpanderScheduleError.message);
+                    }
+                    if (countsForPlotPrompts && shouldRunImprovementPromptThisTurn()) {
+                        try {
+                            scheduleImprovementPrompt({
+                                locationOverride: location,
+                                entryCollector: newChatEntries,
+                                parentEntryId: aiResponseEntry?.id || null,
+                                locationId: aiResponseLocationId,
+                                clientId: stream.clientId || null,
+                                sourceRequestId: stream.requestId || null
+                            });
+                        } catch (improvementPromptScheduleError) {
+                            console.warn('Failed to schedule improvement prompt:', improvementPromptScheduleError.message);
+                        }
+                    }
+
                     const generatedNpcIdsThisTurn = [];
                     for (const [candidateId, candidate] of players.entries()) {
                         if (!candidate || !candidate.isNPC) {
@@ -32630,7 +32885,7 @@ module.exports = function registerApiRoutes(scope) {
                         console.warn('Failed to schedule offscreen NPC activity prompt:', offscreenScheduleError.message);
                     }
 
-                    if (shouldRunMysteryBoxCleanupForThisTurn) {
+                    if (countsForPlotPrompts && shouldRunMysteryBoxCleanupThisTurn()) {
                         try {
                             scheduleMysteryBoxCleanupPrompt({
                                 locationOverride: location,
@@ -36333,9 +36588,7 @@ module.exports = function registerApiRoutes(scope) {
                         ? Boolean(destinationLocation.visited)
                         : false;
                     if (destinationLocation) {
-                        exit.destinationName = destinationLocation.name
-                            || destinationLocation.stubMetadata?.blueprintDescription
-                            || exit.destination;
+                        exit.destinationName = getExitTravelDestinationName(destinationLocation, exit.destination);
                     }
 
                     const destinationRegionId = exit.destinationRegion || null;
@@ -38784,6 +39037,16 @@ module.exports = function registerApiRoutes(scope) {
                         locationId: destinationLocation.id
                     });
                 }
+                const arrivalQuestCheck = await processArrivalQuestCheck({
+                    player: npc,
+                    location: destinationLocation,
+                    originLocation,
+                    movementSummary: fastTravelSummaryItem,
+                    method: accountTravelTime ? 'fast travel' : 'teleportation',
+                    eventResult: whileYouWereAwayResult?.eventResult,
+                    clientId
+                });
+                arrivalProcessingError = mergeArrivalQuestCheckErrors(arrivalProcessingError, arrivalQuestCheck.errors);
 
                 let previousLocationPayload = null;
                 if (originLocation && typeof buildLocationResponse === 'function') {
@@ -38820,6 +39083,7 @@ module.exports = function registerApiRoutes(scope) {
                     arrivalProcessingError,
                     message: `${npc.name || (isNpc ? 'NPC' : 'Player')} teleported successfully.`
                 };
+                RewardEventPresentation.copyChanges(responsePayload, arrivalQuestCheck.result);
 
                 if (fastTravelSummaryEntry && clientId) {
                     try {
@@ -41049,6 +41313,8 @@ module.exports = function registerApiRoutes(scope) {
                     const generation = variables.mainQuestGeneration || null;
                     const sectionContext = {
                         stageCount: generation?.stageCount,
+                        stageRange: generation?.stageRange,
+                        usesSubstages: generation?.usesSubstages === true,
                         followHeroJourney: generation?.followHeroJourney === true,
                         mode: generation?.mode,
                         mainQuest: mainQuestForSections,
@@ -41127,7 +41393,7 @@ module.exports = function registerApiRoutes(scope) {
             });
         }
 
-        async function createMainQuestStageQuest({ mainQuest, stage, summary, giver }) {
+        async function createMainQuestStageQuest({ mainQuest, stage, substage, summary, giver, endingReward = false }) {
             const questHandler = Events?._handlers?.received_quest;
             if (typeof questHandler !== 'function') {
                 throw new Error('Main quest stage quests require the Events received_quest handler.');
@@ -41143,14 +41409,64 @@ module.exports = function registerApiRoutes(scope) {
                 updatedQuests: [],
                 pendingQuestOffers: []
             };
-            await questHandler.call(Events, [{
-                summary,
-                giver: typeof giver === 'string' ? giver : '',
-                questLine: { questLineId: mainQuest.id, stageId: stage.id }
-            }], questContext);
+            try {
+                await questHandler.call(Events, [{
+                    summary,
+                    giver: typeof giver === 'string' ? giver : '',
+                    questLine: {
+                        questLineId: mainQuest.id, stageId: stage.id,
+                        ...(substage && { substageId: substage.id }),
+                        ...(endingReward && { endingReward: true })
+                    }
+                }], questContext);
+            } catch (cause) {
+                const attachedQuestId = (substage || endingReward) && (questContext.attachedSubstageQuestId
+                    || questContext.attachedEndingRewardQuestId || questContext.stageQuests?.[0]?.id);
+                if (!attachedQuestId) throw cause;
+                const error = new Error(cause.message, { cause });
+                error.attachedQuestId = attachedQuestId;
+                if (cause.code) error.code = cause.code;
+                throw error;
+            }
             const [quest] = questContext.stageQuests || [];
             if (!quest) throw new Error(`Quest generation produced no quest for main quest stage "${stage.title}".`);
             return quest;
+        }
+
+        async function completeMainQuestEndingReward({ mainQuest, quest, stageOutcome }) {
+            scope.assertRewardGameplayCurrent();
+            const player = currentPlayer;
+            if (player?.getQuestById(quest.id) !== quest || quest.questLineId !== mainQuest.id
+                || quest.id !== mainQuest.endingRewardQuestId || quest.objectives.length !== 1) {
+                throw new Error(`Main quest "${mainQuest.title}" needs its saved completion reward quest and objective before claiming rewards.`);
+            }
+            let index = 0;
+            for (let candidate = player.getQuestByIndex(index); candidate !== quest; candidate = player.getQuestByIndex(++index)) {
+                if (!candidate) throw new Error(`Quest "${quest.name}" is not in the player's canonical quest list.`);
+            }
+            const location = getCurrentPlayerLocation();
+            const region = location && findRegionByLocationId(location.id);
+            const context = { player, location, region, stream: null, allowEnvironmentalEffects: false,
+                questRewardTraceOrigin: 'main-quest-ending' };
+            await Events.processQuestObjectiveCompletionEntries([{
+                questIndex: index + 1, objectiveIndex: 1, statusReason: stageOutcome
+            }], context);
+            scope.assertRewardGameplayCurrent();
+            const error = context.questCompletionErrors[0];
+            if (error || !quest.rewardClaimed) {
+                const cause = new Error(error?.message || `The reward for "${quest.name}" is still pending.`);
+                if (error?.stack) cause.stack = error.stack;
+                if (error?.code) cause.code = error.code;
+                throw cause;
+            }
+            for (const reward of context.questCompletionRewards) {
+                if (!reward.message?.trim()) continue;
+                const entry = pushChatEntry({
+                    role: 'assistant', type: 'quest-reward', content: reward.message,
+                    metadata: { mainQuestId: mainQuest.id, questId: quest.id, questName: quest.name }
+                }, null, location?.id || player.currentLocation);
+                notifyVisibleProseEntryStored(entry, { proseType: 'quest-reward' });
+            }
         }
 
         const pendingMainQuestContextNotifications = new WeakMap();
@@ -41200,10 +41516,10 @@ module.exports = function registerApiRoutes(scope) {
                 try { result = await operation(); } catch (error) { errors.push(error); }
                 let captureRetained = false;
                 try {
-                    // Existing native partial commits remain visible on failure;
-                    // a failed new plot is not announced as fully initialized.
-                    if (!errors.length || before) {
-                        const acceptedMainQuestId = MainQuest.getActive()?.id || null;
+                    const active = MainQuest.getActive();
+                    // A substage-mode start can commit its premise and plan before activation fails.
+                    if (!errors.length || before || active?.usesSubstages) {
+                        const acceptedMainQuestId = active?.id || null;
                         const pending = { identity, input: null, capture, delivered: false,
                             buildInput: () => {
                                 const text = scope.renderMainQuestContext();
@@ -41265,6 +41581,11 @@ module.exports = function registerApiRoutes(scope) {
             runPrompt: runMainQuestPrompt,
             resolvers: mainQuestRuntimeResolvers,
             createStageQuest: createMainQuestStageQuest,
+            createEndingRewardQuest: ({ mainQuest, stage, ending, stageOutcome }) => createMainQuestStageQuest({
+                mainQuest, stage, endingReward: true,
+                summary: `The main quest "${mainQuest.title}" succeeded. Premise: ${mainQuest.premise}\nActual outcome: ${stageOutcome}\nEnding: ${ending.description}`
+            }),
+            completeEndingRewardQuest: completeMainQuestEndingReward,
             getQuestById: id => currentPlayer?.getQuestById?.(id)
                 || (Array.isArray(currentPlayer?.quests) ? currentPlayer.quests.find(quest => quest.id === id) : null)
                 || Quest.getById(id),
@@ -41276,21 +41597,26 @@ module.exports = function registerApiRoutes(scope) {
             scheduleEvent: args => scheduledEventScheduler.scheduleEvent(args),
             ScheduledEvent,
             Tracker,
-            storeStageProse: async ({ mainQuest, stage, quest, prose }) => {
+            storeStageProse: async ({ mainQuest, stage, substage, quest, prose }) => {
                 const locationId = currentPlayer?.currentLocation || null;
-                const entry = pushChatEntry({
+                const existingEntry = substage && chatHistory.findLast(item => item.type === 'main-quest-stage'
+                    && item.metadata?.mainQuestId === mainQuest.id && item.metadata.substageId === substage.id);
+                const entry = existingEntry || pushChatEntry({
                     role: 'assistant',
                     type: 'main-quest-stage',
                     content: prose,
                     summary: prose,
                     locationId,
-                    metadata: { mainQuestId: mainQuest.id, mainQuestTitle: mainQuest.title, stageId: stage.id, questId: quest.id }
+                    metadata: { mainQuestId: mainQuest.id, mainQuestTitle: mainQuest.title, stageId: stage.id,
+                        ...(substage && { substageId: substage.id }), questId: quest.id }
                 }, null, locationId);
+                if (substage && !entry) throw new Error(`Could not store introductory prose for main quest substage "${substage.id}".`);
                 Globals.emitToClient(null, 'chat_history_updated', { reason: 'main_quest_stage', entryId: entry?.id || null });
             },
             storeWrapUp: async ({ mainQuest, prose }) => {
                 const locationId = currentPlayer?.currentLocation || null;
-                const entry = pushChatEntry({
+                const stored = chatHistory.findLast(item => item.type === 'main-quest-wrapup' && item.metadata?.mainQuestId === mainQuest.id);
+                const entry = stored || pushChatEntry({
                     role: 'assistant',
                     type: 'main-quest-wrapup',
                     content: prose,
@@ -41298,11 +41624,12 @@ module.exports = function registerApiRoutes(scope) {
                     locationId,
                     metadata: { mainQuestId: mainQuest.id, mainQuestTitle: mainQuest.title }
                 }, null, locationId);
+                if (!entry) throw new Error(`Could not store the ending of main quest "${mainQuest.title}".`);
                 Globals.emitToClient(null, 'chat_history_updated', { reason: 'main_quest_wrapup', entryId: entry?.id || null });
             },
             emitUpdate: reason => {
                 Globals.emitToClient(null, 'main_quest_updated', { reason, state: getMainQuestClientState() });
-                if (['started', 'stage-complete', 'stage-quest-generated', 'ending-reached', 'abandoned'].includes(reason)) {
+                if (['started', 'stage-complete', 'substage-complete', 'stage-quest-generated', 'stage-resumed', 'ending-reached', 'abandoned'].includes(reason)) {
                     Globals.emitToClient(null, 'chat_history_updated', { reason: `main_quest_${reason}` });
                 }
             }
@@ -41993,6 +42320,8 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
+                Globals.retryPendingFactionHousekeepingContext();
+                const plan = Globals.getFactionHousekeepingState().factionPlans.find(plan => plan.factionRef === factionId);
                 const removed = serializeFactionForClient(faction);
                 const contextInput = Globals.contextPublicationReady ? {
                     runtimeGeneration: Globals.getTurnPromptContext().runtimeGeneration,
@@ -42000,6 +42329,8 @@ module.exports = function registerApiRoutes(scope) {
                     operationVersion: '1',
                     changes: [
                         { type: 'remove', projection: 'faction', id: factionId },
+                        ...(isNarrativeFactionPlan(plan) ? [{ type: 'entity', projection: 'continuity', id: factionId,
+                            set: [], remove: ['factionPlan'] }] : []),
                         { type: 'entity', projection: 'rights', id: Globals.currentPlayer?.id,
                             set: [{ path: 'repeatableFavors', value: [] }] }
                     ]
@@ -42055,6 +42386,7 @@ module.exports = function registerApiRoutes(scope) {
                 }
 
                 factions.delete(factionId);
+                Globals.retireFactionHousekeepingRecords(factionId);
                 if (typeof Faction?.delete === 'function') {
                     Faction.delete(factionId);
                 }
@@ -45774,7 +46106,8 @@ module.exports = function registerApiRoutes(scope) {
         app.post('/api/player/move', withTurnPromptAudit('/api/player/move', async (req, res) => {
             let releasePlayerMoveLock = null;
             try {
-                if (!currentPlayer) {
+                const movingPlayer = currentPlayer;
+                if (!movingPlayer) {
                     return res.status(404).json({
                         success: false,
                         error: 'No current player found'
@@ -46158,6 +46491,16 @@ module.exports = function registerApiRoutes(scope) {
                         locationId: destinationLocation.id
                     });
                 }
+                const arrivalQuestCheck = await processArrivalQuestCheck({
+                    player: movingPlayer,
+                    location: destinationLocation,
+                    originLocation: currentLocation,
+                    movementSummary: directTravelSummaryItem,
+                    method: `connected exit (${matchedDirection})`,
+                    eventResult: whileYouWereAwayResult?.eventResult,
+                    clientId
+                });
+                arrivalProcessingError = mergeArrivalQuestCheckErrors(arrivalProcessingError, arrivalQuestCheck.errors);
 
                 const lastActionWasTravel = Boolean(currentPlayer?.lastActionWasTravel);
                 const consecutiveTravelActions = Number(currentPlayer?.consecutiveTravelActions) || 0;
@@ -46205,7 +46548,7 @@ module.exports = function registerApiRoutes(scope) {
                     previouslySharedNpcIds: npcIdsSharingPlayerLocationAtTurnStart
                 });
 
-                res.json({
+                const responsePayload = {
                     success: true,
                     location: locationData,
                     player: serializeNpcForClient(currentPlayer),
@@ -46216,7 +46559,9 @@ module.exports = function registerApiRoutes(scope) {
                     ownershipChanges: RewardEventPresentation.safeOwnershipChanges(whileYouWereAwayResult?.eventResult?.ownershipChanges),
                     individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(whileYouWereAwayResult?.eventResult?.individualFavorChanges),
                     arrivalProcessingError
-                });
+                };
+                RewardEventPresentation.copyChanges(responsePayload, arrivalQuestCheck.result);
+                res.json(responsePayload);
             } catch (error) {
                 console.error('Error moving player:', error);
                 if (error?.code === LOCATION_REGION_MEMBERSHIP_CONFLICT_CODE) {
@@ -50338,6 +50683,13 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
+                if (imageId !== undefined && imageId !== null && (typeof imageId !== 'string' || !imageId.trim())) {
+                    throw new Error('thing.imageId must be a nonblank image ID or null.');
+                }
+                // Older forms submitted their original image even for unrelated
+                // changes. Only a different value requests an art replacement.
+                const imageChanged = imageId !== undefined && imageId !== (existingThing.imageId ?? null);
+
                 // All editor setters run on a detached native candidate. Validation
                 // or canonical-family errors must leave the registered Thing intact.
                 const thing = Thing.fromJSON(existingThing.toJSON(), { register: false });
@@ -50387,6 +50739,8 @@ module.exports = function registerApiRoutes(scope) {
                         thing.metadata = {};
                         shouldRegenerateImage = true;
                     } else if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+                        ItemCatalogue.validateEditedMetadataNumber('weight', metadata.weight);
+                        ItemCatalogue.validateEditedMetadataNumber('value', metadata.value);
                         thing.metadata = metadata;
                         shouldRegenerateImage = true;
                     } else {
@@ -50396,7 +50750,7 @@ module.exports = function registerApiRoutes(scope) {
                         });
                     }
                 }
-                if (imageId !== undefined) thing.imageId = imageId;
+                if (imageChanged) thing.imageId = imageId;
                 if (imagePrompt !== undefined) {
                     if (typeof imagePrompt !== 'string') {
                         return res.status(400).json({
@@ -50408,13 +50762,16 @@ module.exports = function registerApiRoutes(scope) {
                 }
 
                 if (slot !== undefined) {
-                    thing.slot = registeredEditFieldPayload.shouldClearSlot ? null : slot;
+                    const matchingSlot = typeof slot === 'string' && typeof existingThing.slot === 'string'
+                        && slot.trim().toLowerCase() === existingThing.slot.trim().toLowerCase();
+                    thing.slot = registeredEditFieldPayload.shouldClearSlot ? null : (matchingSlot ? existingThing.slot : slot);
                 } else if (registeredEditFieldPayload.shouldClearSlot) {
                     thing.slot = null;
                 }
                 applyRegisteredThingPayloadFieldValues(thing, registeredEditFieldPayload.values);
 
                 if (attributeBonuses !== undefined) {
+                    const priorRawBonuses = thing.unscaledAttributeBonuses;
                     if (Array.isArray(attributeBonuses)) {
                         thing.attributeBonuses = attributeBonuses;
                     } else if (attributeBonuses === null) {
@@ -50429,16 +50786,20 @@ module.exports = function registerApiRoutes(scope) {
                     if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)
                         && Object.prototype.hasOwnProperty.call(metadata, 'unscaledAttributeBonuses')) {
                         thing.unscaledAttributeBonuses = metadata.unscaledAttributeBonuses;
-                    }
+                    } else thing.unscaledAttributeBonuses = priorRawBonuses;
                 }
 
-                if (causeStatusEffect !== undefined
-                    || causeStatusEffectOnTarget !== undefined
-                    || causeStatusEffectOnEquipper !== undefined) {
+                if (causeStatusEffect !== undefined || Array.isArray(causeStatusEffectOnTarget)
+                    || Array.isArray(causeStatusEffectOnEquipper)) {
                     thing.setCauseStatusEffects({
                         target: causeStatusEffectOnTarget ?? null,
                         equipper: causeStatusEffectOnEquipper ?? null,
                         legacy: causeStatusEffect ?? null
+                    });
+                } else if (causeStatusEffectOnTarget !== undefined || causeStatusEffectOnEquipper !== undefined) {
+                    thing.patchPrimaryCauseStatusEffects({
+                        target: causeStatusEffectOnTarget,
+                        equipper: causeStatusEffectOnEquipper
                     });
                 }
 
@@ -50514,9 +50875,6 @@ module.exports = function registerApiRoutes(scope) {
                     || !canonicalFamily.rarities.includes(canonicalCandidate.rarity))) {
                     throw new Error(`thing.metadata.itemFamilyId ${familyId} does not match the edited name/rarity; preserve the canonical family binding.`);
                 }
-                if (imageId !== undefined && imageId !== null && (typeof imageId !== 'string' || !imageId.trim())) {
-                    throw new Error('thing.imageId must be a nonblank image ID or null.');
-                }
                 if (conversion?.proposal) {
                     // The converted record keeps its art and instance state. Validate
                     // before registering a family, then bind the assigned family ID.
@@ -50552,9 +50910,11 @@ module.exports = function registerApiRoutes(scope) {
                 }
                 const familyImageBefore = canonicalFamily?.imageByRarity?.[canonicalCandidate.rarity] || null;
                 let imageNeedsUpdate = false;
-                if (canonicalFamily && imageId === undefined) {
-                    canonicalCandidate.imageId = familyImageBefore;
-                    imageNeedsUpdate = !familyImageBefore && shouldGenerateThingImage(existingThing);
+                if (canonicalFamily && !imageChanged) {
+                    if (rarity !== undefined && Thing.normalizeRarityKey(originalState.rarity) !== canonicalCandidate.rarity) {
+                        canonicalCandidate.imageId = familyImageBefore;
+                    }
+                    imageNeedsUpdate = shouldRegenerateImage && !canonicalCandidate.imageId && shouldGenerateThingImage(existingThing);
                 } else if (!canonicalFamily && shouldRegenerateImage && imageId === undefined
                     && (originalState.name !== canonicalCandidate.name || originalState.description !== canonicalCandidate.description
                         || originalState.rarity !== canonicalCandidate.rarity || originalState.itemTypeDetail !== canonicalCandidate.itemTypeDetail)) {
@@ -50563,10 +50923,12 @@ module.exports = function registerApiRoutes(scope) {
                         imageNeedsUpdate = true;
                     }
                 }
-                const assignImage = canonicalFamily && imageId !== undefined ? () => {
+                let assignImage;
+                if (canonicalFamily && imageChanged) {
                     if (typeof assignThingFamilyImage !== 'function') throw new Error('Canonical family art assignment is unavailable.');
-                    assignThingFamilyImage(existingThing, imageId, { expectedImageId: familyImageBefore });
-                } : undefined;
+                    assertPlacedThingImageTarget(existingThing, 'family art assignment');
+                    assignImage = () => assignThingFamilyImage(existingThing, imageId, { expectedImageId: familyImageBefore });
+                }
                 let committed;
                 try {
                     committed = CanonicalItemFamilyService.commitDirectUpdate({
@@ -50577,18 +50939,12 @@ module.exports = function registerApiRoutes(scope) {
                     if (!prepared.familyEdit) assignImage?.();
                 } catch (error) {
                     if (committed) {
-                        const rollbackErrors = [];
-                        try { existingThing.replaceStateFrom(Thing.fromJSON(originalState, { register: false })); }
-                        catch (cause) { rollbackErrors.push(cause); }
-                        if (canonicalFamily && imageId !== undefined) {
-                            const artAfter = ItemCatalogue.getFamilyById(canonicalFamily.id)?.imageByRarity?.[canonicalCandidate.rarity] || null;
-                            if (artAfter !== familyImageBefore) {
-                                try { ItemCatalogue.setFamilyImage(canonicalFamily.id, canonicalCandidate.rarity, familyImageBefore,
-                                    { expectedImageId: artAfter }); }
-                                catch (cause) { rollbackErrors.push(cause); }
-                            }
+                        try {
+                            existingThing.replaceStateFrom(Thing.fromJSON(originalState, { register: false }),
+                                { preserveCreatedAt: true, restoreLastUpdated: true });
+                        } catch (cause) {
+                            throw new AggregateError([error, cause], 'Thing edit failed and rollback was incomplete.', { cause: error });
                         }
-                        if (rollbackErrors.length) throw new AggregateError([error, ...rollbackErrors], 'Thing edit failed and rollback was incomplete.', { cause: error });
                     }
                     throw error;
                 }
@@ -53413,6 +53769,7 @@ module.exports = function registerApiRoutes(scope) {
                 perceptionSkill: toStringValue(raw.perceptionSkill),
                 defaultFactionCount: toNumberString(raw.defaultFactionCount),
                 defaultFactions: toFactionArray(raw.defaultFactions),
+                techniqueDisciplines: SettingInfo.normalizeTechniqueDisciplines(raw.techniqueDisciplines),
                 calendarDefinition: toNullableCalendarDefinition(raw.calendarDefinition),
                 unifiedTonalScale: normalizeUnifiedTonalScaleSelections(raw.unifiedTonalScale),
                 availableClasses: toStringArray(raw.availableClasses),
@@ -54239,7 +54596,7 @@ module.exports = function registerApiRoutes(scope) {
         });
 
         // Apply setting as current game setting
-        app.post('/api/settings/:id/apply', (req, res) => {
+        app.post('/api/settings/:id/apply', withRewardGameplayOperation((req, res) => {
             try {
                 const { id } = req.params;
                 const setting = SettingInfo.getById(id);
@@ -54251,7 +54608,7 @@ module.exports = function registerApiRoutes(scope) {
                     });
                 }
 
-                // Apply globally so other routes/templates can access it
+                if (Globals.gameLoaded) TechniqueService.configureProfileDisciplines(setting.techniqueDisciplines);
                 scope.applyWorldProfile(setting);
 
                 res.json({
@@ -54263,10 +54620,11 @@ module.exports = function registerApiRoutes(scope) {
             } catch (error) {
                 res.status(500).json({
                     success: false,
-                    error: error.message
+                    error: error.message,
+                    stack: error.stack
                 });
             }
-        });
+        }, { allowPending: true }));
 
         // Clear current setting (revert to config defaults)
         app.delete('/api/settings/current', (req, res) => {
@@ -54944,6 +55302,7 @@ module.exports = function registerApiRoutes(scope) {
                     // old work; registry reset reuses that authoritative generation.
                     advanceRuntimeGeneration: () => runtimeCancellation.runtimeGenerationId
                 });
+                TechniqueService.configureProfileDisciplines(getActiveSettingSnapshot()?.techniqueDisciplines ?? null);
                 Globals.saveFileSaveVersion = normalizeSaveFileVersion(Globals.currentSaveVersion, 0);
                 Globals.setSaveMetadata({ summaryStyle: 'scene', npcAliasesGenerated: false });
                 Globals.setCurrentSaveInfo(null);
@@ -56633,6 +56992,10 @@ module.exports = function registerApiRoutes(scope) {
                 }
             } else {
                 currentSetting = null;
+            }
+
+            if (!TechniqueService.getAutomaticTechniqueDisciplines()) {
+                TechniqueService.configureProfileDisciplines(currentSetting?.techniqueDisciplines ?? null);
             }
 
             const hidePerceptionBackfillResult = await ensureCurrentSettingHidePerceptionSelections();
@@ -58773,11 +59136,12 @@ module.exports = function registerApiRoutes(scope) {
             if (Globals.config?.quest_checks?.enabled !== true) {
                 throw new Error('Quest checks are disabled in the current configuration.');
             }
-            if (!currentPlayer) {
+            const player = currentPlayer;
+            if (!player) {
                 throw new Error('Quest checking requires an active player.');
             }
 
-            const activeQuests = Quest.filterActiveQuests(currentPlayer.currentQuests, {
+            const activeQuests = Quest.filterActiveQuests(player.currentQuests, {
                 includePaused: false
             });
             if (!activeQuests.length) {
@@ -58792,22 +59156,34 @@ module.exports = function registerApiRoutes(scope) {
                 throw new Error('Quest check prompt did not produce a response.');
             }
             Events.resetQuestCheckTurnCounter();
+            const location = player.currentLocation ? Location.get(player.currentLocation) : null;
+            return applyStandaloneQuestCheckResponse(response, {
+                player, location, clientId, origin: 'quest-check-command', includeEmptyResult: true
+            });
+        }
+
+        async function applyStandaloneQuestCheckResponse(response, {
+            player, location, clientId, origin, includeEmptyResult = false
+        }) {
+            if (typeof response !== 'string' || !response.trim()) {
+                throw new Error('Quest check prompt did not produce a response.');
+            }
+            if (player !== currentPlayer || (location && player.currentLocation !== location.id)) {
+                throw new Error('The active player or their location changed during the quest check.');
+            }
 
             const parsedEntries = Events.parseQuestObjectiveStatusXml(response);
             if (!Array.isArray(parsedEntries)) {
                 throw new Error('Quest check response did not parse into an objective list.');
             }
 
-            const location = currentPlayer.currentLocation
-                ? (Location.get(currentPlayer.currentLocation) || null)
-                : null;
-            const locationId = requireLocationId(location?.id || currentPlayer.currentLocation, 'quest check command');
+            const locationId = requireLocationId(location?.id || player.currentLocation, 'standalone quest check');
             const regionReference = location?.regionId || location?.region || null;
             const region = regionReference && typeof regionReference === 'object'
                 ? regionReference
                 : (regionReference ? (Region.get(regionReference) || null) : null);
             const processingContext = {
-                player: currentPlayer,
+                player,
                 location,
                 region,
                 stream: null,
@@ -58823,7 +59199,8 @@ module.exports = function registerApiRoutes(scope) {
                 questCompletionErrors: [],
                 completedQuestObjectives: [],
                 followupResults: [],
-                questRewardTraceOrigin: 'quest-check-command',
+                questRewardTraceOrigin: origin,
+                questRewardTraceClientId: clientId,
                 allowEnvironmentalEffects: false,
                 isNpcTurn: false
             };
@@ -58837,29 +59214,41 @@ module.exports = function registerApiRoutes(scope) {
 
             const storedEntries = [];
             const timestamp = new Date().toISOString();
-            const summaryResult = recordEventSummaryEntry({
-                label: '📋 Quest Check',
-                events: processingContext.completedQuestObjectives.length
-                    ? { parsed: { completed_quest_objective: processingContext.completedQuestObjectives } }
-                    : [{
-                        description: `Quest check completed. Applied 0 new objective completions and ${processingContext.questCompletionRewards.length} quest reward${processingContext.questCompletionRewards.length === 1 ? '' : 's'}.`,
-                        icon: '✅',
-                        category: 'quest_reward'
-                    }],
-                experienceAwards: processingContext.experienceAwards,
-                currencyChanges: processingContext.currencyChanges,
-                dispositionChanges: processingContext.dispositionChanges,
-                factionReputationChanges: processingContext.factionStandingChanges,
-                ownershipChanges: processingContext.ownershipChanges,
-                individualFavorChanges: processingContext.individualFavorChanges,
-                timestamp,
-                locationId
-            });
-            if (!summaryResult?.entry?.id) {
-                throw new Error('Quest check did not store its result summary in chat history.');
+            const hasChanges = [
+                processingContext.completedQuestObjectives,
+                processingContext.questCompletionRewards,
+                processingContext.experienceAwards,
+                processingContext.currencyChanges,
+                processingContext.dispositionChanges,
+                processingContext.factionStandingChanges,
+                processingContext.ownershipChanges,
+                processingContext.individualFavorChanges
+            ].some(entries => entries.length > 0);
+            if (includeEmptyResult || hasChanges) {
+                const summaryResult = recordEventSummaryEntry({
+                    label: '📋 Quest Check',
+                    events: processingContext.completedQuestObjectives.length
+                        ? { parsed: { completed_quest_objective: processingContext.completedQuestObjectives } }
+                        : [{
+                            description: `Quest check completed. Applied 0 new objective completions and ${processingContext.questCompletionRewards.length} quest reward${processingContext.questCompletionRewards.length === 1 ? '' : 's'}.`,
+                            icon: '✅',
+                            category: 'quest_reward'
+                        }],
+                    experienceAwards: processingContext.experienceAwards,
+                    currencyChanges: processingContext.currencyChanges,
+                    dispositionChanges: processingContext.dispositionChanges,
+                    factionReputationChanges: processingContext.factionStandingChanges,
+                    ownershipChanges: processingContext.ownershipChanges,
+                    individualFavorChanges: processingContext.individualFavorChanges,
+                    timestamp,
+                    locationId
+                });
+                if (!summaryResult?.entry?.id) {
+                    throw new Error('Quest check did not store its result summary in chat history.');
+                }
+                storedEntries.push(summaryResult.entry);
+                notifyVisibleProseEntryStored(summaryResult.entry, { clientId, proseType: 'quest-check' });
             }
-            storedEntries.push(summaryResult.entry);
-            notifyVisibleProseEntryStored(summaryResult.entry, { clientId, proseType: 'quest-check' });
 
             for (const rewardEntry of processingContext.questCompletionRewards) {
                 const rewardSummaryLines = getQuestRewardSummaryLines(rewardEntry);
@@ -58882,13 +59271,13 @@ module.exports = function registerApiRoutes(scope) {
                 }
                 if (typeof rewardEntry.message !== 'string' || !rewardEntry.message.trim()) {
                     logQuestRewardStorageTrace('chat-storage:skipped', {
-                        origin: 'quest-check-command', rewardEntry, clientId,
+                        origin, rewardEntry, clientId,
                         reason: 'missing-nonempty-message'
                     });
                     continue;
                 }
                 logQuestRewardStorageTrace('chat-storage:start', {
-                    origin: 'quest-check-command', rewardEntry, clientId
+                    origin, rewardEntry, clientId
                 });
                 const rewardChatEntry = pushChatEntry({
                     role: 'assistant',
@@ -58904,7 +59293,7 @@ module.exports = function registerApiRoutes(scope) {
                 storedEntries.push(rewardChatEntry);
                 notifyVisibleProseEntryStored(rewardChatEntry, { clientId, proseType: 'quest-reward' });
                 logQuestRewardStorageTrace('chat-storage:complete', {
-                    origin: 'quest-check-command', rewardEntry, clientId,
+                    origin, rewardEntry, clientId,
                     chatEntry: rewardChatEntry
                 });
             }
@@ -58923,6 +59312,50 @@ module.exports = function registerApiRoutes(scope) {
                 ownershipChanges: RewardEventPresentation.safeOwnershipChanges(processingContext.ownershipChanges),
                 individualFavorChanges: RewardEventPresentation.safeIndividualFavorChanges(processingContext.individualFavorChanges),
                 followupResults: processingContext.followupResults.map(RewardEventPresentation.publicEventResult)
+            };
+        }
+
+        async function processArrivalQuestCheck({
+            player, location, originLocation, movementSummary, method, eventResult, clientId
+        }) {
+            if (!player || player.isNPC || player !== currentPlayer || originLocation?.id === location.id
+                || !Events.eventResultIndicatesAnyQuestObjectivesCompleted(eventResult)) {
+                return { result: null, errors: [] };
+            }
+
+            try {
+                rewardGameplayRuntime.assertCurrent();
+                if (player.currentLocation !== location.id || !movementSummary?.description || !originLocation?.name) {
+                    throw new Error('An arrival quest check requires the committed player movement summary at its destination.');
+                }
+                const committedMovement = `${movementSummary.description} The origin was ${originLocation.name}. The movement method was ${method}.`;
+                const response = await Events.resolveEventSignaledQuestCheck({
+                    eventResult,
+                    committedMovement
+                });
+                if (response === null) {
+                    return { result: null, errors: [] };
+                }
+
+                rewardGameplayRuntime.assertCurrent();
+                const result = await applyStandaloneQuestCheckResponse(response, {
+                    player, location, clientId, origin: 'arrival-quest-check'
+                });
+                return { result, errors: result.errors };
+            } catch (error) {
+                console.error('Player travel completed, but the arrival quest check failed:', error);
+                return { result: null, errors: [error] };
+            }
+        }
+
+        function mergeArrivalQuestCheckErrors(arrivalProcessingError, questCheckErrors) {
+            if (!questCheckErrors.length) {
+                return arrivalProcessingError;
+            }
+            const errors = arrivalProcessingError ? [arrivalProcessingError, ...questCheckErrors] : questCheckErrors;
+            return {
+                message: errors.map(error => error.message || String(error)).join('\n\n'),
+                stack: errors.map(error => error.stack).filter(Boolean).join('\n\n') || null
             };
         }
 
@@ -60325,16 +60758,35 @@ module.exports = function registerApiRoutes(scope) {
             try {
                 const { entityType: rawEntityType, entityId: rawEntityId, imageDataUrl } = req.body || {};
                 const { entityType, entity, responseKey } = resolveEntityImageUploadTarget(rawEntityType, rawEntityId);
+                let familyArt;
+                if (responseKey === 'thing' && entity.thingType === 'item' && entity.metadata?.itemFamilyId) {
+                    if (typeof assignThingFamilyImage !== 'function') throw new Error('Canonical family art assignment is unavailable.');
+                    assertPlacedThingImageTarget(entity, 'family art upload');
+                    const family = getCanonicalFamilyForThing(entity);
+                    familyArt = {
+                        id: family.id,
+                        rarity: entity.rarity,
+                        fingerprint: ItemCatalogue.familyFingerprint(family),
+                        imageId: family.imageByRarity?.[entity.rarity] || null
+                    };
+                }
                 const savedImage = await saveUploadedEntityImage({
                     imageDataUrl,
                     entityType,
                     entityId: entity.id
                 });
 
-                if (responseKey === 'thing' && entity.thingType === 'item' && entity.metadata?.itemFamilyId) {
-                    if (typeof assignThingFamilyImage !== 'function') throw new Error('Canonical family art assignment is unavailable; preserve the uploaded file and retry after the backend is ready.');
-                    assignThingFamilyImage(entity, savedImage.imageId);
+                if (familyArt) {
+                    const family = getCanonicalFamilyForThing(entity);
+                    if (family?.id !== familyArt.id || entity.rarity !== familyArt.rarity
+                        || ItemCatalogue.familyFingerprint(family) !== familyArt.fingerprint) {
+                        throw new Error(`Thing ${entity.id} canonical family changed while uploading artwork; reopen the item and retry.`);
+                    }
+                    assignThingFamilyImage(entity, savedImage.imageId, { expectedImageId: familyArt.imageId });
                 } else {
+                    if (responseKey === 'thing' && entity.thingType === 'item' && entity.metadata?.itemFamilyId) {
+                        throw new Error(`Thing ${entity.id} joined a canonical family while uploading artwork; reopen the item and retry.`);
+                    }
                     entity.imageId = savedImage.imageId;
                 }
 

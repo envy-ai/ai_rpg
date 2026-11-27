@@ -3,20 +3,24 @@ Audit the preceding draft against continuity, concrete outcome fidelity, charact
 
 Decide whether a revision is required before writing your response, then give only that decision and any necessary corrections. Do not include reasoning, alternative verdicts, or a debate about the answer. Do not flag mere synonyms or descriptive wording in place of inventory display names when the items remain unambiguous. Still correct actual contradictions in item identity, quantities, outcomes, continuity, or the domain focus above.
 
-Return XML only, with exactly one <revisionDecision> root and exactly one <revise> child containing yes or no. If yes, include one <issues> child containing at most three brief, concrete corrections. Its content must be plain text, without nested XML. If no, omit <issues> or leave it empty. Close every element and write nothing outside the root:
+Return XML only, with exactly one <revisionDecision> root and exactly one <revise> child containing yes or no. If yes, include one <issues> child containing a Markdown list of one to five concrete corrections. Start each correction on a new line with "- " and use one to three sentences per bullet. Keep the list inside <issues> as text without nested XML. If no, omit <issues> or leave it empty. Close every element and write nothing outside the root.
+
+Example when revision is needed:
 <revisionDecision>
-  <revise>yes or no</revise>
-  <issues>Up to three brief corrections if required.</issues>
+  <revise>yes</revise>
+  <issues>
+- Use the item quantity specified in the outcome.
+  </issues>
 </revisionDecision>
 
 {% llmparse('revision_decision') as tinyBrainRevisionDecision %}
-{% if tinyBrainRevisionDecision.revise %}
+{% if tinyBrainRevisionDecision.revise or tinyBrainRequireSecondDraft %}
 {% if tinyBrainOptionalProseRevision %}
-Write a second draft that fixes every listed issue. Keep only new, useful player-facing information. If no such prose remains, return exactly N/A; do not invent filler or a new event. Otherwise output prose only, without analysis, labels, markdown, or XML.
+Write a second draft that fixes every listed issue. {% if tinyBrainRevisionInstructions %}{{ tinyBrainRevisionInstructions }} {% endif %}Keep only new, useful player-facing information. If no such prose remains, return exactly N/A; do not invent filler or a new event. Otherwise output prose only, without analysis, labels, markdown, or XML.
 
 {% llmparse('player_action_optional_prose') %}
 {% else %}
-Write a second draft that fixes every listed issue. Preserve all required facts. Output prose only, without analysis, labels, markdown, or XML.
+Write a second draft that fixes every listed issue. {% if tinyBrainRevisionInstructions %}{{ tinyBrainRevisionInstructions }} {% endif %}Preserve all required facts. Output prose only, without analysis, labels, markdown, or XML.
 
 {% llmparse('player_action_required_prose') %}
 {% endif %}

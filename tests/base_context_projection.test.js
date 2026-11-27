@@ -1328,3 +1328,28 @@ test('existing entity registered in a cohort still needs before capture without 
         resolveScope: (kind, id) => projection.resolveReadyScope(kind, id), append: input => owner.append(input) });
     await assert.rejects(readiness.run(async () => readiness.register('thing', item, { existing: true })), /before.capture|precommit/i);
 });
+
+test('main quest child-only changes append native substage guidance while retaining the parent context', () => {
+    const { context, projection, targets } = fixture();
+    const current = {
+        title: 'Signal', premise: 'Search.', usesSubstages: true, stageTitle: 'Find the beacon',
+        currentStage: 'Find a clue', substageTitle: 'First clue', exitCondition: 'Beacon found.',
+        substageExitCondition: 'Clue found.', hiddenDirection: 'Hidden.', prominence: 'normal'
+    };
+    context.mainQuest = current;
+    targets.set('continuity:main-quest', { sourceId: 'main-quest', dto: { mainQuest: current } });
+    const owner = new TurnPromptContext({ runtimeGeneration: 'world_1', projectChange: projection.projectChange });
+    owner.installEpoch({ turnToken: 'turn_1', core: { systemPrompt: '', generationPrefix: 'Frozen.\n' }, baselineCoverage: projection.captureBaseline() });
+    current.substageTitle = 'Follow the trail';
+    current.currentStage = 'Trace the clue';
+    current.substageExitCondition = 'Trail found.';
+    owner.append({ runtimeGeneration: 'world_1', operationId: 'next-child', operationVersion: '1', changes: [{
+        type: 'guidance', guidanceKind: 'main-quest', sourceId: 'main-quest', text: projection.renderMainQuest()
+    }] });
+    const update = owner.compose().generationPrefix;
+    assert.ok(update.startsWith('Frozen.\n'), 'the frozen native prefix is retained');
+    assert.match(update, /<currentSubstage>Follow the trail<\/currentSubstage>/);
+    assert.match(update, /<currentObjective>Trace the clue<\/currentObjective>/);
+    assert.match(update, /<substageExitCondition>Trail found\.<\/substageExitCondition>/);
+    assert.doesNotMatch(update, /<currentStage>|<stageExitCondition>|<title>|<premise>/);
+});

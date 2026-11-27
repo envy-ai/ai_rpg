@@ -18,6 +18,7 @@ const { TinyBrainPromptExtension } = require('./TinyBrainPromptRunner.js');
 const { configureTinyBrainPromptContext, isTinyBrainPromptEnabled, runTinyBrainPromptProgram } = require('./TinyBrainPromptFamilies.js');
 
 const LABEL = 'ability_attachments';
+const TECHNIQUE_SELECTION_SCHEMA = 'technique-selections.schema.xml';
 const GROUPED_ATTACHMENT_SCHEMA = 'ability-attachments.schema.xml';
 const SELECTED_ATTACHMENT_SCHEMA = 'ability-attachments-selected.schema.xml';
 const ATTACHMENT_CANDIDATE_PATH = 'statusEffect/disciplines/discipline/techniques/technique/candidate';
@@ -34,7 +35,7 @@ function requireOwnedAbility(actor, abilityId) {
 }
 
 function parseAbilityAttachmentDraft(response, { actor, abilityId, pendingAbility = null, selectedTechniqueIds = null,
-    selectedTechniqueRevisions = null, reviewedCatalogueTechniqueIds = [] }) {
+    selectedTechniqueRevisions = null, reviewedCatalogueTechniqueIds = [], disciplinePolicy = null }) {
     const xml = extractTinyBrainXmlResponse(response, 'abilityAttachments');
     let document;
     try { document = Utils.parseXmlDocumentStrict(xml, 'text/xml'); }
@@ -98,7 +99,7 @@ function parseAbilityAttachmentDraft(response, { actor, abilityId, pendingAbilit
         delete effect.techniques;
         if (effect.disciplines !== undefined) {
             effect.techniqueEntries = fields.capture(() => flattenTechniqueDisciplineGroups(effect.disciplines, {
-                disciplines: stagedDisciplines, path: `statusEffects[${index}].disciplines`, unknownTechniqueError
+                disciplines: stagedDisciplines, disciplinePolicy, path: `statusEffects[${index}].disciplines`, unknownTechniqueError
             }));
             delete effect.disciplines;
         }
@@ -239,14 +240,14 @@ function actorFacts(actor) {
     };
 }
 
-function getAttachmentXmlInstructions({ catalogueAvailable }) {
+function getAttachmentXmlInstructions({ catalogueAvailable, disciplinePolicy }) {
     const grantFields = catalogueAvailable ? 'techniques and disciplines' : 'disciplines';
     return `Return only XML using child elements, no attributes and no embedded JSON. Escape & and < in text as &amp; and &lt;. Each object field occurs at most once. Numbers are finite decimal or scientific-notation text, never quoted values, units, NaN, Infinity or null. Booleans are exactly true or false. Optional fields may be omitted; an empty list is a self-closing container. Never put [] or {} in an element.
 The response contains exactly one <abilityAttachments> root and a <statusEffects> list with zero or more <statusEffect> children. Use <abilityAttachments><statusEffects/></abilityAttachments> only when no supported mechanics can honestly represent the ability. Each statusEffect has name, description, duration -1, and optional attributes, skills, needBarMaximums, maxHealthPercent, and ${grantFields}. Attachment attribute and skill modifier values, needBarMaximums percentages and maxHealthPercent are finite numbers. needBarMaximums contains needBarMaximum children with a configured need name and signed percentModifier, changing base capacity while preserving exact fill percentage. Both fixed modifier and percentModifier may coexist. Do not author attachment needBars or techniqueGrants. Never author attachment status id/appliedAt or techniqueEntry id/provenance.
 Choose the mechanical location by who receives the effect and when. An outer ability status is continuously active on its owner and represents an explicitly permanent, unconditional trait with attribute, skill or health modifiers. That trait may be a benefit or a drawback. An activated action, including a temporary self buff, is a technique granted by an outer permanent status. A status containing only existing technique references or new candidate disciplines is a complete grant container. In the technique revision, target kind self, single or area identifies the recipient. Direct harm is a damage effect. A buff or debuff applied on successful use is an effect with a nested status on that recipient; its duration is an integer number of world minutes or -1 for a permanent effect. Combine outer modifiers and a technique when the ability explicitly has both ongoing and activated components. Represent the supported components that follow from the ability description; use <statusEffects/> when there are none.
 Passive-only attachment example (replace all example text, identities and values with actual supported mechanics; omit irrelevant fields):
 <abilityAttachments><statusEffects><statusEffect><name>PASSIVE_STATUS_NAME</name><description>EXPLICIT_ONGOING_TRAIT</description><duration>-1</duration><attributes><attribute><attribute>ACTUAL_RELEVANT_ATTRIBUTE</attribute><modifier>1</modifier><percentModifier>20</percentModifier></attribute></attributes><skills><skill><skill>ACTUAL_RELEVANT_SKILL</skill><modifier>1</modifier><percentModifier>10</percentModifier></skill></skills><maxHealthPercent>10</maxHealthPercent></statusEffect></statusEffects></abilityAttachments>
-${getTechniqueXmlInstructions({ attachmentReferences: true, attachmentCatalogueAvailable: catalogueAvailable })}`;
+${getTechniqueXmlInstructions({ attachmentReferences: true, attachmentCatalogueAvailable: catalogueAvailable, disciplinePolicy })}`;
 }
 
 function buildAbilityFactsPrompt(ability) {
@@ -269,7 +270,7 @@ The current task is attachment authoring. Return exactly one complete <abilityAt
 ${referenceState ? `${referenceState}\n` : ''}For a supported new activated mechanic, author a complete candidate at ${ATTACHMENT_CANDIDATE_PATH} and choose its enclosing discipline. Never invent a techniqueId.`;
 }
 
-function buildAbilityAttachmentPrompt({ actor, ability, setting = {}, pendingAbility = false, selectedTechniqueIds = [] }) {
+function buildAbilityAttachmentPrompt({ actor, ability, setting = {}, pendingAbility = false, selectedTechniqueIds = [], disciplinePolicy = null }) {
     const facts = actorFacts(actor);
     const definitions = TechniqueService.getDefinitions();
     const disciplines = TechniqueService.getDisciplines();
@@ -279,7 +280,7 @@ function buildAbilityAttachmentPrompt({ actor, ability, setting = {}, pendingAbi
     })));
     // Existing attachments are output being replaced, not evidence that this
     // ability's description grants every old reference again.
-    const systemPrompt = `Author executable, setting-grounded mechanics for exactly one ${pendingAbility ? 'offered, unselected' : 'already-owned'} RPG ability. The ability itself is the source of permanent status effects if selected. Each status may grant one or more techniques while that status remains active. Use the existing status-effect and technique systems only. An outer ability status always affects its owner; a technique's effects affect its selected target only after use. Follow the mechanical placement guide below and select mechanics that follow directly from the ability's description. Direct percentage changes to maximum health use maxHealthPercent on a status. Attribute and skill entries may include signed fixed modifier and/or signed percentModifier; 20 means +20%. An ability status must have duration -1. Use exact existing attribute, skill, resource, discipline and technique identities from context; do not invent an actor fact. Reuse an equivalent selected catalogue technique before proposing a new one. The target ability description determines the supported capabilities; other repertoire/catalogue entries and old attachment grants do not establish benefits of this ability. Lookup selection requests information only. Grant a selected existing technique only when its actual mechanics follow directly from this ability. No user action is cast, no cost is paid, and no time advances. No prose outside XML.\n${getAttachmentXmlInstructions({ catalogueAvailable: definitions.length > 0 })}`;
+    const systemPrompt = `Author executable, setting-grounded mechanics for exactly one ${pendingAbility ? 'offered, unselected' : 'already-owned'} RPG ability. The ability itself is the source of permanent status effects if selected. Each status may grant one or more techniques while that status remains active. Use the existing status-effect and technique systems only. An outer ability status always affects its owner; a technique's effects affect its selected target only after use. Follow the mechanical placement guide below and select mechanics that follow directly from the ability's description. Direct percentage changes to maximum health use maxHealthPercent on a status. Attribute and skill entries may include signed fixed modifier and/or signed percentModifier; 20 means +20%. An ability status must have duration -1. Use exact existing attribute, skill, resource, discipline and technique identities from context; do not invent an actor fact. Reuse an equivalent selected catalogue technique before proposing a new one. The target ability description determines the supported capabilities; other repertoire/catalogue entries and old attachment grants do not establish benefits of this ability. Lookup selection requests information only. Grant a selected existing technique only when its actual mechanics follow directly from this ability. No user action is cast, no cost is paid, and no time advances. No prose outside XML.\n${getAttachmentXmlInstructions({ catalogueAvailable: definitions.length > 0, disciplinePolicy })}`;
     const stableContextPrompt = `Actor facts:\n${JSON.stringify(facts)}\nSetting:\n${JSON.stringify(setting)}\nExisting disciplines:\n${JSON.stringify(disciplines)}\nActor technique authoring context:\n${JSON.stringify(techniqueContext)}`;
     const abilityFactsPrompt = buildAbilityFactsPrompt(ability);
     const selectedDetailsPrompt = renderSelectedCatalogueTechniqueDetails(selectedTechniqueIds, { definitions });
@@ -305,10 +306,11 @@ async function generateAbilityAttachmentDraftOwned({ actor, abilityId, pendingAb
     const expected = TechniqueService.getAbilityAttachmentExpected(actor, [abilityId], { pendingAbility });
     const aiConfig = LLMClient.resolveEffectiveAiConfiguration(LABEL, config).aiConfig;
     const definitions = TechniqueService.getDefinitions();
+    const disciplinePolicy = TechniqueService.getAutomaticTechniqueDisciplines();
     let selectedTechniqueIds = [];
     if (definitions.length) {
-        const initial = buildAbilityAttachmentPrompt({ actor, ability, setting, pendingAbility: Boolean(pendingAbility) });
-        const selectionInstructions = 'Choose existing RPG technique details needed to author this one ability. Use only its described capabilities and actual actor facts. The catalogue outline is a lookup index; selecting an ID requests its authoritative mechanics and does not grant it. Select only plausible equivalent existing techniques or references needed by the ability. Return only child-element XML: <techniqueSelections><techniqueId>EXACT_LISTED_ID</techniqueId></techniqueSelections>. Return <techniqueSelections/> when no existing detail is needed. Do not repeat actor identities, disciplines, names or mechanics.';
+        const initial = buildAbilityAttachmentPrompt({ actor, ability, setting, pendingAbility: Boolean(pendingAbility), disciplinePolicy });
+        const selectionInstructions = 'This request is solely a catalogue lookup for the current ability. Use only its described capabilities and actual actor facts. Select plausible equivalent techniques or references whose details are needed. Begin immediately with <techniqueSelections> containing only exact listed <techniqueId> children, or return <techniqueSelections/> when no details are needed. Return one XML document. Omit reasoning, actor identities, discipline names, and attachment mechanics.';
         const selectionWrapped = await wrapTaskInBaseContext({ systemPrompt: selectionInstructions,
             taskPrompt: `${initial.stableContextPrompt}\nExisting technique catalogue outline:\n${initial.catalogueOutline}\n${initial.abilityFactsPrompt}` });
         const selectionSystem = selectionWrapped.systemPrompt;
@@ -322,7 +324,7 @@ async function generateAbilityAttachmentDraftOwned({ actor, abilityId, pendingAb
                 try {
                     return await LLMClient.chatCompletion({ messages: current, metadataLabel: LABEL,
                         metadata: { clientId, phase: 'catalogue_selection' }, queueReservation,
-                        validateXML: false, expectedXmlRootTag: 'techniqueSelections', throwOnError: true, allowToolCalls: false,
+                        validateXML: false, xmlSchema: TECHNIQUE_SELECTION_SCHEMA, throwOnError: true, allowToolCalls: false,
                         additionalPayload: { tools: [], tool_choice: 'none' } });
                 } catch (cause) {
                     await LLMClient.logPrompt({ prefix: 'ability_attachments_selection', metadataLabel: LABEL,
@@ -342,7 +344,7 @@ async function generateAbilityAttachmentDraftOwned({ actor, abilityId, pendingAb
         });
         selectedTechniqueIds = selection.value;
     }
-    const built = buildAbilityAttachmentPrompt({ actor, ability, setting, pendingAbility: Boolean(pendingAbility), selectedTechniqueIds });
+    const built = buildAbilityAttachmentPrompt({ actor, ability, setting, pendingAbility: Boolean(pendingAbility), selectedTechniqueIds, disciplinePolicy });
     const { selectedDetailsPrompt, selectedTechniqueRevisions, abilityTaskPrompt } = built;
     const catalogueReview = createCatalogueReferenceReview(selectedTechniqueIds, selectedTechniqueRevisions);
     // The stable actor/catalogue context follows the shared base context so the cached prefix is reused.
@@ -374,7 +376,7 @@ async function generateAbilityAttachmentDraftOwned({ actor, abilityId, pendingAb
                 throw cause;
             }
         },
-        parse: response => catalogueReview.parse(response, { actor, abilityId, pendingAbility }),
+        parse: response => catalogueReview.parse(response, { actor, abilityId, pendingAbility, disciplinePolicy }),
         buildRetryInstruction: error => `Ability attachment validation failed: ${error.message}\n${buildAttachmentAuthoringPhaseInstruction({ catalogueLookupCompleted: definitions.length > 0 })}\nNo catalogue or actor changes were applied.`,
         onAttempt: ({ response, error, accepted, attempt }) => LLMClient.logPrompt({
             prefix: LABEL, metadataLabel: LABEL, systemPrompt, generationPrompt, response,
@@ -427,7 +429,8 @@ async function generateTinyBrainAbilityAttachmentBatch({ actor, requests, pendin
     const expected = pending ? null : TechniqueService.getAbilityAttachmentExpected(actor, requests.map(request => request.abilityId));
     const baselines = requests.map(request => TechniqueService.getAbilityAttachmentExpected(actor, [request.abilityId], { pendingAbility: request.pendingAbility }));
     const definitions = TechniqueService.getDefinitions();
-    const initial = buildAbilityAttachmentPrompt({ actor, ability: requests[0].ability, setting, pendingAbility: pending });
+    const disciplinePolicy = TechniqueService.getAutomaticTechniqueDisciplines();
+    const initial = buildAbilityAttachmentPrompt({ actor, ability: requests[0].ability, setting, pendingAbility: pending, disciplinePolicy });
     const selections = new Map();
     const accepted = new Map();
     const promptEnv = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, 'prompts')), { autoescape: false });
@@ -445,7 +448,7 @@ async function generateTinyBrainAbilityAttachmentBatch({ actor, requests, pendin
         }
     };
     const tinyBrain = configureTinyBrainPromptContext(templateContext, LABEL);
-    const batchInstructions = `${initial.systemPrompt}\nThis is one sequential batch. Each checkpoint concerns exactly the current ability. Previously accepted attachments, selected mechanics, and grants are history for other abilities, never evidence that the current ability grants those benefits. Pending options are mutually exclusive and independent. No attachment has been installed; do not repeat earlier answers. IDs of the actor and current ability are server-owned and must not be echoed.`;
+    const batchInstructions = `This is one sequential batch. Follow the current checkpoint's output format. Catalogue lookups return technique IDs only. Use the mechanics instructions below solely for attachment authoring checkpoints. Previously accepted attachments, selected mechanics, and grants are history for other abilities, never evidence that the current ability grants those benefits. Pending options are mutually exclusive and independent. No attachment has been installed; do not repeat earlier answers. IDs of the actor and current ability are server-owned and must not be echoed.\n\nAttachment authoring instructions:\n${initial.systemPrompt}`;
     const wrapped = await wrapTaskInBaseContext({ systemPrompt: batchInstructions,
         taskPrompt: `${initial.stableContextPrompt}\nExisting technique catalogue outline (shared once for the entire batch):\n${initial.catalogueOutline}` });
     const systemPrompt = wrapped.systemPrompt;
@@ -466,7 +469,9 @@ async function generateTinyBrainAbilityAttachmentBatch({ actor, requests, pendin
             complete: async ({ messages, queueReservation, checkpoint }) => {
                 const authoring = checkpoint.parserName === 'ability_attachment_draft';
                 const aiResponse = await LLMClient.chatCompletion({ messages, queueReservation,
-                    ...(authoring ? { xmlSchema: definitions.length ? SELECTED_ATTACHMENT_SCHEMA : GROUPED_ATTACHMENT_SCHEMA } : {}),
+                    xmlSchema: authoring
+                        ? (definitions.length ? SELECTED_ATTACHMENT_SCHEMA : GROUPED_ATTACHMENT_SCHEMA)
+                        : TECHNIQUE_SELECTION_SCHEMA,
                     metadataLabel: LABEL, metadata: { clientId, phase: authoring ? 'authoring' : 'catalogue_selection' },
                     validateXML: false, throwOnError: true, allowToolCalls: false,
                     additionalPayload: { tools: [], tool_choice: 'none' } });
@@ -499,7 +504,7 @@ async function generateTinyBrainAbilityAttachmentBatch({ actor, requests, pendin
                     }
                     if (!selected) throw new Error('The current ability requires a successful catalogue lookup before authoring.');
                     const draft = selected.review.parse(response, { actor, abilityId: request.abilityId,
-                        pendingAbility: request.pendingAbility });
+                        pendingAbility: request.pendingAbility, disciplinePolicy });
                     const entries = pending ? [{ abilityId: request.abilityId, statusEffects: draft.statusEffects }]
                         : [...accepted.values()].map(entry => ({ abilityId: entry.abilityId, statusEffects: entry.draft.statusEffects }))
                             .concat({ abilityId: request.abilityId, statusEffects: draft.statusEffects });

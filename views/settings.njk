@@ -200,6 +200,14 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
                                 <input type="number" id="playerStartingLevel" name="playerStartingLevel" min="1" value="1">
                                 <div class="help-text">Level for new players.</div>
                             </div>
+
+                            <div class="form-group">
+                                <label class="modal-checkbox" for="levelUpRestoresHealth">
+                                    <input type="checkbox" id="levelUpRestoresHealth" aria-describedby="levelUpRestoresHealthHelp" checked>
+                                    <span>Level up restores health</span>
+                                </label>
+                                <div class="help-text" id="levelUpRestoresHealthHelp">Turn off to keep the same percentage of maximum HP when leveling up.</div>
+                            </div>
                         </div>
                     </section>
 
@@ -457,6 +465,21 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
                                     <option value="">No skill</option>
                                 </select>
                                 <div class="help-text">Optional skill paired with the perception attribute.</div>
+                            </div>
+
+                            <div class="form-group full-width">
+                                <label for="techniqueDisciplineMode">Technique Disciplines</label>
+                                <select id="techniqueDisciplineMode" aria-describedby="techniqueDisciplineHelp" aria-controls="techniqueDisciplineEditor">
+                                    <option value="profile">Use profile disciplines</option>
+                                    <option value="legacy">Use existing world disciplines (legacy)</option>
+                                </select>
+                                <div id="techniqueDisciplineHelp" class="help-text">Miscellaneous is always available as a public discipline. An empty profile list uses only Miscellaneous for newly generated techniques.</div>
+                                <div id="techniqueDisciplineEditor" class="settings-calendar-panel">
+                                    <div class="settings-calendar-toolbar">
+                                        <button type="button" class="btn btn-secondary small" id="addTechniqueDisciplineBtn">Add Discipline</button>
+                                    </div>
+                                    <div id="techniqueDisciplineList" class="settings-calendar-list"></div>
+                                </div>
                             </div>
                         </div>
                     </section>
@@ -777,7 +800,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
         let currentSettings = [];
         let modSettingsFormBaseline = {};
         let settingsLibraryView;
-        let settingsLibraryDisposed = false;
+        let settingsPageDisposed = false;
         let selectedSettingId = null;
         let isEditMode = false;
         let appliedSetting = null;
@@ -787,6 +810,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
         let editorTabs;
         let calendarTabs;
         let settingsFactionEditor = null;
+        let techniqueDisciplineEditor;
         const defaultExistingSkillsList = {{ (defaultExistingSkills or []) | dump | safe }};
         const defaultExistingSkillsLoadError = {{ (defaultExistingSkillsError or '') | dump | safe }};
         const attributeOptions = {{ (attributeOptions or []) | dump | safe }};
@@ -1003,10 +1027,12 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
         // Load settings on page load
         document.addEventListener('DOMContentLoaded', async function() {
             settingsLibraryView = new window.AIRPG_WIDGETS.CollectionView(document.getElementById('settingsList'));
+            techniqueDisciplineEditor = initializeTechniqueDisciplineEditor();
             window.addEventListener('pagehide', event => {
-                if (event.persisted || settingsLibraryDisposed) return;
-                settingsLibraryDisposed = true;
+                if (event.persisted || settingsPageDisposed) return;
+                settingsPageDisposed = true;
                 settingsLibraryView.destroy();
+                techniqueDisciplineEditor.destroy();
             });
             initializeSettingsTabs();
             initializeAutofillDialog();
@@ -1229,7 +1255,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
         }
 
         function renderSettingsList() {
-            if (settingsLibraryDisposed) return;
+            if (settingsPageDisposed) return;
             const container = document.getElementById('settingsList');
             if (!container) {
                 throw new Error('Expected element "settingsList" to exist.');
@@ -1310,7 +1336,75 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
             activeEditorTab = tabId;
         }
 
+        function initializeTechniqueDisciplineEditor() {
+            const { ReaderRows, createField, setFieldState } = window.AIRPG_WIDGETS;
+            const mode = document.getElementById('techniqueDisciplineMode');
+            const editor = document.getElementById('techniqueDisciplineEditor');
+            const addButton = document.getElementById('addTechniqueDisciplineBtn');
+            const rows = new ReaderRows(document.getElementById('techniqueDisciplineList'));
+
+            const syncMode = () => setFieldState(editor, { visible: mode.value === 'profile' });
+            const addRow = ({ name = '', description = '', publicAccess = false } = {}) => {
+                const row = document.createElement('div');
+                row.className = 'settings-calendar-row settings-calendar-season-row';
+                row.dataset.techniqueDisciplineRow = '';
+
+                const fields = document.createElement('div');
+                fields.className = 'field-grid';
+                const nameField = createField({ label: 'Name', value: name, className: 'form-group' });
+                const descriptionField = createField({ label: 'Description', value: description, type: 'textarea', className: 'form-group' });
+                const accessField = createField({ label: 'Public access', type: 'checkbox', className: 'modal-checkbox' });
+                accessField.input.checked = publicAccess;
+                accessField.field.prepend(accessField.input);
+                fields.append(nameField.field, descriptionField.field, accessField.field);
+
+                const actions = document.createElement('div');
+                actions.className = 'settings-calendar-row-actions';
+                const removeButton = document.createElement('button');
+                removeButton.type = 'button';
+                removeButton.className = 'settings-calendar-row-action settings-calendar-row-action-danger';
+                removeButton.textContent = 'Remove';
+                removeButton.setAttribute('aria-label', 'Remove discipline');
+                const rowListeners = new AbortController();
+                removeButton.addEventListener('click', () => {
+                    const neighbor = row.nextElementSibling || row.previousElementSibling;
+                    (neighbor?.querySelector('input') ?? addButton).focus();
+                }, { signal: rowListeners.signal });
+                actions.append(removeButton);
+                row.append(fields, actions);
+
+                rows.add(row, () => {
+                    const draft = {
+                        name: nameField.input.value.trim(),
+                        description: descriptionField.input.value.trim(),
+                        publicAccess: accessField.input.checked
+                    };
+                    if (!draft.name || !draft.description) {
+                        const error = new Error('Enter a name and description for each technique discipline, or remove the unfinished row.');
+                        error.focusTarget = !draft.name ? nameField.input : descriptionField.input;
+                        throw error;
+                    }
+                    return draft;
+                }, { removeButton, dispose: () => rowListeners.abort() });
+                return nameField.input;
+            };
+
+            mode.addEventListener('change', syncMode, { signal: rows.signal });
+            addButton.addEventListener('click', () => addRow().focus(), { signal: rows.signal });
+            return {
+                load(disciplines) {
+                    rows.clear();
+                    mode.value = disciplines === null ? 'legacy' : 'profile';
+                    syncMode();
+                    if (disciplines !== null) disciplines.forEach(addRow);
+                },
+                read: () => mode.value === 'legacy' ? null : rows.read(),
+                destroy: () => rows.destroy()
+            };
+        }
+
         function applySettingToForm(setting, { markAsSelected = false } = {}) {
+            if (settingsPageDisposed) return;
             if (!setting || typeof setting !== 'object') {
                 throw new Error('applySettingToForm requires a setting object');
             }
@@ -1346,6 +1440,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
                 'playerStartingLevel',
                 Number.isFinite(startingLevelParsed) ? String(startingLevelParsed) : '1'
             );
+            document.getElementById('levelUpRestoresHealth').checked = setting.levelUpRestoresHealth !== false;
 
             const defaultCurrencyParsed = Number.parseInt(setting.defaultStartingCurrency, 10);
             assignValue(
@@ -1383,6 +1478,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
             });
             assignValue('availableClasses', joinLines(setting.availableClasses));
             assignValue('availableRaces', joinLines(setting.availableRaces));
+            techniqueDisciplineEditor.load(setting.techniqueDisciplines ?? null);
             assignValue('currencyValueNotes', setting.currencyValueNotes || '');
             assignValue('writingStyleNotes', setting.writingStyleNotes || '');
             assignValue('baseContextPreamble', setting.baseContextPreamble || '');
@@ -1574,6 +1670,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
         }
 
         function clearForm() {
+            if (settingsPageDisposed) return;
             modSettingsFormBaseline = {};
             document.getElementById('settingForm').reset();
             document.getElementById('settingId').value = '';
@@ -1651,6 +1748,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
             }
             clearUnifiedTonalScaleForm();
             applyCalendarDefinitionToForm(null);
+            techniqueDisciplineEditor.load([]);
             populateDefaultStartDateControls(1, 1);
             const defaultStartTimeField = document.getElementById('defaultStartTime');
             if (defaultStartTimeField) {
@@ -3284,6 +3382,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
                 
                 const formData = new FormData(e.target);
                 const settingData = Object.fromEntries(formData.entries());
+                settingData.levelUpRestoresHealth = document.getElementById('levelUpRestoresHealth').checked;
 
                 for (const [settingsField, useGlobalField] of [
                     ['imageGenerationSettings', 'useGlobalImageGenerationSettings'],
@@ -3326,6 +3425,14 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
                 settingData.availableClasses = splitLines(settingData.availableClasses);
                 settingData.availableRaces = splitLines(settingData.availableRaces);
                 settingData.customSlopWords = splitLines(settingData.customSlopWords);
+                try {
+                    settingData.techniqueDisciplines = techniqueDisciplineEditor.read();
+                } catch (error) {
+                    showMessage(error.message, 'error');
+                    setActiveEditorTab('characters');
+                    error.focusTarget?.focus();
+                    return;
+                }
                 try {
                     settingData.modSettings = collectModSettingsFromForm();
                 } catch (error) {
@@ -3406,6 +3513,7 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
                             : requestSettingId;
 
                         let appliedSuccessfully = false;
+                        let applyError = '';
 
                         // Auto-save the created/updated setting to file
                         if (savedId) {
@@ -3428,15 +3536,19 @@ Region exits: [comma-separated list of connected regions]{%- endset %}
                                     appliedSetting = applyData.setting;
                                     updateCurrentSettingDisplay();
                                 } else {
-                                    console.warn('Auto-apply failed:', applyData.error);
+                                    applyError = applyData.error || 'The game rejected the profile application.';
                                 }
                             } catch (applyErr) {
-                                console.warn('Auto-apply failed:', applyErr.message);
+                                applyError = applyErr.message;
                             }
                         }
 
                         const successMessage = `Setting ${isEditMode ? 'updated' : 'created'} successfully${appliedSuccessfully ? ' and applied to the game world' : ''}!`;
-                        showMessage(successMessage, 'success');
+                        if (applyError) {
+                            showMessage(`${successMessage} Apply the profile again to update the game. ${applyError}`, 'error');
+                        } else {
+                            showMessage(successMessage, 'success');
+                        }
                         clearForm();
                         await refreshSettingsList();
                         await loadCurrentSetting();

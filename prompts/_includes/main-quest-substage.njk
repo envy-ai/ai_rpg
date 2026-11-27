@@ -1,0 +1,37 @@
+{% include "_includes/main-quest-state.njk" %}
+{% if mainQuestFull.followHeroJourney %}{% set heroJourneyBeats = mainQuestFull.heroJourneyBeats %}{% include "_includes/main-quest-hero-journey.njk" %}{% endif %}
+<task>
+Substage {{ mainQuestSubstageNumber }} of main quest stage {{ mainQuestStageNumber }} is beginning. Develop the substage marked current in the main quest state. Use the existing outline and exit condition. {% if mainQuestFull.followHeroJourney %}Support the parent stage's assigned Hero's Journey beat through situations that admit different player choices. {% endif %}Future substages will receive their own quest details when reached.
+
+- Write the player-facing objective, the GM-private direction, and a few concrete hooks from the current world. Describe what the player is trying to achieve and leave the method open.
+- Cast unbound roles needed now to existing NPCs or factions by exact name when one clearly fits.
+- Write a one- or two-sentence summary for the ordinary quest that will track this substage. Its goal must fit the substage's established exit condition and be achievable by several routes. A giver is optional. If a giver fits, use the exact name of an existing living NPC.
+- Optionally update the opposition's pressure.
+- Write a short player-facing introductory scene of one to three paragraphs in the game's usual voice. Continue directly from the most recent story and use a hook to bring the objective to the player's attention while keeping hidden direction private.
+{% if mainQuestPreviousSubstage %}
+The earlier substage, "{{ mainQuestPreviousSubstage.title | xmlText }}", just concluded{% if mainQuestPreviousSubstage.questCompleted %} and its quest was completed{% endif %}. Its outcome was "{{ mainQuestPreviousSubstage.outcome | xmlText }}". If the recent story has yet to show that outcome, briefly wrap it up before introducing the new objective.
+{% elif mainQuestPreviousStage %}
+The earlier parent stage, "{{ mainQuestPreviousStage.title | xmlText }}", just concluded{% if mainQuestPreviousStage.questCompleted %} and its quest was completed{% endif %}. Its outcome was "{{ mainQuestPreviousStage.outcome | xmlText }}". If the recent story has yet to show that outcome, briefly wrap it up before introducing the new objective.
+{% elif mainQuestStageNumber == 1 and mainQuestSubstageNumber == 1 %}
+The scene opens the main quest itself. Bring out its premise naturally.
+{% endif %}
+Keep the player where they are, leave their items and currency as they are, and end before any action or outcome they must choose for themselves. Respect all established facts and previous outcomes.
+</task>
+
+Output only XML with this schema:
+<mainQuestStage>
+  <currentStage>
+    <objective>Player-facing objective for the active substage.</objective>
+    <hiddenDirection>GM-private direction for the active substage.</hiddenDirection>
+    <hooks><hook>A concrete hook for the active substage.</hook></hooks>
+  </currentStage>
+  <roleBindings>
+    <binding><role>Role key</role><type>npc|faction</type><name>Exact existing name</name></binding>
+  </roleBindings>
+  <prose>The player-facing introductory scene.</prose>
+  <quest>
+    <summary>One or two sentences describing the quest for this substage.</summary>
+    <giver>Exact existing living NPC name, or empty.</giver>
+  </quest>
+{% set pressureEnabled = mainQuestPressureEnabled %}{% include "_includes/main-quest-pressure-schema.njk" %}
+</mainQuestStage>

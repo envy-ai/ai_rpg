@@ -53,16 +53,41 @@ TinyBrain authoring without an additional generation call.
     <techniques><technique><techniqueId>existing_technique_id</techniqueId></technique></techniques>
   </discipline>
   <discipline>
-    <name>New reusable practice</name><description>Setting-grounded category.</description>
-    <accessRequirements/><publicAccess>false</publicAccess>
+    <disciplineId>profile_discipline_id</disciplineId>
     <techniques><technique><candidate><!-- name, description, semanticKey, revisions --></candidate></technique></techniques>
   </discipline>
 </disciplines>
 ```
 
-An existing parent supplies only `disciplineId`; a new parent supplies its metadata instead. Empty parent name/description leaves mean omission: an existing-ID header may omit both, and a repeated canonical title may omit its known description. Genuinely new parents still require name and description, and populated metadata alongside an ID remains invalid. Child candidates never repeat `disciplineId`, IDs or provenance, and no sibling `candidateDiscipline` model field exists. Reference entries must belong to the enclosing canonical parent. New ability candidates and starting actors use `disciplines`; existing ability references can use `techniques/technique/techniqueId` directly on the status without repeating a known parent. First-use operations and novel learning events contain one `discipline` directly, with exactly one child. `definitionRevision` pins attachment catalogue references only. New candidate revisions remain revision 1. Empty actor/status collections are valid; a present parent needs a child.
+Automatic authoring receives the active world's placement choices as an escaped
+XML list of canonical discipline IDs, names and descriptions. The model selects
+the best match for a novel technique and uses the public **Miscellaneous**
+discipline if no specific category fits. The shared parser validates that choice
+and rejects authored parent metadata or an ID outside the allowed choices for a
+new placement. An exact known technique can keep any existing membership, even
+when that discipline is outside the current profile list. Adding a membership to
+a known definition uses the current placement choices and retains its original
+memberships. Public discipline access leaves technique qualifications and
+resource costs in force.
 
-Canonical lookup spans the accepted response, including later statuses or actors. An earlier newly defined parent can be referenced by its assigned title-derived ID later in that response. Repeated normalized titles retain canonical metadata/rules even if later proposals differ. Acquisition rules remain authoritative; grouping adds no automatic deduplication. Authored candidates omit `unique`; any `candidate.unique` field is rejected with removal guidance at the object authoring boundary. Decoding never installs world catalogue or actor state.
+A managed parent supplies only `disciplineId`. Callers without an active
+placement policy can also supply `name`, `description`, optional
+`accessRequirements` and optional `publicAccess` to author a parent. Empty
+optional ID, name and description leaves mean omission. Populated authoring
+metadata is incompatible with the existing-ID branch. Child candidates omit
+`disciplineId`, IDs and provenance. New ability candidates and starting actors
+use `disciplines`. Existing ability references can use
+`techniques/technique/techniqueId` directly on the status. First-use operations
+and novel learning events each contain one direct `discipline` with one child.
+`definitionRevision` pins attachment catalogue references. New candidates use
+revision 1. Empty actor/status collections are valid. A present parent needs a
+child.
+
+When a caller permits new parent metadata, an earlier newly defined parent can
+be referenced by its title-derived ID later in the response. Repeated canonical
+parents retain their existing metadata and rules. Acquisition validation still
+applies. The parser rejects a model-authored `candidate.unique` field with
+removal guidance. Decoding leaves world catalogue and actor state untouched.
 
 Charge cost XML uses `<resource>charge</resource><binding>grantingItem</binding><amount>1</amount>` for the selected equipped item grant, or binding `ownedItem` plus `<itemId>` for one concrete owned item. Charge omits needId/direction; grantingItem omits itemId. The same strict nested cost declaration drives standard/TinyBrain candidate, attachment and event mechanics. Empty optional binding/itemId leaves mean omission; the charge branch still requires its selected binding and ownedItem identity.
 

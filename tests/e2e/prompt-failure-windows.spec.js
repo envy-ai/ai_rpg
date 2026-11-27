@@ -366,6 +366,30 @@ async function dispatchStandaloneFailure(page, payload) {
 }
 
 test.describe('terminal prompt failure windows in an isolated rendered Play page', () => {
+    test('parallel TinyBrain progress shows the checkpoint only in the Play status strip', async ({ page }) => {
+        const fixture = await installIsolatedPlayFixture(page);
+        await page.evaluate(() => window.AIRPG_CHAT.setPromptProgressDockState('table', { persist: false }));
+        const dispatch = entries => page.evaluate(value => window.AIRPG_CHAT.handleWebSocketMessage({ data: JSON.stringify({ type: 'prompt_progress', entries: value }) }), entries);
+        const event = { id: 'event-status', progressGroupId: 'event-group', label: 'Event checks', progressFraction: 0.2, tinyBrainStep: { label: 'event_checks', checkpoint: 2, attempt: 1 } };
+        const region = { id: 'region-status', progressGroupId: 'region-group', label: 'Region generation', progressFraction: 0.3, tinyBrainStep: { label: 'region_generation', checkpoint: 1, attempt: 2 } };
+        await dispatch([event, region]);
+        const rows = page.locator('#promptProgressDock .prompt-progress-table tbody tr');
+        await expect(rows).toHaveCount(2);
+        await expect(rows.locator('td:nth-child(2)')).toHaveText(['Event checks', 'Region generation']);
+        await expect(page.locator('#chatSpinnerStatusText')).toContainText('TinyBrain checkpoint 2 (attempt 1)');
+        await dispatch([{ ...region, tinyBrainStep: { ...region.tinyBrainStep, checkpoint: null, attempt: 1 } }]);
+        await expect(rows).toHaveCount(1);
+        await expect(rows.first().locator('td:nth-child(2)')).toHaveText('Region generation');
+        await expect(page.locator('#chatSpinnerStatusText')).toContainText('TinyBrain final response (attempt 1)');
+        await page.evaluate(() => window.AIRPG_CHAT.setPromptProgressDockState('one-line', { persist: false }));
+        const oneLineLabel = page.locator('#promptProgressDock .prompt-progress-dock__one-line-label');
+        await expect(oneLineLabel).toHaveText('Region generation');
+        await page.evaluate(() => window.AIRPG_CHAT.handleWebSocketMessage({ data: JSON.stringify({ type: 'prompt_progress_cleared' }) }));
+        await expect(oneLineLabel).toHaveText('no prompts running');
+        await expect(page.locator('#chatSpinnerStatusText')).not.toContainText('TinyBrain');
+        await assertIsolated(fixture);
+    });
+
     for (const approve of [false, true]) {
         test(`technique-only backfill is reviewed before ${approve ? 'running' : 'skipping'}`, async ({ page }) => {
             const fixture = await installIsolatedPlayFixture(page);

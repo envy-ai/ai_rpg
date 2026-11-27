@@ -10,10 +10,11 @@ const { buildTechniqueCatalogueOutlineGroups } = require('./TechniqueSelectionCo
 const elements = node => Array.from(node?.childNodes || []).filter(child => child.nodeType === 1);
 const value = (node, key) => elements(node).find(child => child.tagName === key)?.textContent?.trim();
 
-function getPlayerTechniqueAuthoringInstructions() {
+function getPlayerTechniqueAuthoringInstructions({ disciplinePolicy = null } = {}) {
+    const parent = disciplinePolicy ? 'the exact profile disciplineId' : 'its existing disciplineId or new metadata';
     return `Identify concrete practiced spells, maneuvers and other discipline techniques in the player's committed action before outcome brainstorming. Ordinary dialogue, movement and ordinary weapon attacks do not become techniques; a detail-selection checkpoint returns an empty techniqueSelections element when no technique facts are needed.
 Using an owned capability to manipulate or retrieve an inanimate object outside combat is an ordinary action. If the attempt is uncertain, use an ordinary unopposed skill or attribute check and name the exact intended object in its intent. Respect the capability's established limits and narrate only the supported physical outcome for ordinary event checks to record. Do not send an item or scenery ID as a technique target or substitute a creature for the object.
-Resolve a technique through useTechnique (standard) or a technique resolution-plan entry (TinyBrain) before prose; never resolve its effects again as ordinary attacks/checks. Reuse available techniques or a relevant public catalogue identity. The catalogue lookup gives exact IDs, names and stored short descriptions only; selecting an exact ID uses full canonical mechanics on the server. Do not invent omitted catalogue mechanics. Catalogue discovery uses discoveryIntent, with no repeated mechanics. Qualified novel attempts use one enclosing discipline group with its existing disciplineId or new metadata, containing exactly one technique/candidate. Never repeat disciplineId in the child or use sibling candidateDiscipline. The engine assigns new IDs and preserves them through correction retries. Native useTechnique supplies the identical XML group as a disciplineXml string; XML plans contain discipline directly. The engine supplies known provenance and fresh revision 1. A new canonical ID is available only after the engine returns its receipt. In one batch, do not repeat a new candidate to represent another use of that same technique; execute it first, then reference the returned canonical ID for follow-up attempts in a later tool round or plan. A recognized rejected technique cannot be omitted, changed into a different technique or replaced by prose-only effects. An attempted technique remains a technique when the actor is dead/disabled; the engine reports that blocker.\n` + getTechniqueCreationInstructions({ serverAssignedIds: true });
+Resolve a technique through useTechnique (standard) or a technique resolution-plan entry (TinyBrain) before prose; never resolve its effects again as ordinary attacks/checks. For a self technique specify the acting character and omit targets. If an action activates a self buff and then attacks, plan the activation separately before the ordinary attack. An active buff needs no second activation. Reuse available techniques or a relevant public catalogue identity. The catalogue lookup gives exact IDs, names and stored short descriptions only; selecting an exact ID uses full canonical mechanics on the server. Do not invent omitted catalogue mechanics. Catalogue discovery uses discoveryIntent, with no repeated mechanics. Qualified novel attempts use one enclosing discipline group with ${parent}, containing exactly one technique/candidate. Never repeat disciplineId in the child or use sibling candidateDiscipline. The engine assigns new IDs and preserves them through correction retries. Native useTechnique supplies the identical XML group as a disciplineXml string; XML plans contain discipline directly. The engine supplies known provenance and fresh revision 1. A new canonical ID is available only after the engine returns its receipt. In one batch, do not repeat a new candidate to represent another use of that same technique; execute it first, then reference the returned canonical ID for follow-up attempts in a later tool round or plan. A recognized rejected technique cannot be omitted, changed into a different technique or replaced by prose-only effects. An attempted technique remains a technique when the actor is dead/disabled; the engine reports that blocker.\n` + getTechniqueCreationInstructions({ disciplinePolicy });
 }
 
 function getPlayerTechniqueAuthoringContext(actors, { sharedTechniqueContext = null } = {}) {
@@ -36,7 +37,7 @@ function getPlayerTechniqueAuthoringContext(actors, { sharedTechniqueContext = n
     };
 }
 
-function createPlayerTechniqueSession({ resolveActor, resolveAttackOperation = null }) {
+function createPlayerTechniqueSession({ resolveActor, resolveAttackOperation = null, disciplinePolicy = null }) {
     if (typeof resolveActor !== 'function') throw new TypeError('Player technique session requires an actor resolver.');
     const slots = new Map();
     let planSeen = null;
@@ -84,6 +85,7 @@ function createPlayerTechniqueSession({ resolveActor, resolveAttackOperation = n
                 slot.reserved ||= {};
             }
             const operation = parseTechniqueOperation(node, {
+                disciplinePolicy,
                 candidateDefaults: slot.reserved ? Object.assign(slot.reserved, { provenance: { kind: 'discovery', reason: value(node, 'discoveryIntent') || value(node, 'intent') } }) : null,
                 onIdentifiedTechnique: id => {
                     // Novel reservations survive malformed mechanics. An inferred
@@ -96,7 +98,7 @@ function createPlayerTechniqueSession({ resolveActor, resolveAttackOperation = n
             // A speculative known-technique mapping must not lock an ordinary
             // object action into character-target mechanics during correction.
             if (!slot.techniqueId && !operation.candidate && !operation.operationId) {
-                const itemId = operation.targetIds.find(id => Thing.getById(id) && !Player.getById(id));
+                const itemId = operation.targetIds?.find(id => Thing.getById(id) && !Player.getById(id));
                 if (itemId) {
                     throw new Error(`technique.targets.targetId ${JSON.stringify(itemId)} identifies an inanimate Thing. Keep that exact object in the intended action. If noncombat manipulation or retrieval is uncertain, use an ordinary unopposed skill or attribute check with the object in its intent; no technique cast or attack is needed. Do not substitute a creature.`);
                 }
@@ -214,7 +216,10 @@ function createPlayerTechniqueSession({ resolveActor, resolveAttackOperation = n
                         const operation = this.attackOperation(action.functionName, action.argumentsObject);
                         if (!operation) return action;
                         const attemptKey = nextAttemptKey();
-                        return { ...action, argumentsObject: this.normalizeNative(operation, attemptKey), functionName: 'useTechnique', techniqueAttemptKey: attemptKey };
+                        const { attackCircumstances, ...raw } = operation;
+                        const argumentsObject = this.normalizeNative({ ...raw, intent: action.intent || raw.intent }, attemptKey);
+                        return { ...action, argumentsObject, functionName: 'useTechnique', techniqueAttemptKey: attemptKey,
+                            ...(attackCircumstances ? { attackCircumstances } : {}) };
                     }
                 });
                 this.finishPlan(prefix);
