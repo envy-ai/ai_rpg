@@ -13,6 +13,9 @@ test('TinyBrain technique judges receive the parent transcript and each prior au
     let targetHealth = 10;
     const context = {
         useTinyBrainResolutionPlans: true, executePlayerActionResolutionPlan, createResolutionPlanExecutionState,
+        promptVariablesSnapshot: { currentPlayer: { id: 'hero' }, playerActionOriginLocationId: 'task-location',
+            npcs: [{ id: 'target' }], party: [{ id: 'party-member' }],
+            sharedLocationScope: { npcs: [{ id: 'local-npc' }] } },
         resolutionExecutionState: createResolutionPlanExecutionState('judge-context'), validatePlannedResolution: async () => {},
         techniqueTurnId: 'turn', injectedDieRollOverride: null, forcedSkillCheckRollResolver: null, stream: { clientId: 'client' },
         promptEnv: {}, promptMetadataLabel: 'player_action', playerTechniqueSession: { commit() {}, reject(_key, error) { throw error; } },
@@ -26,6 +29,8 @@ test('TinyBrain technique judges receive the parent transcript and each prior au
             await options.assessDamageEffectiveness({});
             const circumstances = options.circumstanceConversation();
             assert.equal(circumstances.metadataLabel, 'player_action');
+            assert.deepEqual([...circumstances.contextActorIds], ['hero', 'target', 'local-npc', 'party-member']);
+            assert.equal(circumstances.contextLocationId, 'task-location');
             assert.equal(circumstances.messages.at(-2).content, `Judge health ${targetHealth}`);
             const question = { role: 'user', content: `Assess cover at ${targetHealth}` };
             const answer = { role: 'assistant', content: '<techniqueCircumstances><check/></techniqueCircumstances>' };

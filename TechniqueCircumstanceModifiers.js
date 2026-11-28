@@ -38,23 +38,26 @@ function parseTechniqueCircumstances(response, checks) {
     });
 }
 
-function actorFacts(actor) {
-    return { id: actor.id, name: actor.name, description: actor.description,
-        health: actor.health, maxHealth: actor.maxHealth, hiddenFromPlayer: actor.hiddenFromPlayer,
-        needs: actor.getNeedBars({ scope: 'active' }),
+function actorFacts(actor, inParentContext) {
+    const { id, name, health, maxHealth } = actor;
+    if (inParentContext) return { id, name, health, maxHealth };
+    return { id, name, health, maxHealth, description: actor.description, hiddenFromPlayer: actor.hiddenFromPlayer,
+        needs: actor.getNeedSentencePromptContext(),
         statusEffects: actor.getStatusEffects().map(({ name, description }) => ({ name, description })),
         gear: Object.values(actor.getGear()).filter(slot => slot.item).map(slot => slot.item.name) };
 }
 
 async function assessTechniqueCircumstances({ actor, technique, intent, area, weaponName, checks, scene, promptEnv, clientId = null, conversation = null }) {
+    const actors = new Map([[actor.id, actor]]);
+    for (const { target } of checks) actors.set(target.id, target);
     const facts = {
-        actor: actorFacts(actor), scene, intent, technique, area, weaponName,
-        targets: [...new Set(checks.map(row => row.target))].map(actorFacts),
+        actorId: actor.id, ...(scene && { scene }), intent, technique, area, weaponName,
+        actors: [...actors.values()].map(character => actorFacts(character, conversation?.contextActorIds?.has(character.id))),
         checks: checks.map(({ target, check }) => ({ targetId: target.id, ...check }))
     };
     const systemPrompt = 'Assess immediate circumstances using the ordinary attack modifier rules. Return only the requested XML and leave all rolls and mechanics to the engine.';
     const generationPrompt = promptEnv.render('_includes/technique-circumstance-modifiers.njk', {
-        factsXml: xmlValue('techniqueCheckFacts', facts), count: checks.length
+        factsXml: xmlValue('techniqueCheckFacts', facts), count: checks.length, inheritsContext: conversation !== null
     });
     return runTechniqueAssessment({
         label: 'technique_circumstances', title: 'Technique circumstance assessment',

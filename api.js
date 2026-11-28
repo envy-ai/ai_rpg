@@ -23938,7 +23938,7 @@ module.exports = function registerApiRoutes(scope) {
             if (!unresolved.length) return checks.map(({ target }) => attackCircumstances[target.id]);
             const locationId = effectiveTechniqueLocation(actor);
             const location = gameLocations.get(locationId) || Location.get(locationId);
-            const scene = {
+            const scene = locationId && conversation?.contextLocationId === locationId ? undefined : {
                 name: location?.name,
                 description: location?.description,
                 recentHistory: filterPromptHistoryEntries(chatHistory)
@@ -30627,6 +30627,13 @@ module.exports = function registerApiRoutes(scope) {
                                     return { conversationMessages: [...messages, message], retainedMessages: [{ key: `technique-details-${checkpoint.index}`, message }] };
                                 }
                                 if (useTinyBrainResolutionPlans && checkpoint.parserName === 'player_action_resolution_plan') {
+                                    const sharedScene = promptVariablesSnapshot.sharedLocationScope;
+                                    const contextActorIds = new Set([
+                                        promptVariablesSnapshot.currentPlayer?.id,
+                                        ...(promptVariablesSnapshot.npcs || []).map(npc => npc.id),
+                                        ...(sharedScene?.npcs || []).map(npc => npc.id),
+                                        ...(promptVariablesSnapshot.party || []).map(member => member.id)
+                                    ].filter(Boolean));
                                     let resolutionMessages = [...messages];
                                     const resolutionRetainedMessages = [];
                                     const retainResolutionMessage = (key, message) => {
@@ -30649,6 +30656,8 @@ module.exports = function registerApiRoutes(scope) {
                                                 if (toolCall.functionName === 'useTechnique') {
                                                     const assessmentConversation = kind => ({
                                                         messages: resolutionMessages,
+                                                        contextActorIds,
+                                                        contextLocationId: promptVariablesSnapshot.playerActionOriginLocationId,
                                                         metadataLabel: promptMetadataLabel,
                                                         queueReservation,
                                                         appendLogSection,

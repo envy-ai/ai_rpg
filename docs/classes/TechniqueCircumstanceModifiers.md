@@ -15,7 +15,14 @@ defender or opponent modifiers. Positive defender or opponent amounts work
 against the actor. Each modifier has a reason and an integer amount from -10
 through 10. The game retries invalid XML or amounts before rolling. In a
 TinyBrain player action plan, the assessment uses the parent conversation and
-the prior committed results in that plan.
+the prior committed results in that plan. It uses the existing scene and the
+character descriptions, status, needs, and equipment from that context. The
+assessment supplies live health and binds each check to the acting character and
+target by ID, with one record per character even for self-targeted techniques.
+Standalone assessments and characters outside the supplied roster receive compact
+descriptions, current need sentences, status summaries, and equipped item names.
+The assessment includes scene details when that location is outside the supplied
+context.
 
 When an ordinary single or area attack names a known technique that can target its defender, the routing
 preserves the ordinary modifiers for the target's one unambiguous saved

@@ -39,7 +39,7 @@ test('circumstance assessment corrects malformed XML in the current context and 
     };
     LLMClient.logPrompt = async entry => { logs.push(entry); };
     const promptEnv = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '../prompts')), { autoescape: false });
-    const actor = { id: 'actor', name: 'Caster', getNeedBars: () => [], getStatusEffects: () => [], getGear: () => ({}) };
+    const actor = { id: 'actor', name: 'Caster', getNeedSentencePromptContext: () => ['The caster is rested.'], getStatusEffects: () => [], getGear: () => ({}) };
     const target = { ...actor, id: 'target', name: 'Target <One>' };
     try {
         const result = await assessTechniqueCircumstances({ actor, technique: { name: 'Bolt' }, intent: 'Strike the target.',
@@ -49,6 +49,7 @@ test('circumstance assessment corrects malformed XML in the current context and 
         assert.equal(logs.length, 2);
         assert.match(completions[0].messages.at(-1).content, /Target &lt;One&gt;/);
         assert.match(completions[0].messages.at(-1).content, /fallen pillar/);
+        assert.match(completions[0].messages.at(-1).content, /The caster is rested/);
         assert.match(completions[0].messages.at(-1).content, /Do not count modifiers the engine already applies/);
         assert.match(completions[1].messages.at(-1).content, /between -10 and 10/);
     } finally {
@@ -56,6 +57,39 @@ test('circumstance assessment corrects malformed XML in the current context and 
         LLMClient.chatCompletion = prior.complete;
         LLMClient.logPrompt = prior.log;
     }
+});
+
+test('a nested circumstance assessment references present characters and supplies each participant once', async t => {
+    const config = Globals.config;
+    Globals.config = { ai: { retryAttempts: 1 } };
+    t.after(() => { Globals.config = config; });
+    const messages = [
+        { role: 'system', content: 'Parent instructions' },
+        { role: 'user', content: 'Caster has distinctive gear and is sitting beside a covered wall.' }
+    ];
+    const actor = { id: 'actor', name: 'Caster', health: 0, maxHealth: 20, description: 'Description already given' };
+    const newcomer = { id: 'newcomer', name: 'Newcomer', health: 10, maxHealth: 15, description: 'A newcomer wearing a visor.',
+        getNeedSentencePromptContext: () => ['Newcomer is well rested.'], getStatusEffects: () => [], getGear: () => ({}) };
+    const promptEnv = new nunjucks.Environment(new nunjucks.FileSystemLoader(path.join(__dirname, '../prompts')), { autoescape: false });
+    const attempts = [];
+    t.mock.method(LLMClient, 'chatCompletion', async options => {
+        attempts.push(options.messages);
+        return wrap('', '', '');
+    });
+    await assessTechniqueCircumstances({ actor, technique: { name: 'Pulse' }, intent: 'Detect movement.', promptEnv,
+        checks: [{ target: actor, check: { kind: 'skill' } }, { target: newcomer, check: { kind: 'attack' } }, { target: newcomer, check: { kind: 'opposed' } }],
+        conversation: { messages, metadataLabel: 'player_action', contextActorIds: new Set([actor.id]), appendLogSection() {}, onAccepted() {} } });
+    assert.equal(attempts.length, 1);
+    assert.deepEqual(attempts[0].slice(0, -1), messages);
+    const prompt = attempts[0].at(-1).content;
+    assert.match(prompt, /<actorId>actor<\/actorId>/);
+    assert.match(prompt, /<targetId>actor<\/targetId>/);
+    assert.equal(prompt.match(/<targetId>newcomer<\/targetId>/g).length, 2);
+    assert.equal(prompt.match(/<actor><id>actor<\/id>/g).length, 1);
+    assert.equal(prompt.match(/<actor><id>newcomer<\/id>/g).length, 1);
+    assert.match(prompt, /<health>0<\/health><maxHealth>20<\/maxHealth><\/actor>/);
+    assert.match(prompt, /Newcomer is well rested/);
+    assert.doesNotMatch(prompt, /Description already given|<scene[\s/>]/);
 });
 
 test('routed technique attacks preserve the ordinary signed modifiers and area positioning once', () => {
